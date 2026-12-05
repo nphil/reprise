@@ -184,7 +184,25 @@ class TestQueueToolbar:
         page.locator("#jobSearch").fill("zzz")
         expect(page.locator("#jobFilterCount")).to_be_visible()
         expect(page.locator("#clearJobFilters")).to_be_visible()
-        box = lambda selector: page.locator(selector).bounding_box()  # noqa: E731
+        # One in-page read: the page above the toolbar can still shift while it settles, and boxes read one call at a
+        # time would then disagree by that shift.
+        boxes = page.evaluate(
+            """(selectors) => Object.fromEntries(selectors.map((selector) => {
+                const r = document.querySelector(selector).getBoundingClientRect();
+                return [selector, {x: r.x, y: r.y, width: r.width, height: r.height}];
+            }))""",
+            [
+                "#jobStatusTabs",
+                "#jobSearch",
+                "#jobFilterCount",
+                "#clearJobFilters",
+                "#jobServerFilter",
+                "#jobLibraryFilter",
+                "#jobKindFilter",
+                ".queue-tools",
+            ],
+        )
+        box = boxes.__getitem__
         tabs, search, count, clear = (
             box("#jobStatusTabs"),
             box("#jobSearch"),
