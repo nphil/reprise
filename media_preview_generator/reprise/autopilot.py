@@ -43,11 +43,15 @@ from .playback import (
 from .playback import (
     SETTING_RESUME_MINUTES as SETTING_PAUSE_MINUTES,
 )
-from .service import AUTOPILOT_SOURCES
+from .service import AUTOPILOT_BACKFILL_SOURCE, AUTOPILOT_SOURCES
 
 SETTING_AUTO_SEND = "reprise_auto_send"
 SETTING_BACKFILL = "reprise_backfill"
 SETTING_ALERTS = "reprise_alerts_enabled"
+SETTING_ANALYSE_FIRST = "reprise_analyse_first"
+STATE_ANIME = "anime_shows"  # the show keys Plex itself labels with the genre Anime
+ANALYSE_FIRST_LIMIT = 500
+SHOW_KEY_LIMIT = 64
 SETTING_AUTO_SEND_ENDINGS = "reprise_auto_send_endings"
 SETTING_AUTO_SEND_INTROS = "reprise_auto_send_intros"
 SETTINGS = {
@@ -57,7 +61,11 @@ SETTINGS = {
     "pause_while_watching": SETTING_PAUSE_WATCHING,
 }
 # The two choices that go with the pause-while-watching switch: which playback counts, and the wait before resuming.
-CHOICES = {"pause_mode": SETTING_PAUSE_MODE, "pause_resume_minutes": SETTING_PAUSE_MINUTES}
+CHOICES = {
+    "pause_mode": SETTING_PAUSE_MODE,
+    "pause_resume_minutes": SETTING_PAUSE_MINUTES,
+    "analyse_first_shows": SETTING_ANALYSE_FIRST,
+}
 # The switches that are off until the owner turns them on. The intro one is offered only while
 # ``autosend.INTRO_AUTOSEND_SAFE`` is true (see ``offered``).
 OFF_BY_DEFAULT = {"auto_send_endings": SETTING_AUTO_SEND_ENDINGS, "auto_send_intros": SETTING_AUTO_SEND_INTROS}
@@ -67,6 +75,12 @@ def choice_ok(name, value):
     """Whether ``value`` is allowed for the choice ``name`` (one of ``CHOICES``)."""
     if name == "pause_mode":
         return isinstance(value, str) and value in POLL_MODES
+    if name == "analyse_first_shows":
+        return (
+            isinstance(value, list)
+            and len(value) <= ANALYSE_FIRST_LIMIT
+            and all(isinstance(key, str) and key.isdecimal() and len(key) <= SHOW_KEY_LIMIT for key in value)
+        )
     return type(value) is int and 0 <= value <= MAX_RESUME_MINUTES
 
 
@@ -133,11 +147,19 @@ def _same_size(path, size):
         return False
 
 
-def backfill_order(rows, plays):
+def _is_first(row, first):
+    """Whether this file is an episode (not a special) of a show that is analysed first."""
+    meta = row["metadata"]
+    return meta.get("kind") != "movie" and meta.get("season") != 0 and str(meta.get("show_key")) in first
+
+
+def backfill_order(rows, plays, first=frozenset()):
     """The unanalysed files in the order the backfill should take them.
 
-    Most-watched shows first (then the most recently watched, then A to Z), a show's episodes in season and episode
-    order; then films; then specials (season 0). ``rows`` are ``store.unanalyzed()`` entries and ``plays`` is
+    The episodes of the shows in ``first`` (show keys the owner asked to analyse first, and the ones Plex labels anime)
+    come before everything else, specials excepted. Within that group, and within the rest, the order is: most-watched
+    shows first (then the most recently watched, then A to Z), a show's episodes in season and episode order; then
+    films; then specials (season 0). ``rows`` are ``store.unanalyzed()`` entries and ``plays`` is
     ``{(server id, library id, show key): (plays, last viewed)}``."""
 
     def rank(row):
@@ -150,7 +172,7 @@ def backfill_order(rows, plays):
         show = str(meta.get("show_key"))
         played, viewed = plays.get((row["server_id"], str(meta.get("library_id")), show), (0, 0))
         return (
-            2 if season == 0 else 0,
+            2 if season == 0 else -1 if _is_first(row, first) else 0,
             -played,
             -viewed,
             title,
@@ -221,11 +243,40 @@ class Autopilot:
         found = {name: self._on(setting, name not in OFF_BY_DEFAULT) for name, setting in offered().items()}
         found["pause_mode"] = self.playback.mode()
         found["pause_resume_minutes"] = self.playback.resume_minutes()
+        found["analyse_first_shows"] = self.analyse_first()
         return found
+
+    def analyse_first(self):
+        """The show keys the owner chose to analyse first."""
+        value = self.service._setting(SETTING_ANALYSE_FIRST, [])
+        return [key for key in value if isinstance(key, str)] if isinstance(value, list) else []
+
+    def priority_shows(self):
+        """Every show key the backfill takes first: the owner's choices and the shows Plex labels anime."""
+        detected = self.state.get(STATE_ANIME, [])
+        return frozenset(self.analyse_first()) | frozenset(detected if isinstance(detected, list) else [])
+
+    def analyse_first_options(self):
+        """Each show that still has files to analyse, as ``{"show_key", "title", "remaining", "chosen", "anime"}``
+        (``chosen``: the owner's choice; ``anime``: Plex labels it so; either puts it first), in A to Z order."""
+        shows = {}
+        for row in self.service.store.unanalyzed():
+            meta = row["metadata"]
+            key = meta.get("show_key")
+            if meta.get("kind") == "movie" or not key:
+                continue
+            shows.setdefault(str(key), [str(meta.get("show_title") or key), 0])[1] += 1
+        chosen = set(self.analyse_first())
+        anime = self.state.get(STATE_ANIME, [])
+        return [
+            {"show_key": key, "title": title, "remaining": left, "chosen": key in chosen, "anime": key in anime}
+            for key, (title, left) in sorted(shows.items(), key=lambda item: (item[1][0].lower(), item[0]))
+        ]
 
     def update_settings(self, values):
         """Change some of the settings; ``values`` maps a switch name to True or False, ``pause_mode`` to ``any`` or
-        ``transcodes`` and ``pause_resume_minutes`` to a whole number of minutes. Anything else is refused."""
+        ``transcodes``, ``pause_resume_minutes`` to a whole number of minutes and ``analyse_first_shows`` to a list of
+        Plex show keys (digits only). Anything else is refused."""
         names = offered()
         if (
             not isinstance(values, dict)
@@ -234,7 +285,9 @@ class Autopilot:
             or any(type(value) is not bool for name, value in values.items() if name in names)
             or any(not choice_ok(name, value) for name, value in values.items() if name in CHOICES)
         ):
-            raise ValueError("Choose on or off for each of: automatic sending, backfill, alerts, endings, pausing.")
+            raise ValueError(
+                "Choose on or off for each of: automatic sending, backfill, alerts, endings, pausing; shows to analyse first are a list of show keys."
+            )
         store = getattr(self.service.registry, "settings", None)
         if store is None:
             raise ValueError("Reprise can't save settings right now.")
@@ -389,6 +442,7 @@ class Autopilot:
         service = self.service
         _, _, _, rows = service.list_library(cfg.id, library.id)
         self._remember_plays(cfg.id, library, rows)
+        self._remember_anime(cfg, library)
         known = service.store.bound_parts(cfg.id, str(library.id))
         waiting = service.queued_candidate_paths()
         wanted = []
@@ -425,6 +479,40 @@ class Autopilot:
             shows[key] = (title, plays + _count(row.get("viewCount")), max(viewed, _count(row.get("lastViewedAt"))))
         if shows:
             self.state.set_plays(server_id, str(library.id), shows)
+
+    def _remember_anime(self, cfg, library):
+        """Keep which shows Plex labels with the genre Anime (the genre "Animation" says nothing): one listing of the
+        library's shows. A listing that fails keeps what was known."""
+        if getattr(library, "kind", None) == "movie" or not str(library.id).isdecimal():
+            return
+        try:
+            _, server, _ = self.service._server(cfg.id, library.id)
+            shows, offset = [], 0
+            while True:
+                container = server._plex_http(
+                    "get",
+                    f"/library/sections/{library.id}/all",
+                    params={"type": "2", "X-Plex-Container-Start": str(offset), "X-Plex-Container-Size": "200"},
+                ).json()["MediaContainer"]
+                batch = container.get("Metadata") or []
+                shows.extend(batch)
+                offset += len(batch)
+                if not batch or offset >= int(container.get("totalSize", offset)):
+                    break
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Reprise could not read the show genres from Plex: {}", _why(exc))
+            return
+        found = {
+            str(show.get("ratingKey"))
+            for show in shows
+            if any(str(genre.get("tag", "")).lower() == "anime" for genre in show.get("Genre") or [])
+        }
+        known = self.state.get(STATE_ANIME, [])
+        known = known if isinstance(known, list) else []
+        ours = {str(show.get("ratingKey")) for show in shows}
+        merged = sorted((set(known) - ours) | found)
+        if merged != known:
+            self.state.put(STATE_ANIME, merged)
 
     def _queue_files(self, cfg, library, wanted, now):
         """Queue the new or changed files ``(path, key, tried before)``: a few new ones per job, at the priority of any
@@ -489,9 +577,15 @@ class Autopilot:
 
     def plan_backfill(self, now=None):
         """Queue the next few unanalysed files, but only while none of Reprise's own jobs is waiting or running, so the
-        backfill never queues ahead of itself. Returns the ids of the files queued."""
+        backfill never queues ahead of itself. The one exception is the shows to analyse first: while only other
+        automatic work (new-file backlogs) waits, a batch of those shows is still queued, one step above that work.
+        Returns the ids of the files queued."""
         now = self._clock() if now is None else now
-        if self._active_jobs():
+        active = self._active_jobs()
+        first = self.priority_shows()
+        if any((job.config or {}).get("source") == AUTOPILOT_BACKFILL_SOURCE for job in active) or (
+            active and not first
+        ):
             return []
         tries = self.state.all_tries("version")
         waiting = self._queued_versions()
@@ -502,17 +596,17 @@ class Autopilot:
                 continue
             if count and now < at + BACKFILL_BACKOFF_S[min(count, len(BACKFILL_BACKOFF_S)) - 1]:
                 continue
+            if active and not _is_first(row, first):
+                continue
             ready.append(row)
         if not ready:
             return []
-        batch = backfill_order(ready, self.state.plays())[:BACKFILL_JOB_SIZE]
+        batch = backfill_order(ready, self.state.plays(), first)[:BACKFILL_JOB_SIZE]
         ids = [row["version_id"] for row in batch]
-        first = batch[0]["metadata"]
+        lead = batch[0]["metadata"]
         shows = {row["metadata"].get("show_title") or row["metadata"].get("title") for row in batch}
-        label = str(first.get("show_title") or first.get("title") or "library") + (
-            " and more" if len(shows) > 1 else ""
-        )
-        self.service.enqueue_backfill(ids, label)
+        label = str(lead.get("show_title") or lead.get("title") or "library") + (" and more" if len(shows) > 1 else "")
+        self.service.enqueue_backfill(ids, label, urgent=_is_first(batch[0], first))
         for version_id in ids:
             self.state.bump("version", version_id, now)  # also those that could not be queued: not chosen again at once
         return ids

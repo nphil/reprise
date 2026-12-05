@@ -291,6 +291,20 @@ class RepriseApi:
             }
             self.jobs.insert(0, job)
             return _fulfill_json(route, job, 202)
+        if path == "/api/reprise/analyse-first":
+            chosen = (self.settings.get("autopilot") or {}).get("analyse_first_shows", [])
+            shows = [
+                {
+                    "show_key": "136",
+                    "title": "Attack on Titan",
+                    "remaining": 12,
+                    "chosen": "136" in chosen,
+                    "anime": False,
+                },
+                {"show_key": "5", "title": "Community", "remaining": 1, "chosen": "5" in chosen, "anime": False},
+                {"show_key": "18604", "title": "Shield Hero", "remaining": 4, "chosen": False, "anime": True},
+            ]
+            return _fulfill_json(route, {"shows": shows})
         if path == "/api/reprise/settings":
             if method == "PATCH":
                 self.settings_patches.append(body)
@@ -298,7 +312,14 @@ class RepriseApi:
                     self.settings["writes_enabled"] = body["writes_enabled"]
                 if "online_lookups" in body:
                     self.settings["online_lookups"] = body["online_lookups"]
-                for key in ("auto_send", "auto_send_endings", "auto_send_intros", "backfill", "alerts"):
+                for key in (
+                    "auto_send",
+                    "auto_send_endings",
+                    "auto_send_intros",
+                    "backfill",
+                    "alerts",
+                    "analyse_first_shows",
+                ):
                     if key in body and self.settings.get("autopilot"):
                         self.settings["autopilot"][key] = body[key]
                 if "gpu_decode" in body:
@@ -1086,6 +1107,30 @@ class TestShellStatus:
         intros.check()
         expect(intros).to_be_checked()
         assert api.settings_patches == [{"auto_send_intros": True}]
+
+    def test_shows_are_ticked_to_analyse_first_and_anime_is_already_first(
+        self, authed_page: Page, api: RepriseApi, app_url: str
+    ) -> None:
+        api.settings["autopilot"] = {
+            "auto_send": True,
+            "backfill": True,
+            "alerts": True,
+            "auto_send_endings": False,
+            "analyse_first_shows": [],
+            "status": {"queue_length": 0, "last_reconcile": None, "last_alert": None, "auto_send_blocked": None},
+        }
+        authed_page.goto(f"{app_url}/reprise/sharing")
+        titan = authed_page.get_by_label("Attack on Titan")
+        expect(titan).not_to_be_checked()
+        expect(authed_page.get_by_label("Shield Hero")).to_be_checked()
+        expect(authed_page.get_by_label("Shield Hero")).to_be_disabled()
+        titan.check()
+        expect(authed_page.locator("#rpFirstState")).to_contain_text("1 chosen")
+        assert api.settings_patches == [{"analyse_first_shows": ["136"]}]
+        expect(authed_page.get_by_label("Attack on Titan")).to_be_checked()
+        authed_page.get_by_label("Attack on Titan").uncheck()
+        expect(authed_page.locator("#rpFirstState")).to_contain_text("None chosen")
+        assert api.settings_patches[-1] == {"analyse_first_shows": []}
 
 
 def _more_episodes(api: RepriseApi, count: int, show: str = "Community", first: int = 7) -> None:

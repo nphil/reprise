@@ -1298,11 +1298,12 @@ class RepriseService:
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
 
-    def enqueue_backfill(self, media_version_ids, label):
+    def enqueue_backfill(self, media_version_ids, label, urgent=False):
         """Queue the slow, background analysis of some files for Reprise's own automatic work, in the order given. It
-        runs below everything the owner or a new import asks for. Files that can't be read any more are left out;
+        runs below everything the owner or a new import asks for; ``urgent`` (files of the shows the owner analyses
+        first) lifts it one step, above the low-priority new-file backlogs. Files that can't be read any more are left out;
         returns the job, or None when none was left."""
-        from ..web.jobs import PRIORITY_LOW
+        from ..web.jobs import PRIORITY_LOW, PRIORITY_NORMAL
         from ..web.routes.job_runner import _start_job_async
 
         ids = []
@@ -1326,7 +1327,7 @@ class RepriseService:
             job = self.job_manager.create_job(
                 library_name=f"Reprise backfill: {label}"[:80],
                 kind="reprise",
-                priority=PRIORITY_LOW,
+                priority=PRIORITY_NORMAL if urgent else PRIORITY_LOW,
                 config={"media_version_ids": ids, "reprise_owner": "owner", "source": AUTOPILOT_BACKFILL_SOURCE},
             )
             _start_job_async(job.id, dict(job.config))

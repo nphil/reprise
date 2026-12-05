@@ -18,6 +18,10 @@
 #repriseSharing #rpAutoStatus { padding-top: 12px; border-top: 1px solid var(--lu-edge-soft); }
 
 /* Phone alerts: the two quiet-hour times sit side by side and wrap on a narrow screen. */
+#repriseSharing .rp-first { border: 0; padding: 0; margin: 0; min-width: 0; }
+#repriseSharing .rp-first legend { font-size: 1rem; font-weight: 600; padding: 0; margin-bottom: 4px; }
+#repriseSharing .rp-first-list { max-height: 18rem; overflow-y: auto; display: grid; gap: 4px; margin-top: 8px; padding: 4px 0; }
+#repriseSharing .rp-first-row { margin: 0; }
 #repriseSharing .rp-quiet-times { display: flex; flex-wrap: wrap; gap: 12px; }
 #repriseSharing .rp-quiet-times label { flex: 0 1 10rem; }
 #repriseSharing .rp-auto-row .rp-quiet-times label { flex-basis: 13rem; }

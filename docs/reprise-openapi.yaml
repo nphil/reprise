@@ -180,10 +180,20 @@ paths:
       security: [{owner: []}]
       requestBody:
         required: true
-        content: {application/json: {schema: {type: object, additionalProperties: false, minProperties: 1, properties: {writes_enabled: {type: boolean}, gpu_decode: {type: boolean}, online_lookups: {type: boolean}, auto_send: {type: boolean}, auto_send_endings: {type: boolean}, auto_send_intros: {type: boolean, description: Only while the server offers the intro switch; otherwise 400}, backfill: {type: boolean}, alerts: {type: boolean}}}}}
+        content: {application/json: {schema: {type: object, additionalProperties: false, minProperties: 1, properties: {writes_enabled: {type: boolean}, gpu_decode: {type: boolean}, online_lookups: {type: boolean}, auto_send: {type: boolean}, auto_send_endings: {type: boolean}, auto_send_intros: {type: boolean, description: Only while the server offers the intro switch; otherwise 400}, backfill: {type: boolean}, alerts: {type: boolean}, analyse_first_shows: {type: array, maxItems: 500, items: {type: string, pattern: '^[0-9]+$'}, description: "Replaces the whole list of show keys to analyse first"}}}}}
       responses:
         '200': {description: "Publication availability, write status, the active video decoder, online_lookups and autopilot, as in GET"}
         '400': {description: "Invalid request, or writes_enabled true was refused, or an automatic-work switch was sent while automatic mode could not start (nothing in the request is changed). A refusal body is {error: <plain sentence>} that names the owner's own folders, for example Sending to Plex needs Plex's database, and Reprise can't see it: ..."}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/reprise/analyse-first:
+    get:
+      summary: The shows that still have files to analyse, and which of them the backfill takes first (owner only)
+      security: [{owner: []}]
+      responses:
+        '200':
+          description: "A to Z by title. chosen: in the owner's analyse_first_shows list; anime: Plex labels the show with the genre Anime. Either puts the show first. Films are not listed."
+          content: {application/json: {schema: {type: object, required: [shows], properties: {shows: {type: array, items: {type: object, required: [show_key, title, remaining, chosen, anime], properties: {show_key: {type: string}, title: {type: string}, remaining: {type: integer, minimum: 1}, chosen: {type: boolean}, anime: {type: boolean}}}}}}}}
+        '400': {description: "Automatic mode could not start; the body is {error: <plain sentence>}"}
         '403': {$ref: '#/components/responses/Forbidden'}
   /api/reprise/alerts/test:
     post:
@@ -408,6 +418,7 @@ components:
         auto_send_intros: {type: boolean, description: "The same for intros (default false). Present only while the server offers it; absent otherwise, and then a PATCH with it is 400."}
         backfill: {type: boolean, description: "Analyse the rest of the library gradually in the background (default true)."}
         alerts: {type: boolean, description: "Send phone alerts (default true)."}
+        analyse_first_shows: {type: array, maxItems: 500, items: {type: string, pattern: '^[0-9]+$'}, description: "Plex show keys (rating keys) the backfill analyses before every other show (default empty). Shows Plex labels with the genre Anime are taken first too, without being listed here. Specials and films keep their place."}
         status:
           type: object
           required: [queue_length, last_reconcile, last_alert, auto_send_blocked]

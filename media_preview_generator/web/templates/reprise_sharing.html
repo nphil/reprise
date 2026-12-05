@@ -39,6 +39,14 @@
       <p class="rp-note" id="rpBackfillHelp">Reprise slowly analyzes episodes it has not looked at yet, most-watched shows first. New files always go first.</p>
     </div>
     <div class="rp-auto-row">
+      <fieldset class="rp-first" aria-describedby="rpFirstHelp">
+        <legend>Analyse these shows first</legend>
+        <p class="rp-note" id="rpFirstHelp">Ticked shows go to the front of the quiet background work, before the rest of the library. Anime that Plex labels as Anime is always first. Work already queued finishes first, so a change shows from the next batch.</p>
+        <div class="rp-first-list" id="rpFirstList" role="group" aria-label="Shows still to analyse"></div>
+        <p class="rp-note" id="rpFirstState" role="status" aria-live="polite"></p>
+      </fieldset>
+    </div>
+    <div class="rp-auto-row">
       <div class="form-check form-switch rp-switch"><input class="form-check-input" id="rpPauseWatching" type="checkbox" role="switch" aria-describedby="rpPauseWatchingHelp rpPauseWatchingNote"><label class="form-check-label" for="rpPauseWatching">Pause while someone is watching Plex</label></div>
       <p class="rp-note" id="rpPauseWatchingHelp">While Plex is playing a video, Reprise starts nothing new and holds the work it has in progress where it is, so the stream has the machine to itself. It carries on by itself afterwards, and nothing is lost. A pause you make yourself is never undone by this.</p>
       <div class="rp-quiet-times">

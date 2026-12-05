@@ -709,6 +709,14 @@ def create_reprise_blueprint(service):
             autopilot=None if autopilot is None else {**autopilot.settings(), "status": autopilot.status()},
         )
 
+    @bp.get("/api/reprise/analyse-first")
+    @owner
+    def analyse_first():
+        autopilot = getattr(service, "autopilot", None)
+        if autopilot is None:
+            return jsonify(error=no_autopilot), 400
+        return jsonify(shows=autopilot.analyse_first_options())
+
     @bp.post("/api/reprise/alerts/test")
     @owner
     def alerts_test():

@@ -33,7 +33,7 @@ class FakeAutopilot:
         return dict(self.values)
 
     def update_settings(self, values):
-        choices = {"pause_mode", "pause_resume_minutes"}
+        choices = {"pause_mode", "pause_resume_minutes", "analyse_first_shows"}
         if set(values) - set(self.values) - choices or any(
             type(v) is not bool for k, v in values.items() if k not in choices
         ):
@@ -43,6 +43,9 @@ class FakeAutopilot:
 
     def status(self):
         return dict(STATUS)
+
+    def analyse_first_options(self):
+        return [{"show_key": "136", "title": "Attack on Titan", "remaining": 3, "chosen": True, "anime": False}]
 
     def send_test_alert(self):
         self.test_alerts += 1
@@ -123,6 +126,31 @@ def test_the_pause_choices_reach_the_autopilot(env):
     service.autopilot.values["pause_while_watching"] = True
     assert client.patch("/api/reprise/settings", json=body).status_code == 200
     assert service.autopilot.updates == [body]
+
+
+def test_the_shows_to_analyse_first_round_trip_through_settings(env):
+    client, service, _online = env
+    answer = client.patch("/api/reprise/settings", json={"analyse_first_shows": ["136", "9349"]})
+    assert answer.status_code == 200
+    assert service.autopilot.updates == [{"analyse_first_shows": ["136", "9349"]}]
+    assert answer.json["autopilot"]["analyse_first_shows"] == ["136", "9349"]
+    assert client.get("/api/reprise/settings").json["autopilot"]["analyse_first_shows"] == ["136", "9349"]
+
+
+@pytest.mark.parametrize("value", ["136", [136], ["a"], None, ["1"] * 501])
+def test_a_bad_list_of_shows_to_analyse_first_is_refused(env, value):
+    client, service, _online = env
+    assert client.patch("/api/reprise/settings", json={"analyse_first_shows": value}).status_code == 400
+    assert service.autopilot.updates == []
+
+
+def test_the_list_of_shows_to_analyse_first_is_owner_only_and_needs_automatic_mode(env):
+    client, service, _online = env
+    answer = client.get("/api/reprise/analyse-first")
+    assert answer.status_code == 200
+    assert answer.json == {"shows": service.autopilot.analyse_first_options()}
+    service.autopilot = None
+    assert client.get("/api/reprise/analyse-first").status_code == 400
 
 
 @pytest.mark.parametrize(

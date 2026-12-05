@@ -3,7 +3,7 @@
     'use strict';
     const $ = id => document.getElementById(id);
     const state = { secret: false };
-    let messageTimer = null;
+    let messageTimer = null, firstLoaded = false, firstSaving = false;
     const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
     const SCOPE_WORDS = { 'results:read': 'Read results', 'jobs:read': 'See job status', 'analysis:request': 'Ask for analysis' };
     // The in-app dialog (base.html) looks like the rest of Reprise; a native prompt is only the fallback.
@@ -76,6 +76,7 @@
         $('rpAutoPanel').hidden = !autopilot;
         if (!autopilot) return;
         introSwitch('auto_send_intros' in autopilot);
+        if (!firstLoaded) { firstLoaded = true; loadFirst(); }
         for (const [id, key] of Object.entries({ ...AUTO_SWITCHES, rpAutoSendIntros: 'auto_send_intros' })) if ($(id)) $(id).checked = !!autopilot[key];
         $('rpPauseMode').value = autopilot.pause_mode || 'any';
         const minutes = String(autopilot.pause_resume_minutes ?? 2), minutesBox = $('rpPauseMinutes');
@@ -89,6 +90,37 @@
         const last = status.last_alert;
         const lastWhen = last && ago(last.at);
         $('rpAutoStatus').textContent = `${status.queue_length || 0} waiting in the queue · Last check for new files: ${ago(status.last_reconcile) || 'not yet'} · Last alert: ${last ? [last.title, lastWhen].filter(Boolean).join(', ') : 'none yet'}`;
+    }
+    // "Analyse these shows first": one tick per show that still has files to analyse. A tick saves the whole list at once.
+    async function loadFirst() {
+        const list = $('rpFirstList'), note = $('rpFirstState');
+        try {
+            const { shows } = await api('/api/reprise/analyse-first');
+            list.replaceChildren();
+            for (const show of shows) {
+                const id = `rpFirst${show.show_key}`, row = el('div', null, 'form-check rp-first-row');
+                const box = el('input', null, 'form-check-input'); box.type = 'checkbox'; box.id = id; box.value = show.show_key;
+                box.checked = show.chosen || show.anime; box.disabled = show.anime && !show.chosen; box.dataset.animeOnly = box.disabled ? '1' : '';
+                const label = el('label', null, 'form-check-label'); label.htmlFor = id;
+                label.append(el('span', show.title), el('span', ` · ${show.remaining} ${show.remaining === 1 ? 'episode' : 'episodes'} left${show.anime ? ' · Anime' : ''}`, 'rp-note'));
+                row.append(box, label); list.append(row);
+                box.addEventListener('change', saveFirst);
+            }
+            note.textContent = shows.length ? '' : 'Every show has been analysed.';
+        } catch (error) { note.textContent = error.message; }
+    }
+    async function saveFirst() {
+        if (firstSaving) return;
+        firstSaving = true;
+        const boxes = [...$('rpFirstList').querySelectorAll('input')];
+        boxes.forEach(box => { box.disabled = true; });
+        try {
+            const chosen = boxes.filter(box => box.checked && !box.dataset.animeOnly).map(box => box.value);
+            showSettings(await api('/api/reprise/settings', { method: 'PATCH', body: { analyse_first_shows: chosen } }));
+            await loadFirst();
+            $('rpFirstState').textContent = chosen.length ? `${chosen.length} chosen. The next batch starts with them.` : 'None chosen.';
+        } catch (error) { fail(error); await loadFirst(); }
+        firstSaving = false;
     }
     function bindSwitch(box, key) {
         box.addEventListener('change', async event => {

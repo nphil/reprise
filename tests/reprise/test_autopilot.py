@@ -142,6 +142,7 @@ class FakePlex:
     def __init__(self, libraries):
         self.libraries = libraries
         self.rows = {}  # library id -> the rows its listing returns
+        self.shows = {}  # library id -> the shows its show listing (type 2) returns
         self.looks = 0  # how many library listings were started
         self.sessions = []  # what Plex says is being played (``/status/sessions``)
         self.session_looks = 0
@@ -167,6 +168,9 @@ class FakePlex:
             self.session_looks += 1
             return Reply({"size": len(self.sessions), "Metadata": list(self.sessions)})
         library_id = path.split("/")[3]  # /library/sections/<id>/all
+        if kwargs["params"]["type"] == "2":
+            shows = self.shows.get(library_id, [])
+            return Reply({"totalSize": len(shows), "Metadata": shows})
         rows = self.rows.get(library_id, [])
         start = int(kwargs["params"]["X-Plex-Container-Start"])
         size = int(kwargs["params"]["X-Plex-Container-Size"])
@@ -260,9 +264,13 @@ def queued(env, monkeypatch):
 @pytest.fixture
 def backfill(env, monkeypatch):
     """What is unanalysed (``rows``) and every backfill job the autopilot asks for (``jobs``: ``(ids, label)``)."""
-    plan = SimpleNamespace(rows=[], jobs=[])
+    plan = SimpleNamespace(rows=[], jobs=[], urgent=[])
     monkeypatch.setattr(env.service.store, "unanalyzed", lambda: list(plan.rows))
-    monkeypatch.setattr(env.service, "enqueue_backfill", lambda ids, label: plan.jobs.append((list(ids), label)))
+    monkeypatch.setattr(
+        env.service,
+        "enqueue_backfill",
+        lambda ids, label, urgent=False: plan.jobs.append((list(ids), label)) or plan.urgent.append(urgent),
+    )
     return plan
 
 
@@ -822,6 +830,29 @@ def test_the_backfill_takes_films_after_the_episodes_and_specials_last():
     assert ids_of(backfill_order(rows, {})) == ["unwatched-episode", "film-a", "film-b", "special"]
 
 
+def test_the_shows_to_analyse_first_come_before_everything_else_and_keep_the_usual_order_inside():
+    rows = [
+        unread("normal-watched", show="Sitcom", show_key="s"),
+        unread("anime-b", show="Beta Anime", show_key="b", episode=2),
+        unread("anime-b1", show="Beta Anime", show_key="b", episode=1),
+        unread("anime-a", show="Alpha Anime", show_key="a"),
+        unread("anime-special", show="Alpha Anime", show_key="a", season=0),
+        film("film", "A Film"),
+        unread("normal-quiet", show="Quiet", show_key="q"),
+    ]
+    plays = {(SERVER, "1", "s"): (50, 900), (SERVER, "1", "b"): (1, 10)}
+    assert ids_of(backfill_order(rows, plays, {"a", "b"})) == [
+        "anime-b1",
+        "anime-b",
+        "anime-a",
+        "normal-watched",
+        "normal-quiet",
+        "film",
+        "anime-special",
+    ]
+    assert ids_of(backfill_order(rows, plays)) == ids_of(backfill_order(rows, plays, set()))
+
+
 def test_the_backfill_order_copes_with_season_and_episode_that_are_not_numbers():
     rows = [
         unread("text-numbers", season="1", episode="2"),
@@ -856,6 +887,71 @@ def test_the_backfill_job_is_named_after_its_first_show(env, backfill, rows, lab
     backfill.rows = rows
     env.autopilot.plan_backfill(START)
     assert [name for _, name in backfill.jobs] == [label]
+
+
+def test_the_next_backfill_batch_takes_the_shows_chosen_to_analyse_first(env, backfill, settings):
+    backfill.rows = [unread(f"n{n}", show="Sitcom", show_key="1", episode=n) for n in range(1, 4)] + [
+        unread(f"a{n}", show="Anime", show_key="2", episode=n) for n in range(1, 4)
+    ]
+    env.autopilot.state.set_plays(SERVER, "1", {"1": ("Sitcom", 9, 100)})  # the sitcom is the most watched show
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    assert env.autopilot.settings()["analyse_first_shows"] == ["2"]
+    assert env.autopilot.plan_backfill(START) == ["a1", "a2", "a3", "n1", "n2"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [["a1"], [1], "2", None, ["2"] * 501, [""], ["2", True]],
+    ids=["not digits", "number", "text", "null", "too many", "empty key", "boolean"],
+)
+def test_a_bad_list_of_shows_to_analyse_first_is_refused(env, settings, bad):
+    with pytest.raises(ValueError):
+        env.autopilot.update_settings({"analyse_first_shows": bad})
+    assert env.autopilot.settings()["analyse_first_shows"] == []
+
+
+def test_the_shows_to_analyse_first_survive_a_restart_and_can_be_cleared(env, settings):
+    env.autopilot.update_settings({"analyse_first_shows": ["136", "9349"]})
+    assert SettingsManager(env.dir).get("reprise_analyse_first") == ["136", "9349"]
+    env.autopilot.update_settings({"analyse_first_shows": []})
+    assert env.autopilot.settings()["analyse_first_shows"] == []
+
+
+def test_shows_plex_labels_anime_are_taken_first_without_being_chosen(env, settings, backfill, queued):
+    add_episode(env, "n1.mkv", show="Sitcom", show_key="900", plays=5, viewed=100)
+    add_episode(env, "a1.mkv", show="Cartoon", show_key="901")
+    env.plex.shows["1"] = [
+        {"ratingKey": "900", "Genre": [{"tag": "Comedy"}]},
+        {"ratingKey": "901", "Genre": [{"tag": "Animation"}]},
+        {"ratingKey": "902", "Genre": [{"tag": "Drama"}, {"tag": "Anime"}]},
+    ]
+    env.autopilot.reconcile(START)
+    assert env.autopilot.priority_shows() == {"902"}  # Animation is not Anime
+    env.plex.shows["1"].append({"ratingKey": "901", "Genre": [{"tag": "anime"}]})
+    env.plex.shows["1"].pop(1)
+    env.autopilot.reconcile(START + 86400)
+    assert env.autopilot.priority_shows() == {"901", "902"}
+
+
+def test_a_failed_genre_listing_keeps_what_was_known(env, settings, queued):
+    env.plex.shows["1"] = [{"ratingKey": "902", "Genre": [{"tag": "Anime"}]}]
+    env.autopilot.reconcile(START)
+    env.plex.fail()
+    env.autopilot.reconcile(START + 86400)
+    assert env.autopilot.priority_shows() == {"902"}
+
+
+def test_the_list_of_shows_to_analyse_first_counts_what_is_left_and_marks_the_choices(env, settings, backfill):
+    backfill.rows = [unread("a1", show="Zeta", show_key="2"), unread("a2", show="Zeta", show_key="2", episode=2)] + [
+        unread("n1", show="Alpha", show_key="1"),
+        film("f", "Film"),
+    ]
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    env.autopilot.state.put("anime_shows", ["1"])
+    assert env.autopilot.analyse_first_options() == [
+        {"show_key": "1", "title": "Alpha", "remaining": 1, "chosen": False, "anime": True},
+        {"show_key": "2", "title": "Zeta", "remaining": 2, "chosen": True, "anime": False},
+    ]
 
 
 @pytest.mark.parametrize("running", [False, True], ids=["waiting", "running"])
@@ -906,6 +1002,37 @@ def test_the_backfill_queues_a_real_low_priority_job_for_registered_episodes_in_
     assert len(env.manager.get_all_jobs()) == 1
 
 
+def test_a_show_analysed_first_is_queued_above_the_new_file_backlog_that_holds_everything_else_back(env, settings):
+    sitcom = [add_episode(env, f"s{n}.mkv", show="Sitcom", show_key="1", episode=n) for n in (1, 2)]
+    anime = [add_episode(env, f"a{n}.mkv", show="Anime", show_key="2", episode=n) for n in (1, 2)]
+    for episode in (*sitcom, *anime):
+        bind(env, episode)
+    own_job(env)  # a new-file backlog job is waiting
+    assert env.autopilot.plan_backfill(START) == []  # nothing is chosen: the backlog holds the backfill back
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    ids = env.autopilot.plan_backfill(START)
+    assert len(ids) == 2  # only the chosen show's files; the sitcom still waits for the backlog
+    backfill = [job for job in env.manager.get_all_jobs() if job.config.get("source") == AUTOPILOT_BACKFILL_SOURCE]
+    assert [job.priority for job in backfill] == [PRIORITY_NORMAL]
+    assert backfill[0].config["media_version_ids"] == ids
+    assert env.autopilot.plan_backfill(START + 1) == []  # one batch at a time
+
+
+def test_a_batch_that_runs_first_is_the_only_one_a_waiting_backfill_job_holds_back(env, settings, backfill):
+    backfill.rows = [unread("a1", show="Anime", show_key="2"), unread("n1", show="Sitcom", show_key="1")]
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    make_job(env, {"source": AUTOPILOT_BACKFILL_SOURCE, "media_version_ids": ["other"]})
+    assert env.autopilot.plan_backfill(START) == []
+    assert backfill.jobs == []
+
+
+def test_a_normal_batch_is_not_marked_urgent_and_a_special_of_a_chosen_show_is_not_first(env, settings, backfill):
+    backfill.rows = [unread("n1", show="Sitcom", show_key="1"), unread("sp", show="Anime", show_key="2", season=0)]
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    assert env.autopilot.plan_backfill(START) == ["n1", "sp"]
+    assert backfill.urgent == [False]
+
+
 def test_turning_the_backfill_off_stops_the_planning(env, settings):
     bind(env, add_episode(env, "unread.mkv"))
     env.autopilot.update_settings({"backfill": False})
@@ -945,6 +1072,7 @@ UNTOUCHED = {
     "auto_send_intros": False,
     "pause_mode": "any",
     "pause_resume_minutes": 2,
+    "analyse_first_shows": [],
 }  # the switches as first offered
 
 
@@ -962,6 +1090,7 @@ def test_changed_switches_are_saved_and_survive_a_restart(env, settings):
         "auto_send_intros": False,
         "pause_mode": "any",
         "pause_resume_minutes": 2,
+        "analyse_first_shows": [],
     }
     saved = SettingsManager(env.dir)  # a fresh read of the saved file, as after a restart
     assert saved.get(SETTING_AUTO_SEND) is False and saved.get(SETTING_ALERTS) is False
