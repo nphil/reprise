@@ -33,7 +33,7 @@ from ..markers.publishers import plex_db
 from . import plexbackup
 from .localvision import display_names
 from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
-from .publishing import AUTO_ACTOR, owner_sentence
+from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
 from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, read_plex_markers
 
 OWNER = "owner"
@@ -277,6 +277,7 @@ def _scan(service, show=None, season=None, *, plex=True):
     proposed = {v for v in store.versions_with_skips("proposed") if wanted(v)}
     approved = {v for v in store.versions_with_skips("approved") if wanted(v)}
     settled = publisher.settled_states(sorted(approved)) if publisher is not None and approved else {}
+    queued = {q["media_version_id"] for q in publisher.queued_sends()} if publisher is not None and approved else set()
     for version_id in sorted(proposed | approved):
         meta = rows[version_id]["metadata"]
         version = store.get_media(version_id)
@@ -290,7 +291,7 @@ def _scan(service, show=None, season=None, *, plex=True):
         if version_id in approved:
             ready = _ready(service, version_id, meta, result, version.duration_ms, settled)
             if ready:
-                groups[key]["ready"].append(ready)
+                groups[key]["ready"].append({**ready, "queued": version_id in queued})
     for group in groups.values():
         group[SURE].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
         group[NEEDS].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
@@ -639,7 +640,9 @@ def _backup(service, versions, now):
 def _send_one(service, version_id):
     """Prepare and apply one episode through the publisher, as a manual send does. ``(state, detail)``: ``sent`` with
     the change, ``already`` (Plex holds exactly what was approved: nothing to send), ``failed`` with a reason (nothing
-    reached Plex), ``unreachable`` (Plex could not be reached) or ``uncertain`` (nobody can tell whether Plex took it)."""
+    reached Plex and only the owner can fix it), ``later`` with a reason (nothing reached Plex, but Plex's database was
+    in the way and the same send may work later), ``unreachable`` (Plex could not be reached) or ``uncertain`` (nobody
+    can tell whether Plex took it)."""
     publisher, store = service.publisher, service.store
     result = store.get_result(version_id)
     bindings = service._bindings(version_id)
@@ -652,7 +655,7 @@ def _send_one(service, version_id):
     except Exception as exc:
         if _transient(exc):
             return "unreachable", "Plex could not be reached."
-        return "failed", owner_sentence(exc)
+        return ("later" if worth_trying_again(exc) else "failed"), owner_sentence(exc)
     try:
         return "sent", publisher.apply(change["id"], OWNER)
     except Exception as exc:
@@ -671,8 +674,16 @@ def _send_one(service, version_id):
                     logger.opt(exception=True).warning("Reprise could not close a change that never started")
             if _transient(exc):
                 return "unreachable", "Plex could not be reached."
-            return "failed", owner_sentence(exc)
+            return ("later" if worth_trying_again(exc) else "failed"), owner_sentence(exc)
         return "uncertain", "Reprise can't tell whether Plex took it. Check it in the Library."
+
+
+def _kept(why):
+    """The sentence for an approval that stays approved and that Reprise will send again by itself: it says what held
+    it up (``why`` is the refusal's own sentence)."""
+    why = why.removeprefix("Nothing was sent. ").removesuffix("Nothing was sent.").strip()
+    why = why if why.endswith((".", "!", "?")) else why + "."
+    return f"Saved, not sent yet. {why} Reprise will send it to Plex by itself as soon as it can."
 
 
 def _episode(rows, version_id):
@@ -716,7 +727,14 @@ def send(service, show, season, scope, *, to_plex=True, now=None, only=None):
             if scope == "sure"
             else "Nothing in this season is waiting to be sent."
         )
-    backup = _backup(service, todo, now) if to_plex and todo else None
+    try:
+        backup = _backup(service, todo, now) if to_plex and todo else None
+    except ReviewRefused as refused:
+        if scope == "approved":  # already approved: it stays approved and is sent by itself once the backup works
+            for version_id in todo:
+                service.publisher.queue_send(version_id, str(refused), now)
+            raise ReviewRefused(_kept(str(refused))) from refused
+        raise
     approved, failed, spans_of = [], [], {}
     if scope == "sure":
         outcome = service.approve_confident(title, season, only=wanted)
@@ -747,12 +765,19 @@ def send(service, show, season, scope, *, to_plex=True, now=None, only=None):
         if status == "already":
             already.append({**_episode(rows, version_id), "kinds": sorted(kinds_of.get(version_id, ()))})
             continue
-        failed.append({**_episode(rows, version_id), "reason": detail})
+        if status in ("later", "unreachable"):  # approved and kept; Reprise sends it again by itself
+            service.publisher.queue_send(version_id, detail, now)
+            failed.append({**_episode(rows, version_id), "reason": _kept(detail), "queued": True})
+        else:
+            failed.append({**_episode(rows, version_id), "reason": detail})
         if status in ("unreachable", "uncertain"):
             stopped = detail
-            failed += [
-                {**_episode(rows, v), "reason": "Not tried: sending stopped before it."} for v in todo[number + 1 :]
-            ]
+            for v in todo[number + 1 :]:
+                if status == "unreachable":
+                    service.publisher.queue_send(v, detail, now)
+                    failed.append({**_episode(rows, v), "reason": _kept(detail), "queued": True})
+                else:
+                    failed.append({**_episode(rows, v), "reason": "Not tried: sending stopped before it."})
             break
     return {
         "show": title,

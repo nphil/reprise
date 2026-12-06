@@ -6,12 +6,16 @@ from types import SimpleNamespace
 import pytest
 from flask import Flask
 
+from media_preview_generator.markers.publishers import plex_db
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.reprise import approvals, localvision, plexbackup
 from media_preview_generator.reprise.analysis import with_local_model
+from media_preview_generator.reprise.autosend import QueuedSender
 from media_preview_generator.reprise.models import AnalysisDraft, ReviewRefused
+from media_preview_generator.reprise.publishing import ReprisePublisher
 from media_preview_generator.reprise.store import RevisionConflict
 from media_preview_generator.web.routes.api_reprise import create_reprise_blueprint
-from tests.reprise.test_autosend import DURATION, Flaky, Lab, _marker_times, suggestion
+from tests.reprise.test_autosend import DURATION, Flaky, Lab, _marker_times, _plex, suggestion
 
 SURE_CREDITS = ("credits", 80_000, DURATION, localvision.HIGH)
 SURE_INTRO = ("intro", 5_000, 20_000, localvision.HIGH)
@@ -458,11 +462,9 @@ def test_a_plex_that_cannot_be_reached_stops_the_batch_and_says_what_was_not_tri
     done = approvals.send(lab.service, "Community", 1, "sure")
 
     assert done["sent"] == [] and done["stopped"] == "Plex could not be reached."
-    assert [f["reason"] for f in done["failed"]] == [
-        "Plex could not be reached.",
-        "Not tried: sending stopped before it.",
-        "Not tried: sending stopped before it.",
-    ]
+    saved = "Saved, not sent yet. Plex could not be reached. Reprise will send it to Plex by itself as soon as it can."
+    assert [f["reason"] for f in done["failed"]] == [saved, saved, saved]  # none was tried, all stay approved
+    assert len(lab.publisher.queued_sends()) == 3
 
 
 def test_sending_asks_for_something_that_exists(lab):
@@ -475,6 +477,143 @@ def test_sending_asks_for_something_that_exists(lab):
     ):
         with pytest.raises(ReviewRefused, match=sentence):
             approvals.send(lab.service, show, season, scope)
+
+
+# ── Plex's version never decides; its database layout does ───────────────────────────────────────────────────────
+
+
+class PlexHttp:
+    """What Plex's web address answers about the Lab's episodes, for the version it reports."""
+
+    def __init__(self, lab, version):
+        self.lab, self.version = lab, version
+
+    def __call__(self, method, path, **kwargs):
+        if path == "/identity":
+            body = {"machineIdentifier": "fixture-machine", "version": self.version}
+        else:
+            number = path.rsplit("/", 1)[1]
+            part = {
+                "id": number,
+                "key": f"/library/parts/{number}/file.mkv",
+                "size": (self.lab.library / f"episode-{number}.mkv").stat().st_size,
+                "Stream": [{"streamType": 2, "id": number}],
+            }
+            body = {
+                "Metadata": [{"ratingKey": number, "Media": [{"id": number, "duration": DURATION, "Part": [part]}]}]
+            }
+        return SimpleNamespace(json=lambda: {"MediaContainer": body})
+
+
+@pytest.fixture
+def real_gate(lab, monkeypatch):
+    """The Lab with the publisher's own database check back in place (the Lab replaces it with a fixed database), on a
+    Plex that reports ``lab.version``. Plex's own lock on its file is the one thing faked."""
+    lab.version = "1.43.6.11212-4b5f6a9c1"
+    publisher = ReprisePublisher(lab.store, lab.registry, lab.service, writes_enabled=True)
+    lab.service.publisher = lab.publisher = publisher
+    server = SimpleNamespace(_plex_http=lambda *a, **k: PlexHttp(lab, lab.version)(*a, **k))
+    monkeypatch.setattr(lab.registry, "get", lambda server_id: server)
+    monkeypatch.setattr(
+        plex_db.LocalPlexDb, "file_checks", lambda self, deadline: CapabilityReport(Capability.READY, "Ready")
+    )
+    return lab
+
+
+def plex_skips(lab):
+    with _plex(lab.plex) as db:
+        return db.execute("SELECT COUNT(*) FROM taggings WHERE tag_id=12").fetchone()[0]
+
+
+def test_a_plex_version_nobody_tested_still_receives_the_skips_when_its_database_has_the_expected_layout(real_gate):
+    lab = real_gate
+    sure, _ = sure_season(lab)
+
+    done = approvals.send(lab.service, "Community", 1, "sure")
+
+    assert [s["label"] for s in done["sent"]] == ["S01E01", "S01E02"] and done["failed"] == []
+    assert plex_skips(lab) == 2 and lab.publisher.queued_sends() == []
+
+
+def test_a_plex_whose_database_changed_is_refused_with_nothing_written_and_the_approval_is_kept_and_queued(real_gate):
+    lab = real_gate
+    sure, _ = sure_season(lab, (1,))
+    with _plex(lab.plex) as db:
+        db.execute("ALTER TABLE taggings DROP COLUMN thumb_url")
+    before = lab.rows()
+
+    done = approvals.send(lab.service, "Community", 1, "sure")
+
+    assert done["sent"] == [] and lab.rows() == before
+    [failed] = done["failed"]
+    assert failed["queued"] and failed["reason"].startswith(
+        "Saved, not sent yet. Plex's database is laid out differently"
+    )
+    assert "Nothing was sent" not in failed["reason"]
+    assert [r.review_status for r in owner_spans(lab, sure[0])] == ["approved"]  # still approved
+    assert [q["media_version_id"] for q in lab.publisher.queued_sends()] == [sure[0].vid]
+    assert counts(approvals.queue(lab.service))["ready"] == 1
+
+
+def test_an_approval_that_could_not_be_sent_is_sent_by_itself_once_plex_can_take_it(real_gate):
+    lab = real_gate
+    sure, _ = sure_season(lab, (1, 2))
+    with _plex(lab.plex) as db:
+        db.execute("ALTER TABLE taggings RENAME COLUMN thumb_url TO thumb_address")
+    approvals.send(lab.service, "Community", 1, "sure")
+    assert len(lab.publisher.queued_sends()) == 2 and plex_skips(lab) == 0
+    sender = QueuedSender(
+        lab.service, lab.concerns, lab.state, config_dir=str(lab.dir), clock=lab.clock, backup=lab.backups
+    )
+    later = max(q["retry_after"] for q in lab.publisher.queued_sends()) + 1
+
+    # Still the same Plex: it tries, is refused again, writes nothing and waits longer.
+    lab.clock.now = later
+    assert sender.sweep(later) == 0 and plex_skips(lab) == 0
+    assert [q["tries"] for q in lab.publisher.queued_sends()] == [2, 2]
+    assert sender.sweep(later) == 0 and [q["tries"] for q in lab.publisher.queued_sends()] == [2, 2]  # not due yet
+
+    with _plex(lab.plex) as db:  # Plex's layout is the one Reprise knows again
+        db.execute("ALTER TABLE taggings RENAME COLUMN thumb_address TO thumb_url")
+    later += 6 * 3600
+    lab.clock.now = later
+    backups = len(lab.backups.calls)
+
+    assert sender.sweep(later) == 2
+    assert plex_skips(lab) == 2 and lab.publisher.queued_sends() == []
+    assert len(lab.backups.calls) > backups  # backed up first, as for any send
+    assert counts(approvals.queue(lab.service))["ready"] == 0
+
+
+def test_a_queued_approval_the_owner_took_back_is_dropped_and_never_sent(real_gate):
+    lab = real_gate
+    sure, _ = sure_season(lab, (1,))
+    with _plex(lab.plex) as db:
+        db.execute("ALTER TABLE taggings RENAME COLUMN thumb_url TO thumb_address")
+    approvals.send(lab.service, "Community", 1, "sure")
+    lab.store.discard_owner_spans(sure[0].vid, lab.revision(sure[0]), "owner")
+    with _plex(lab.plex) as db:
+        db.execute("ALTER TABLE taggings RENAME COLUMN thumb_address TO thumb_url")
+    sender = QueuedSender(
+        lab.service, lab.concerns, lab.state, config_dir=str(lab.dir), clock=lab.clock, backup=lab.backups
+    )
+    later = lab.publisher.queued_sends()[0]["retry_after"] + 1
+    lab.clock.now = later
+
+    assert sender.sweep(later) == 0
+    assert plex_skips(lab) == 0 and lab.publisher.queued_sends() == []
+
+
+def test_a_failed_backup_keeps_the_approval_queued_instead_of_losing_it(lab):
+    sure, _ = sure_season(lab)
+    approvals.send(lab.service, "Community", 1, "sure", to_plex=False)
+    lab.backups.error = plexbackup.BackupFailed("The backup folder could not be written.")
+
+    with pytest.raises(ReviewRefused) as refused:
+        approvals.send(lab.service, "Community", 1, "approved")
+
+    assert str(refused.value).startswith("Saved, not sent yet. Reprise could not back up Plex's database first.")
+    assert len(lab.publisher.queued_sends()) == 2 and all(owner_spans(lab, ep) for ep in sure)
 
 
 # ── over HTTP ─────────────────────────────────────────────────────────────────────────────────────────────────────

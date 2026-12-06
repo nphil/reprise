@@ -26,7 +26,7 @@ from loguru import logger
 from ..shutdown import is_shutting_down
 from . import autosend, recovery
 from .alerts import Alerts
-from .autosend import AutoSender, LocalModelSender, label_of
+from .autosend import AutoSender, LocalModelSender, QueuedSender, label_of
 from .autostate import AutopilotState, Concerns
 from .nudges import Notifier
 from .playback import (
@@ -214,6 +214,15 @@ class Autopilot:
             backup=backup,
             hold=lambda: self.playback.send_hold(),
         )
+        self.queued_sender = QueuedSender(
+            service,
+            self.concerns,
+            self.state,
+            config_dir=config_dir,
+            clock=clock,
+            backup=backup,
+            hold=lambda: self.playback.send_hold(),
+        )
         self.notifier = Notifier(service, alerts, clock=clock)
         self.playback = PlaybackPause(service, clock=clock)
         self._nudges = {}
@@ -349,6 +358,7 @@ class Autopilot:
             self._step("planning the backfill", self._backfill_if_due, now)
             self._step("sending sure matches to Plex", self.sender.sweep, now)
             self._step("sending the local model's high-confidence skips to Plex", self.local_sender.sweep, now)
+            self._step("sending the skips you approved that could not be sent before", self.queued_sender.sweep, now)
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)
         finally:

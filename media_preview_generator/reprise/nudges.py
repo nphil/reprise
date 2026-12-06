@@ -345,7 +345,13 @@ class Notifier:
         sent = sum(len(entry["kinds"]) for entry in result["sent"])
         failed = result["failed"]
         done = sent if to_plex else approved
-        if not done:
+        queued = [f for f in failed if f.get("queued")]
+        failed = [f for f in failed if not f.get("queued")]
+        partly_queued = bool(queued) and bool(done)
+        if not done and queued:
+            text = f"Saved for {label}. Plex couldn't take it yet, so Reprise will send it by itself as soon as it can."
+            done = approved
+        elif not done:
             text = f"Nothing was sent for {label}." if to_plex else f"Nothing was approved for {label}."
         elif to_plex:
             text = f"Sent {_plural(sent, 'sure one', 'sure ones')} to Plex for {label}."
@@ -354,6 +360,8 @@ class Notifier:
                 f"Approved {_plural(approved, 'sure one', 'sure ones')} for {label}. "
                 "Sending to Plex is off, so nothing was sent."
             )
+        if partly_queued:
+            text += f" {len(queued)} couldn't be sent yet; Reprise will send them by itself as soon as it can."
         if failed:
             text += f" {len(failed)} didn't go through. {failed[0]['reason']}"
             self._drop(f"season:{show}|{season}")  # so the next pass tells the owner what is still waiting

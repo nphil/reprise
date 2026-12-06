@@ -19,12 +19,10 @@ from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusy
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
     PLEX_BUSY_PREFIX,
-    TESTED_PMS_LABEL,
     WAIT_SLICE_S,
     LocalPlexDb,
     beside_another_plex,
     decode_extra_data,
-    is_tested_pms_version,
     node_wording,
     plex_busy_error,
     plex_db_path,
@@ -110,16 +108,11 @@ class LoudnessPlexDb(LocalPlexDb):
         ):
             return
         self._identity_proven_at = None
-        machine, version = self._read_identity()
+        machine, _version = self._read_identity()
         actual = plex_machine_identifier(str(self.folder))
         if not isinstance(machine, str) or not machine or not actual or actual != machine:
             raise PublishError(
                 "Cannot prove this database belongs to the connected Plex server", state=Capability.MISCONFIGURED
-            )
-        if not is_tested_pms_version(version):
-            raise PublishError(
-                f"Loudness writes have only been verified with Plex {TESTED_PMS_LABEL}",
-                state=Capability.UNSUPPORTED_SCHEMA,
             )
         self.machine_identifier = machine
         self._identity_proven_at = time.monotonic()

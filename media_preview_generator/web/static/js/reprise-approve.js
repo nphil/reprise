@@ -329,7 +329,9 @@
         step('High-confidence suggestions', sendButton(plan, 'sure', !plan.needs.length, loadRoute), planDetails(plan, 'sure'));
       }
       if (plan.ready.length) {
-        step('Approved, not sent', sendButton(plan, 'approved', !plan.needs.length && !plan.sure.length, loadRoute), planDetails(plan, 'ready'));
+        const waiting = plan.ready.filter(item => item.queued).length;   // Reprise is already trying these by itself
+        step(waiting ? 'Approved, will be sent automatically' : 'Approved, not sent',
+          sendButton(plan, 'approved', !plan.needs.length && !plan.sure.length, loadRoute), planDetails(plan, 'ready'));
       }
       const candidates = [...plan.needs, ...plan.sure];
       if (candidates.length) {
@@ -362,6 +364,7 @@
     const r = entry.result;
     const approvedSkips = skipCount(r.approved);
     const trouble = r.failed.length > 0 || Boolean(r.stopped);
+    const queued = r.failed.filter(f => f.queued).length;   // approved and kept: Reprise sends these by itself later
     const view = { tone: 'lu-pos', mark: 'send-check', title: '', detail: [entry.label], more: [], canUndo: false };
     if (entry.undone) {
       view.mark = 'arrow-counterclockwise'; view.tone = entry.undone.failed.length ? 'lu-warn' : 'lu-pos';
@@ -388,10 +391,13 @@
       if (trouble) { view.tone = 'lu-warn'; view.mark = 'exclamation-circle'; }
     } else if (r.approved.length) {
       view.title = 'Approved ' + plural(approvedSkips, 'skip');
-      view.detail.push(r.failed.length ? 'Not sent' : (r.already || []).length ? 'Plex already has them' : 'Not sent · Review only');
+      view.detail.push(queued ? 'Saved · will be sent to Plex automatically' : r.failed.length ? 'Not sent' : (r.already || []).length ? 'Plex already has them' : 'Not sent · Review only');
       view.mark = 'check2-all'; view.tone = trouble ? 'lu-warn' : 'lu-pos';
     } else if ((r.already || []).length && !r.failed.length) {
       view.title = 'Plex already has these skips'; view.detail.push('Nothing to send'); view.mark = 'check2-all';
+    } else if (queued) {
+      view.title = 'Saved. It will be sent to Plex automatically'; view.tone = 'lu-warn'; view.mark = 'clock-history';
+      view.detail.push('Plex couldn’t take it yet');
     } else {
       view.title = 'Nothing was sent'; view.tone = 'lu-warn'; view.mark = 'exclamation-circle';
     }

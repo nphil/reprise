@@ -257,7 +257,7 @@ What sending does: Plex keeps its intro and credits markers in its own database,
 
 ### Before you start
 
-- **Plex Media Server 1.43.4.x or 1.43.5.x.** Reprise has only been verified with these versions, and it refuses any other ("This Plex version has not been verified for database publication").
+- **A Plex Media Server whose database Reprise recognises.** Reprise doesn't look at Plex's version number. Before every change it checks that Plex's database is laid out the way it expects, and if Plex changed that in an update it refuses and sends nothing ("Plex's database is laid out differently from what Reprise expects"). A skip you approved stays approved and is sent by itself once that works again.
 - **Plex and Reprise on the same machine.** Reprise opens Plex's database file itself, so the file has to be on a local disk of that machine. A copy of the folder, or a folder reached over the network (NFS or SMB), does not work.
 - **Plex running.** Reprise checks that Plex has its database open when you turn sending on, and again for every change.
 - **A Plex Pass, to see the result.** Plex serves no intro or credits markers (the Skip buttons) unless the server has a Plex Pass, and the person watching needs a Plex Pass or to be in your Plex Home.
@@ -376,7 +376,7 @@ After **Sending to Plex can't be turned on:** the reason that follows is one of 
 | Reason shown | What it means | What to do |
 |---|---|---|
 | The local Plex database did not pass its safety checks | Reprise found the file, but a check failed. The checks are: the database is on a local disk, Reprise can write it, and Plex has it open through the very same folder. Plex may be stopped, Reprise may reach the file by a different path than Plex does, the folder may be shared read-only, or the database may be on a network share. | Start Plex. Use exactly the host path Plex uses. Share read-write. See the rows above. |
-| This Plex version has not been verified for database publication | Reprise only sends to Plex Media Server 1.43.4.x or 1.43.5.x. | Use one of those versions. |
+| Plex's database is laid out differently from what Reprise expects | Plex changed its database in an update, so Reprise can't be sure of writing it safely and sent nothing. Your approvals are saved and are sent by themselves once Reprise knows the new layout. | Update Reprise. |
 | The local database belongs to a different Plex server | `Preferences.xml` in the shared folder names a different Plex than the one Reprise is connected to. | Share the folder of the Plex you connected. |
 | The connected Plex server identity changed | The Plex Reprise is connected to now is not the Plex the episode was read from. | Check the address in **Edit**, then refresh the library. |
 | The publication target is not current and uniquely bound, or no episodes are in the library yet | The episode changed since Reprise read it, or there is no episode to check. | Refresh the library and try again. |

@@ -29,11 +29,8 @@ from PIL import Image
 from ..settings import load_server
 from .base import Capability, CapabilityReport, PublishError
 from .plex_db import (
-    TESTED_PMS_LABEL,
-    TESTED_PMS_VERSIONS,
     LocalPlexDb,
     beside_another_plex,
-    is_tested_pms_version,
     node_wording,
     plex_db_path,
     plex_machine_identifier,
@@ -276,12 +273,6 @@ class LocalChapters:
                 code="unsupported",
                 state=Capability.MISCONFIGURED,
             )
-        if not is_tested_pms_version(version):
-            raise ChapterError(
-                f"Chapter registration has only been verified with Plex {TESTED_PMS_LABEL}",
-                code="unsupported",
-                state=Capability.UNSUPPORTED_SCHEMA,
-            )
 
     @staticmethod
     def _schema(conn: sqlite3.Connection) -> None:
@@ -351,7 +342,7 @@ class LocalChapters:
         return CapabilityReport(
             Capability.READY,
             "Plex chapter registration is ready",
-            {"capability": CHAPTER_CAPABILITY, "supported_pms_versions": [f"{v}.x" for v in TESTED_PMS_VERSIONS]},
+            {"capability": CHAPTER_CAPABILITY},
         )
 
     @staticmethod

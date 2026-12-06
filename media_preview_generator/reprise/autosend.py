@@ -754,3 +754,114 @@ class LocalModelSender(AutoSender):
         # A failure told about this episode earlier is over: Plex has the skip.
         self.concerns.resolve(f"{LOCAL_FAILED_KEY}:{version_id}", f"Plex already has the skip for {label}.")
         return outcome
+
+
+# ── approvals the owner made that could not be sent yet ──────────────────────────────────────────────────────────
+
+WAITING_KEY = "approved_waiting"
+WAITING_ALERT_AFTER_S = 3600  # the owner is told when an approval has waited this long
+
+
+class QueuedSender(AutoSender):
+    """Sends the owner's own approvals again that could not reach Plex when the owner sent them.
+
+    A send that Plex's database stopped (it was busy or unreachable, or its layout is one this Reprise does not know
+    yet) leaves the approval in place and puts the episode in ``reprise_send_queue``. This sender tries each queued
+    episode again when it is due, through the very same prepare, backup and apply a manual send goes through, so
+    nothing is checked less. It shares the pause, the hold while someone is watching and the backup rules of the
+    sender of sure matches, but not its switch: the owner approved these, and only the Settings switch for sending to
+    Plex at all (``writes_enabled``) stands in the way."""
+
+    TABLE = _ATTEMPTS_TABLE  # unused: what this sender decides is kept in the publisher's queue
+
+    def __init__(self, service, concerns, state, *, config_dir, clock=time.time, backup=None, hold=None):
+        super().__init__(
+            service,
+            concerns,
+            state,
+            config_dir=config_dir,
+            enabled=lambda: True,
+            clock=clock,
+            backup=backup,
+            hold=hold,
+        )
+
+    def sweep(self, now=None):
+        """Send the queued approvals that are due. Returns how many reached Plex."""
+        now = self._clock() if now is None else now
+        publisher = self.service.publisher
+        if publisher is None:
+            return 0
+        queued = publisher.queued_sends()
+        sent = 0
+        if queued and not self.blocked(now):
+            due = [row for row in queued if row["retry_after"] <= now]
+            for row in due[:SENDS_PER_PASS]:
+                if is_shutting_down() or self.blocked(now):
+                    break
+                try:
+                    outcome = self._one(row["media_version_id"], now)
+                except Exception:
+                    logger.opt(exception=True).warning(
+                        "Reprise could not send an approved skip to Plex. It will try again later"
+                    )
+                    publisher.queue_send(row["media_version_id"], "Something unexpected stopped it.", now)
+                    continue
+                if outcome == "sent":
+                    sent += 1
+                elif outcome == "stop":
+                    break
+        self._tell(publisher.queued_sends(), now)
+        return sent
+
+    def _one(self, version_id, now):
+        """Try one queued episode: ``sent``, ``gone`` (nothing left to send), ``later`` or ``stop`` (Plex can't be
+        reached: the rest are not tried now)."""
+        from .approvals import _send_one
+
+        service, publisher = self.service, self.service.publisher
+        result, bindings = service.store.get_result(version_id), service._bindings(version_id)
+        if result is None or not bindings or not service.eligible_ranges(result, bindings[0][0]):
+            publisher.unqueue_send(version_id)  # taken back, or no longer in the library
+            return "gone"
+        cfg = service.registry.get_config(bindings[0][1])
+        database = plex_db.PlexMarkerPublisher.db_path_for(cfg) if cfg else None
+        if not database or not self._backed_up(database, now):
+            publisher.queue_send(version_id, "Plex's database could not be backed up first.", now)
+            return "stop"
+        status, detail = _send_one(service, version_id)
+        if status in ("sent", "already"):
+            publisher.unqueue_send(version_id)
+            label = label_of(bindings[0][2])
+            logger.info("Reprise sent the approved skips of {} to Plex by itself", label)
+            return "sent" if status == "sent" else "gone"
+        if status == "uncertain":
+            publisher.unqueue_send(version_id)
+            self._pause(
+                now, UNCERTAIN_PAUSE_S, "Paused for a while because Reprise can't tell whether Plex took a change."
+            )
+            self.concerns.raise_problem(
+                f"{UNCERTAIN_KEY}:{version_id}",
+                "Check a change in Plex",
+                f"Reprise can't tell whether Plex took the skips you approved for {label_of(bindings[0][2])}. It paused "
+                "automatic sending for 6 hours and won't send them again. Check the episode in Reprise.",
+            )
+            return "stop"
+        if status == "failed":  # only the owner can fix this one: it waits in To approve with its reason
+            publisher.unqueue_send(version_id)
+            return "gone"
+        publisher.queue_send(version_id, detail, now)
+        return "stop" if status == "unreachable" else "later"
+
+    def _tell(self, queued, now):
+        """Tell the owner once when approved skips have waited a long time, and again when they are all sent."""
+        old = [row for row in queued if now - row["queued_at"] >= WAITING_ALERT_AFTER_S]
+        if old:
+            self.concerns.raise_problem(
+                WAITING_KEY,
+                "Approved skips are waiting to be sent",
+                f"{len(old)} approved skip{'s' if len(old) != 1 else ''} haven't reached Plex yet. "
+                f"{old[0]['reason']} Reprise keeps trying by itself; your approvals are saved.",
+            )
+        elif not queued:
+            self.concerns.resolve(WAITING_KEY, "The skips you approved have reached Plex.")

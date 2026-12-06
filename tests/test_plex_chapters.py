@@ -399,27 +399,15 @@ def test_chapterless_is_distinct_from_unindexed_and_requires_no_marker_tag(backe
     assert caught.value.code == "pending_index"
 
 
+@pytest.mark.parametrize("machine", ["", "other"])
+def test_unknown_identity_refuses_capability(backend, machine):
+    assert not backend.capability(machine, VERSION, deadline=time.monotonic() + 3).ready
+
+
 @pytest.mark.parametrize(
-    "machine,version",
-    [
-        ("", VERSION),
-        ("other", VERSION),
-        (MACHINE, "1.44.0.12"),
-        (MACHINE, "1.43.3.123"),
-        (MACHINE, "1.43.6.1"),
-        (MACHINE, "1.43.50.1"),
-        (MACHINE, "11.43.5.1"),
-        (MACHINE, "1.43.5"),
-        (MACHINE, "1.43.4.invalid"),
-        (MACHINE, ""),
-    ],
+    "version", ["1.43.4.10903-e5521bd8c", "1.43.5.11029-6bf8af3f0", "1.43.6.11212-abcdef012", "1.44.0.12", "2.0.1.5"]
 )
-def test_unknown_identity_or_version_refuses_capability(backend, machine, version):
-    assert not backend.capability(machine, version, deadline=time.monotonic() + 3).ready
-
-
-@pytest.mark.parametrize("version", ["1.43.4.10903-e5521bd8c", "1.43.5.11029-6bf8af3f0"])
-def test_tested_versions_are_ready(backend, version):
+def test_any_plex_version_is_ready_when_the_database_has_the_expected_layout(backend, version):
     assert backend.capability(MACHINE, version, deadline=time.monotonic() + 3).ready
 
 

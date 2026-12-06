@@ -2,8 +2,8 @@
 
 The app and Plex are separate databases. An intent is committed in markers.db
 before Plex can commit. Interrupted intents are classified by exact snapshots;
-recovery never repeats a write. Only the tested local Plex representation is
-supported. The old publisher's broad replacement and version-winner logic are
+recovery never repeats a write. Plex's version number is never a reason to refuse: only a database that proves the
+representation Reprise relies on (``_snapshot`` and ``_plan``) is written. The old publisher's broad replacement and version-winner logic are
 not authorization and are not used here.
 """
 
@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from ..markers.models import Marker, MarkerType
 from ..markers.publishers import plex_db
+from ..markers.publishers.base import Capability
 from .admission import stable_metadata
 from .identity import is_current
 from .models import PlaybackIdentity
@@ -31,6 +32,10 @@ from .store import RevisionConflict
 class PublicationConflict(RevisionConflict, ValueError):
     """The reviewed state or the external database no longer matches."""
 
+
+# How long a queued send waits before its first retry, doubling after each failure up to the longest wait.
+QUEUE_RETRY_S = 5 * 60
+QUEUE_RETRY_MAX_S = 6 * 3600
 
 # Who the journal names for a change Reprise made by itself (its automatic sending); the owner's carry their own name.
 AUTO_ACTOR = "reprise-auto"
@@ -47,7 +52,10 @@ _UNREADABLE_MARKER = (
     "Plex has a skip marker here that Reprise can't read, so it left it alone. "
     "Remove or fix that marker in Plex, then try again."
 )
-_UNKNOWN_DATABASE = "This version of Plex's database isn't one Reprise knows how to change. Nothing was sent."
+_UNKNOWN_DATABASE = (
+    "Plex's database is laid out differently from what Reprise expects (Plex may have changed it in an update), "
+    "so Reprise didn't change it. Nothing was sent."
+)
 _DATABASE_MOVED = "Plex's database changed while Reprise was working, so nothing was sent. Try again."
 _WHICH_COPY = "Reprise doesn't know which copy of this file in Plex to use. Refresh the library, then try again."
 _OWNER_SENTENCES = {
@@ -60,9 +68,6 @@ _OWNER_SENTENCES = {
     ),
     "The connected Plex server identity changed": (
         "The Plex server behind this connection has changed. Check Connections, then refresh the library."
-    ),
-    "This Plex version has not been verified for database publication": (
-        "Reprise hasn't been tested with this version of Plex, so it won't change Plex's database. Nothing was sent."
     ),
     "Plex no longer resolves the exact metadata item": (
         "Plex no longer lists this episode the way it did. Refresh the library, then try again."
@@ -138,10 +143,30 @@ _OWNER_SENTENCES = {
 }
 
 
+# Refusals that say nothing about the approval itself: Plex's database was in the way (a busy or moving file, a layout
+# Reprise doesn't know yet). The approval stays and is sent again by itself later (``ReprisePublisher.queue_send``).
+_TRY_AGAIN_LATER = frozenset(
+    {_UNKNOWN_DATABASE, _DATABASE_MOVED, _OWNER_SENTENCES["The local Plex database did not pass its safety checks"]}
+)
+
+
+def worth_trying_again(exc):
+    """Whether a refused send is worth repeating later with no change from the owner: Plex or its database could not
+    be reached or read right now, or its layout is one this Reprise does not know (a later Reprise may)."""
+    state = getattr(exc, "state", None)
+    return (
+        isinstance(exc, OSError | sqlite3.OperationalError)
+        or state in (Capability.UNSUPPORTED_SCHEMA, Capability.UNREACHABLE)
+        or owner_sentence(exc) in _TRY_AGAIN_LATER
+    )
+
+
 def owner_sentence(exc):
     """Why a send, or an undo, was refused, as one plain sentence with what to do next. A refusal this table does not
     know is already worded for the owner (the limits in ``policy.py`` and ``review.py``, Plex's own database errors)
     and is shown as it came."""
+    if getattr(exc, "state", None) is Capability.UNSUPPORTED_SCHEMA:  # what the database writer found in Plex's tables
+        return _UNKNOWN_DATABASE
     text = str(exc).strip().rstrip(".") or type(exc).__name__
     return _OWNER_SENTENCES.get(text) or f"{text}."
 
@@ -211,6 +236,11 @@ class ReprisePublisher:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS reprise_publication_media ON reprise_publication_changes(media_version_id,created_at)"
             )
+            # Approvals Reprise could not send yet (Plex or its database was in the way). They stay approved; the
+            # queue only says which ones to send again by itself, and when.
+            conn.execute("""CREATE TABLE IF NOT EXISTS reprise_send_queue (
+                media_version_id TEXT PRIMARY KEY, reason TEXT NOT NULL, queued_at INTEGER NOT NULL,
+                tries INTEGER NOT NULL, retry_after INTEGER NOT NULL)""")
 
     @contextmanager
     def _journal(self):
@@ -251,8 +281,6 @@ class ReprisePublisher:
         live = server._plex_http("get", "/identity").json()["MediaContainer"]
         if str(live.get("machineIdentifier", "")) != identity.plex_machine_identifier:
             raise PublicationConflict("The connected Plex server identity changed")
-        if not plex_db.is_tested_pms_version(live.get("version")):
-            raise ValueError("This Plex version has not been verified for database publication")
         items = (
             server._plex_http("get", f"/library/metadata/{identity.rating_key}")
             .json()["MediaContainer"]
@@ -724,6 +752,33 @@ class ReprisePublisher:
             if row["state"] != "not_applied":
                 return "An earlier change to Plex for it is not finished."
         return None
+
+    def queue_send(self, media_version_id, reason, now=None):
+        """Keep an approval that could not be sent to be sent again by itself: first in ``QUEUE_RETRY_S``, then later
+        and later (up to ``QUEUE_RETRY_MAX_S``). ``reason`` is the sentence that says why it could not go."""
+        now = int(time.time() if now is None else now)
+        with self._journal() as conn:
+            row = conn.execute(
+                "SELECT tries FROM reprise_send_queue WHERE media_version_id=?", (media_version_id,)
+            ).fetchone()
+            tries = (row["tries"] if row else 0) + 1
+            wait = min(QUEUE_RETRY_S * 2 ** (tries - 1), QUEUE_RETRY_MAX_S)
+            conn.execute(
+                "INSERT INTO reprise_send_queue VALUES (?,?,?,?,?) ON CONFLICT(media_version_id) DO UPDATE SET "
+                "reason=excluded.reason, tries=excluded.tries, retry_after=excluded.retry_after",
+                (media_version_id, reason, now, tries, now + wait),
+            )
+
+    def unqueue_send(self, media_version_id):
+        """Forget a queued send: it reached Plex, Plex already holds it, or nothing is approved any more."""
+        with self._journal() as conn:
+            conn.execute("DELETE FROM reprise_send_queue WHERE media_version_id=?", (media_version_id,))
+
+    def queued_sends(self):
+        """``[{"media_version_id", "reason", "queued_at", "tries", "retry_after"}]``, oldest first."""
+        with self.store.marker_store._reading() as conn:
+            rows = conn.execute("SELECT * FROM reprise_send_queue ORDER BY queued_at, media_version_id").fetchall()
+        return [dict(row) for row in rows]
 
     def unfinished_writes(self):
         """How many changes are being written to Plex right now or were cut off mid-write (``applying``/``undoing``).
