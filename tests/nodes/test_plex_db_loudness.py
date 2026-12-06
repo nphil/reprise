@@ -330,12 +330,10 @@ class TestTheNodeProvesWhichPlexItWrites:
             "Cannot prove this database belongs to the connected Plex server",
         )
 
-    def test_an_untested_plex_version_writes_nothing(self, node, folder):
+    def test_a_new_plex_version_with_the_expected_database_layout_is_written(self, node, folder):
         db, _ = _remote(node, _plex(version="1.99.0.1-new"))
-        with pytest.raises(PublishError) as ei:
-            loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
-        assert ei.value.state is Capability.UNSUPPORTED_SCHEMA
-        assert _extra(folder, "media_streams", 11) == BEFORE
+        assert loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline()) is True
+        assert _extra(folder, "media_streams", 11) == PLEX_ANALYSED
 
     def test_a_plex_that_cant_say_who_it_is_is_unreachable_and_nothing_is_sent(self, node):
         server = MagicMock()
