@@ -441,14 +441,14 @@ def test_other_sources_times_become_hints_named_for_who_gave_them():
 def test_only_high_confidence_local_model_suggestions_are_up_for_bulk_approval():
     high = join(verdicts={"credits": verdict(confidence="high"), "intro": verdict("intro", 5000, 90000, "high")})
     medium = join(verdicts={"credits": verdict(confidence="medium")})
-    assert [r.kind for r in service._confident_local(high.ranges, high.evidence)] == ["credits", "intro"]
-    assert service._confident_local(medium.ranges, medium.evidence) == []
+    assert [r.kind for r in service.confident_picks(high.ranges, high.evidence)] == ["credits", "intro"]
+    assert service.confident_picks(medium.ranges, medium.evidence) == []
     owner = rng("intro", 4000, 90000, "owner", locked=True)
     mixed = join(owner, verdicts={"intro": verdict("intro", 5000, 90000, "high")})
-    assert service._confident_local(mixed.ranges, mixed.evidence) == []  # the owner's own span wins
+    assert service.confident_picks(mixed.ranges, mixed.evidence) == []  # the owner's own span wins
     plex = rng("credits", 1000000, 1100000, "plex")
     other = join(plex, verdicts={"credits": verdict(confidence="high")})
-    assert [r.suggested_by for r in service._confident_local(other.ranges, other.evidence)] == [("Local model",)]
+    assert [r.suggested_by for r in service.confident_picks(other.ranges, other.evidence)] == [("Local model",)]
 
 
 # --- settings and the season-wide approval over HTTP -------------------------------------------------------------------

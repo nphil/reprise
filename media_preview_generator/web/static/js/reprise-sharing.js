@@ -67,7 +67,7 @@
         const box = el('input', null, 'form-check-input');
         box.id = 'rpAutoSendIntros'; box.type = 'checkbox'; box.setAttribute('role', 'switch'); box.setAttribute('aria-describedby', 'rpAutoSendIntrosHelp');
         const label = el('label', 'Send the sure intros to Plex automatically', 'form-check-label'); label.htmlFor = box.id;
-        const help = el('p', 'When the AI model is sure where an intro starts and ends, Reprise sends that skip to Plex on its own. Turn on “Allow sending to Plex” above first. It only does this for episodes, never films, and never over anything you set or protected. You can undo every automatic change.', 'rp-note');
+        const help = el('p', 'When the AI model is sure where an intro starts and ends, or several of the file’s chapters, the online lists, the AI model and the comparison with other episodes agree, Reprise sends that skip to Plex on its own. Turn on “Allow sending to Plex” above first. It only does this for episodes, never films, and never over anything you set or protected. You can undo every automatic change.', 'rp-note');
         help.id = 'rpAutoSendIntrosHelp';
         wrap.append(box, label); row.append(wrap, help); slot.append(row);
         bindSwitch(box, 'auto_send_intros');

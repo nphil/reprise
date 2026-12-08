@@ -129,3 +129,31 @@ def test_chapters_are_read_from_a_real_file(tmp_path):
     assert read == [("Opening", 0, 1000), ("Part", 1000, 3000), ("Ending", 3000, 4000), ("Preview", 4000, 5000)]
     assert chapters.spans(read, 5000)["credits"] == (3000, 5000, 1000)
     assert chapters.read("ffprobe", str(tmp_path / "missing.mkv")) == []
+
+
+def test_the_layout_says_what_follows_the_ending_so_a_part_c_is_never_covered_by_final_credits():
+    # season 2 episode 24: the ending is 1234.4 to 1322.8, then Part C (story), then a preview
+    chapters_of_24 = [
+        ("Part A", 0, 600000),
+        ("Ending", 1234400, 1322800),
+        ("Part C", 1322800, 1424000),
+        ("Preview", 1424000, 1441024),
+    ]
+    mark = chapters.layout(chapters_of_24, 1441024)["credits"]
+    assert (mark.start_ms, mark.stop_ms, mark.follows) == (1234400, 1322800, "story")
+    # season 2 episode 23: the ending, then only the preview
+    chapters_of_23 = [("Part A", 0, 600000), ("Ending", 1323000, 1425000), ("Preview", 1425000, 1441024)]
+    mark = chapters.layout(chapters_of_23, 1441024)["credits"]
+    assert (mark.start_ms, mark.stop_ms, mark.follows) == (1323000, 1441024, "preview")
+    assert chapters.layout([("Ending", 1323000, 1441024)], 1441024)["credits"].follows == "nothing"
+
+
+def test_titles_in_other_languages_and_with_accents_are_read():
+    for title in ("オープニング", "Vorspann", "Abertura 1"):
+        assert "intro" in chapters.spans([(title, 0, 60000), ("Part", 60000, 160000)], 160000), title
+    for title in ("エンディング", "スタッフロール", "Abspann", "Créditos", "Ending Theme"):
+        assert "credits" in chapters.spans([("Part", 0, 100000), (title, 100000, 160000)], 160000), title
+    # a Japanese or German preview follows the ending without being story
+    for preview in ("次回予告", "Vorschau", "Prochainement"):
+        found = chapters.layout([("Part", 0, 100000), ("ED", 100000, 150000), (preview, 150000, 160000)], 160000)
+        assert found["credits"].follows == "preview", preview

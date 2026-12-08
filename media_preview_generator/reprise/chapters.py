@@ -14,6 +14,7 @@ import statistics
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from typing import NamedTuple
 
 from .models import OnlineWindow
 from .verification_profile import PROFILE_SPEC
@@ -27,14 +28,63 @@ AGREEMENT_MIN_FILES = 3
 CLUSTER_MS = 2000  # a chapter this close to the show's usual length is not an outlier
 PROBE_TIMEOUT = 30
 
-_INTRO = {"opening", "op", "intro", "introduction", "openingcredits", "titlesequence", "maintitles"}
-_CREDITS = {"ending", "ed", "credits", "endcredits", "endingcredits", "outro", "closing", "closingcredits"}
-_AFTER_CREDITS = re.compile(r"^(preview|nextep|next|comingup|comingnext|comingsoon|trailer|teaser|sneakpeek)")
+_INTRO = {
+    "opening",
+    "op",
+    "intro",
+    "introduction",
+    "openingcredits",
+    "titlesequence",
+    "maintitles",
+    "openingtheme",
+    "openingsong",
+    "vorspann",
+    "abertura",
+    "apertura",
+    "オープニング",
+    "オープニングテーマ",
+    "片头",
+    "片頭",
+    "오프닝",
+}
+_CREDITS = {
+    "ending",
+    "ed",
+    "credits",
+    "endcredits",
+    "endingcredits",
+    "outro",
+    "closing",
+    "closingcredits",
+    "endingtheme",
+    "endingsong",
+    "endtitles",
+    "closingtitles",
+    "finalcredits",
+    "staffroll",
+    "endroll",
+    "abspann",
+    "nachspann",
+    "creditos",
+    "créditos",
+    "creditosfinales",
+    "encerramento",
+    "エンディング",
+    "エンディングテーマ",
+    "スタッフロール",
+    "片尾",
+    "엔딩",
+}
+# What follows an ending without being part of the story: the next episode's preview, in the usual languages.
+_AFTER_CREDITS = re.compile(
+    r"^(preview|nextep|next|comingup|comingnext|comingsoon|trailer|teaser|sneakpeek|vorschau|anteprima|previa|prévia"
+    r"|avance|adelanto|prochain|proximo|próximo|次回|予告|预告|預告|예고|다음)"
+)
 
 
 def _key(title: str) -> str:
     """A chapter title reduced to its letters, lower case, without a trailing number ("Ending 2" is "ending")."""
-    return re.sub(r"[^a-z0-9]", "", title.lower()).rstrip("0123456789")
+    return re.sub(r"[\W_]", "", title.casefold()).rstrip("0123456789")
 
 
 def read(ffprobe: str, path: str) -> list[tuple[str, int, int]]:
@@ -60,30 +110,54 @@ def read(ffprobe: str, path: str) -> list[tuple[str, int, int]]:
         return []
 
 
-def spans(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[str, tuple[int, int, int]]:
-    """``{kind: (start_ms, end_ms, chapter_ms)}`` the chapters propose for a file of this length.
+class Mark(NamedTuple):
+    """One kind's chapter as a skip: ``start_ms`` to ``stop_ms`` (the file's end for credits only previews follow),
+    ``chapter_ms`` is the chapter's own length (which is what a show's episodes are compared by), ``end_ms`` its own end,
+    and ``follows`` (credits only) what comes after it: ``nothing``, only a ``preview``, or ``story`` (an epilogue, a
+    Part C, a post-credits scene: anything that is not a preview, so the credits are never the last thing)."""
+
+    start_ms: int
+    stop_ms: int
+    chapter_ms: int
+    end_ms: int
+    follows: str = ""
+
+
+def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[str, Mark]:
+    """``{kind: Mark}`` the chapters propose for a file of this length.
 
     The opening is its chapter; the first one of that name. The ending starts at the last chapter titled like credits
     and runs to the end of the file when nothing follows it but previews (or nothing at all), otherwise to its own
-    end. ``chapter_ms`` is the chapter's own length, which is what a show's episodes are compared by.
+    end.
     """
     found = {}
     last = len(chapters) - 1
     for i, (title, start, end) in enumerate(chapters):
         name = _key(title)
+        follows = ""
         if name in _INTRO and "intro" not in found:
             kind, stop = "intro", end
         elif name in _CREDITS:
             kind = "credits"
-            tail_is_preview = all(_AFTER_CREDITS.match(_key(t)) for t, _, _ in chapters[i + 1 :])
-            stop = duration_ms if i == last or tail_is_preview else end
+            if i == last:
+                follows = "nothing"
+            elif all(_AFTER_CREDITS.match(_key(t)) for t, _, _ in chapters[i + 1 :]):
+                follows = "preview"
+            else:
+                follows = "story"
+            stop = end if follows == "story" else duration_ms
         else:
             continue
         if kind == "credits" and stop > duration_ms - END_SLACK_MS and stop != duration_ms:
             stop = duration_ms
         if 0 <= start < stop <= duration_ms:
-            found[kind] = (start, stop, end - start)
+            found[kind] = Mark(start, stop, end - start, end, follows)
     return found
+
+
+def spans(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[str, tuple[int, int, int]]:
+    """``{kind: (start_ms, end_ms, chapter_ms)}`` the chapters propose for a file of this length (see ``layout``)."""
+    return {kind: (m.start_ms, m.stop_ms, m.chapter_ms) for kind, m in layout(chapters, duration_ms).items()}
 
 
 def windows(

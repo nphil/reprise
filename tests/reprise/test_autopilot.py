@@ -15,7 +15,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.markers.store import MarkerStore
-from media_preview_generator.reprise import recovery
+from media_preview_generator.reprise import consensus, recovery
 from media_preview_generator.reprise.alerts import TOKEN_FILE, Alerts
 from media_preview_generator.reprise.autopilot import (
     ASIDE_QUIET_S,
@@ -25,6 +25,7 @@ from media_preview_generator.reprise.autopilot import (
     BACKLOG_FILES_PER_JOB,
     BACKLOG_JOBS_ACTIVE,
     BACKLOG_JOBS_PER_PASS,
+    CROSS_CHECK_TRIES,
     DISK_OK_BYTES,
     FILES_PER_JOB,
     HEALTH_EVERY_S,
@@ -269,7 +270,8 @@ def backfill(env, monkeypatch):
     monkeypatch.setattr(
         env.service,
         "enqueue_backfill",
-        lambda ids, label, urgent=False: plan.jobs.append((list(ids), label)) or plan.urgent.append(urgent),
+        lambda ids, label, urgent=False, cross_check=False: plan.jobs.append((list(ids), label))
+        or plan.urgent.append(urgent),
     )
     return plan
 
@@ -1699,3 +1701,63 @@ def test_the_pause_choices_are_saved(env, settings):
     assert saved["pause_mode"] == "transcodes" and saved["pause_resume_minutes"] == 15
     fresh = SettingsManager(env.dir)
     assert fresh.get("reprise_pause_mode") == "transcodes" and fresh.get("reprise_pause_resume_minutes") == 15
+
+
+# ── the second look with the cross-check rules ───────────────────────────────────────────────────────────────────
+
+
+def analysed(env, name, **fields):
+    version = bind(env, add_episode(env, name, **fields))
+    analyse(env, version)
+    return version
+
+
+def second_looks(env):
+    return [job for job in env.manager.get_all_jobs() if job.config.get("cross_check")]
+
+
+def test_analysed_episodes_of_the_shows_analysed_first_get_one_second_look_job_that_analyses_nothing(env, settings):
+    anime = [analysed(env, f"a{n}.mkv", show="Anime", show_key="2", episode=n) for n in (2, 1)]
+    analysed(env, "s1.mkv", show="Sitcom", show_key="1")
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+
+    ids = env.autopilot.plan_cross_checks(START)
+
+    assert ids == [anime[1].id, anime[0].id]  # the chosen show only, in order
+    [job] = second_looks(env)
+    assert job.config["source"] == AUTOPILOT_BACKFILL_SOURCE and job.config["media_version_ids"] == ids
+    assert job.library_name == "Reprise second look: Anime"
+    assert env.autopilot.plan_cross_checks(START + 1) == []  # one at a time
+
+
+def test_an_episode_the_current_rules_have_looked_at_is_not_looked_at_again(env, settings):
+    version = analysed(env, "a1.mkv", show="Anime", show_key="2")
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    env.store.mark_cross_checked(version.id, consensus.LOGIC)
+
+    assert env.autopilot.plan_cross_checks(START) == []
+
+    env.store.mark_cross_checked(version.id, "older-rules")  # rules that changed since: it is looked at again
+    assert env.autopilot.plan_cross_checks(START) == [version.id]
+
+
+def test_an_episode_that_keeps_failing_its_second_look_is_given_up_on(env, settings):
+    analysed(env, "a1.mkv", show="Anime", show_key="2")
+    env.autopilot.update_settings({"analyse_first_shows": ["2"]})
+    queued_ids = []
+    for turn in range(CROSS_CHECK_TRIES + 2):
+        queued_ids += env.autopilot.plan_cross_checks(START + turn)
+        for job in second_looks(env):
+            env.manager.cancel_job(job.id)
+    assert len(queued_ids) == CROSS_CHECK_TRIES
+
+
+def test_no_second_looks_are_planned_while_the_work_is_paused_or_the_backfill_is_off(env, settings, monkeypatch):
+    analysed(env, "a1.mkv", show="Anime", show_key="2")
+    env.autopilot.update_settings({"analyse_first_shows": ["2"], "backfill": False})
+    tick_at(env, START)
+    assert second_looks(env) == []
+    env.autopilot.update_settings({"backfill": True})
+    monkeypatch.setattr(env.service, "_processing_paused", lambda: True)
+    tick_at(env, START + 60)
+    assert second_looks(env) == []

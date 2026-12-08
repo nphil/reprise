@@ -28,7 +28,7 @@ import numpy as np
 from loguru import logger
 
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
-from . import acceleration, canonical, chapters, container_limits, gpu_pairs, localvision, scan_cache
+from . import acceleration, canonical, chapters, consensus, container_limits, gpu_pairs, localvision, scan_cache
 from . import media as decoder
 from . import recurrence as verify
 from .admission import EXTRA_REFERENCES, MAX_REFERENCES, admit_references
@@ -277,6 +277,7 @@ def _by(who):
     """Names for the sentence "Suggested by ...": the sources whose name is not a good phrase there are put in words."""
     for name, phrase in (
         (chapters.SOURCE_NAME, chapters.SOURCE_REASON),
+        (consensus.SOURCE_NAME, consensus.SOURCE_REASON),
         (localvision.SOURCE_NAME, localvision.SOURCE_REASON),
     ):
         who = who.replace(name, phrase)
@@ -419,6 +420,147 @@ def with_local_model(draft, media, verdicts):
             f"An AI model suggested the {kind} ({_clock(verdict.start_ms)} to {_clock(verdict.end_ms)}), "
             f"confidence {verdict.confidence}. It stays a suggestion until you approve it."
         )
+    return replace(draft, evidence=tuple(evidence), ranges=tuple(ranges), reasons=tuple(reasons))
+
+
+CROSS_CHECK_NOTE = "Cross-checked: "
+_SOURCE_WORDS = {
+    consensus.CHAPTER: "the file's chapter marks",
+    consensus.VISION: "an AI model looking at frames",
+    consensus.PLEX: "Plex's marker",
+}
+
+
+def _agreeing(sources):
+    words = []
+    for s in sources:
+        word = f"an online database ({s.name})" if s.role == consensus.ONLINE else _SOURCE_WORDS[s.role]
+        if word not in words:
+            words.append(word)
+    return _names_text(words)
+
+
+def with_cross_check(draft, media, picks, kinds, known=(), stories=None):
+    """The draft with the cross-checked span (``consensus.Pick``) of each kind in ``kinds`` as one suggestion.
+
+    The suggestion is what the sources agree on (see ``consensus``): the owner approves it in one tap, and when it is
+    sure the automatic sender treats it as a confident one. Cross-check suggestions made before are dropped from each
+    kind in ``kinds`` first, so a draft made again gets exactly what the rules give now. A kind the owner set an exact
+    skip for gets nothing, nor does a span the owner rejected or one a skip the comparison confirmed already is. A sure
+    span takes the place of the model's own suggestion it agrees with (its pictures and reasons stay in its evidence).
+    ``picks`` maps a kind to its pick; ``known`` are the owner's own ranges from an earlier result, which a fresh draft
+    does not hold. ``stories`` maps a kind to where a story chapter begins after it: the model's own suggestion that
+    runs on into that story is no longer rated High (so it is never sent by itself). No range the comparison made
+    changes."""
+    ranges, evidence, reasons = list(draft.ranges), list(draft.evidence), list(draft.reasons)
+    tracks = _signature_tracks(media)
+    dropped: set[str] = set()
+    model: dict[str, dict] = {}  # the model's verdict an earlier cross-check took into itself, per kind
+    for kind in kinds:
+        for r in ranges:
+            if (
+                r.kind == kind
+                and r.origin == ORIGIN_ONLINE
+                and r.suggested_by == (consensus.SOURCE_NAME,)
+                and r.review_status == "proposed"
+            ):
+                dropped.add(r.id)
+                dropped.update(r.evidence_ids)
+                for e in evidence:
+                    if e.id in r.evidence_ids and "local_model" in e.metrics:
+                        model[kind] = e.metrics["local_model"]
+    ranges = [r for r in ranges if r.id not in dropped]
+    evidence = [e for e in evidence if e.id not in dropped]
+    reasons = [line for line in reasons if not line.startswith(CROSS_CHECK_NOTE)]
+    for kind in kinds:
+        pick = picks.get(kind)
+        skips = [r for r in ranges if r.kind == kind and r.action == "skip"]
+        decided = [*skips, *(r for r in known if r.kind == kind and r.action == "skip")]
+        if pick is None or any(is_owner_span(r) for r in decided):
+            continue
+        if any(
+            r.review_status == "rejected" and consensus.same_span(r.start_ms, r.end_ms, pick.start_ms, pick.end_ms)
+            for r in decided
+        ):
+            continue
+        same = next(
+            (r for r in skips if consensus.same_span(r.start_ms, r.end_ms, pick.start_ms, pick.end_ms)),
+            None,
+        )
+        if same is not None and (same.origin == "detector" or not pick.sure):
+            continue
+        absorbed = [
+            r
+            for r in skips
+            if pick.sure
+            and r.review_status == "proposed"
+            and r.origin in SUGGESTION_ORIGINS
+            and r.suggested_by == (localvision.SOURCE_NAME,)
+            and abs(r.start_ms - pick.start_ms) <= consensus.TOLERANCE_MS
+            and abs(r.end_ms - pick.end_ms) <= consensus.TOLERANCE_MS
+        ]
+        gone = {r.id for r in absorbed} | {i for r in absorbed for i in r.evidence_ids}
+        carried = next((e for e in evidence if e.id in gone and "local_model" in e.metrics), None)
+        window = CandidateWindow(kind, pick.start_ms, pick.end_ms, ONLINE_SOURCE)
+        found, suggestion = _suggestion(media, window, (consensus.SOURCE_NAME,), tracks)
+        text = (
+            f"{_agreeing(pick.agree)} agree{'s' if len(pick.agree) == 1 else ''} on the {kind}, "
+            f"from {_clock(pick.start_ms)} to {_clock(pick.end_ms)}"
+            + (", and the comparison with other episodes confirmed part of it" if pick.compared else "")
+            + "."
+        )
+        if pick.final:
+            text += " The credits run to the end of the file."
+        text = " ".join([text[0].upper() + text[1:], *pick.notes])
+        metrics = {
+            **found.metrics,
+            "claim": "Several sources agree; not confirmed as a whole by comparing episodes",
+            "consensus": {
+                "logic": consensus.LOGIC,
+                "sure": pick.sure,
+                "confidence": "high" if pick.sure else "medium",
+                "final": pick.final,
+                "compared": pick.compared,
+                "signals": [
+                    {"role": s.role, "name": s.name, "start_ms": s.start_ms, "end_ms": s.end_ms} for s in pick.agree
+                ],
+                "dissent": [{"role": s.role, "name": s.name} for s in pick.dissent],
+            },
+        }
+        if carried is not None:
+            metrics["local_model"] = carried.metrics["local_model"]
+        elif kind in model and any(s.role == consensus.VISION for s in pick.agree):
+            metrics["local_model"] = model[kind]
+        found = replace(found, reason=text, metrics=metrics)
+        suggestion = replace(suggestion, reason=text)
+        ranges = [r for r in ranges if r.id not in gone]
+        evidence = [e for e in evidence if e.id not in gone]
+        evidence.append(found)
+        ranges.append(suggestion)
+        reasons.append(
+            f"{CROSS_CHECK_NOTE}{_agreeing(pick.agree)} agree on the {kind} "
+            f"({_clock(pick.start_ms)} to {_clock(pick.end_ms)}). "
+            + ("It is a sure match. " if pick.sure else "")
+            + "It stays a suggestion until you approve it."
+        )
+    for kind, story_from in (stories or {}).items():
+        over = {
+            i
+            for r in ranges
+            if r.kind == kind
+            and r.action == "skip"
+            and r.review_status == "proposed"
+            and r.origin in SUGGESTION_ORIGINS
+            and r.suggested_by == (localvision.SOURCE_NAME,)
+            and r.end_ms > story_from + consensus.SAME_MS
+            for i in r.evidence_ids
+        }
+        evidence = [
+            replace(e, metrics={**e.metrics, "local_model": {**e.metrics["local_model"], "confidence": "medium"}})
+            if e.id in over and (e.metrics.get("local_model") or {}).get("confidence") == localvision.HIGH
+            else e
+            for e in evidence
+        ]
     return replace(draft, evidence=tuple(evidence), ranges=tuple(ranges), reasons=tuple(reasons))
 
 

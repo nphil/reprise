@@ -31,6 +31,8 @@ from loguru import logger
 
 from ..markers.publishers import plex_db
 from . import plexbackup
+from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
+from .consensus import SOURCE_NAME as CROSS_CHECK
 from .localvision import display_names
 from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
 from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
@@ -83,8 +85,16 @@ def _current(result):
     return bool(result) and result.analysis_status == "complete" and result.freshness == "current"
 
 
+def _grades(evidence):
+    """``{evidence id: rating}``: the cross-check's rating of its own suggestion, else the local model's ("high",
+    "medium", "low"); nothing for any other source."""
+    return {
+        e.id: (e.metrics.get("consensus") or e.metrics.get("local_model") or {}).get("confidence") for e in evidence
+    }
+
+
 def _grade(r, grades):
-    """The local model's own rating of a suggestion ("high", "medium", "low"), None for any other source."""
+    """The rating of a suggestion (see ``_grades``), None for a source that gives none."""
     return next((grades[e] for e in r.evidence_ids if grades.get(e)), None)
 
 
@@ -92,8 +102,8 @@ def _rank(r, sure_ids, grade, medium):
     """How much a candidate deserves to be the one shown for its kind: lower first."""
     if r.id in sure_ids:
         return 0
-    if r.origin not in SUGGESTION_ORIGINS:
-        return 1  # Reprise confirmed it by comparing episodes
+    if r.origin not in SUGGESTION_ORIGINS or r.suggested_by == (CROSS_CHECK,):
+        return 1  # Reprise confirmed it by comparing episodes, or sources agree on all of it (the longer span first)
     if grade == medium:
         return 2
     return 3 if grade is None else 4  # chapter marks and online databases, then a Low guess
@@ -104,11 +114,11 @@ def _decisions(version_id, meta, result, duration_ms):
     if not _current(result):
         return []
     from .localvision import MEDIUM
-    from .service import _confident_local
+    from .service import confident_picks
 
-    sure_ids = {r.id for r in _confident_local(result.ranges, result.evidence)}
+    sure_ids = {r.id for r in confident_picks(result.ranges, result.evidence)}
     owned = {r.kind for r in result.ranges if is_owner_span(r) and r.review_status == "approved"}
-    grades = {e.id: (e.metrics.get("local_model") or {}).get("confidence") for e in result.evidence}
+    grades = _grades(result.evidence)
     why = {e.id: e.reason for e in result.evidence if e.reason}
     by_kind = defaultdict(list)
     for r in result.ranges:
@@ -141,7 +151,10 @@ def _decisions(version_id, meta, result, duration_ms):
                 "end_ms": best.end_ms,
                 "duration_ms": duration_ms,
                 "how_sure": "confirmed" if best.origin not in SUGGESTION_ORIGINS else grade,
-                "source": display_names(best.suggested_by) or "Reprise",
+                "source": " and ".join(
+                    CROSS_CHECK_DISPLAY if name == CROSS_CHECK else display_names((name,)) for name in best.suggested_by
+                )
+                or "Reprise",
                 "reason": (best.reason or next((why[e] for e in best.evidence_ids if e in why), ""))[:240],
                 "range_ids": [r.id for r in candidates],
                 "revision": result.result_revision,

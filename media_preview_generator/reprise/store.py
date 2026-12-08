@@ -168,6 +168,7 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_api_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, revoked INTEGER NOT NULL DEFAULT 0)",
                 "CREATE TABLE IF NOT EXISTS reprise_online_answers (source TEXT NOT NULL, lookup_key TEXT NOT NULL, status TEXT NOT NULL, candidates TEXT NOT NULL, parser_version INTEGER NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY(source,lookup_key))",
                 "CREATE TABLE IF NOT EXISTS reprise_repairs (name TEXT PRIMARY KEY)",
+                "CREATE TABLE IF NOT EXISTS reprise_cross_checks (version_id TEXT PRIMARY KEY, logic TEXT NOT NULL)",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -695,6 +696,87 @@ class RepriseStore:
             {"version_id": r["version_id"], "server_id": r["server_id"], "metadata": json.loads(r["metadata"])}
             for r in rows
         ]
+
+    def unchecked(self, logic):
+        """The files with a complete, current-method analysis that the cross-check rules ``logic`` have not looked at
+        yet, oldest first, shaped like :meth:`unanalyzed`'s entries."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT b.version_id AS version_id,b.server_id AS server_id,b.metadata AS metadata "
+                "FROM reprise_bindings b JOIN reprise_decision_results r ON r.version_id=b.version_id "
+                "LEFT JOIN reprise_cross_checks x ON x.version_id=b.version_id "
+                "WHERE b.active=1 AND r.status='complete' AND r.policy_version=? "
+                "AND (x.version_id IS NULL OR x.logic<>?) GROUP BY b.version_id ORDER BY MIN(b.rowid)",
+                (POLICY_VERSION, logic),
+            ).fetchall()
+        return [
+            {"version_id": r["version_id"], "server_id": r["server_id"], "metadata": json.loads(r["metadata"])}
+            for r in rows
+        ]
+
+    def mark_cross_checked(self, media_version_id, logic):
+        """Record that the cross-check rules ``logic`` have looked at this file."""
+        with self.transaction() as c:
+            self._mark_cross_checked(c, media_version_id, logic)
+
+    @staticmethod
+    def _mark_cross_checked(c, media_version_id, logic):
+        c.execute(
+            "INSERT INTO reprise_cross_checks VALUES (?,?) ON CONFLICT(version_id) DO UPDATE SET logic=excluded.logic",
+            (media_version_id, logic),
+        )
+
+    def amend_cross_check(self, media_version_id, expected_revision, remove_ids, evidence, ranges, reasons, logic):
+        """Swap the cross-check's suggestions on a complete, current result for the ones the rules ``logic`` give now,
+        without analysing anything again: ``remove_ids`` (suggestions that are still proposed, and their evidence) go,
+        ``evidence`` and ``ranges`` (proposed suggestions) come, and the proposals the next analysis is compared with
+        follow. What the owner approved, locked or set, and every skip the comparison made, stays as it is. The
+        revision changes only when something did. Returns the stored result."""
+        remove, evidence, ranges = set(remove_ids), tuple(evidence), tuple(ranges)
+        with self.transaction() as c:
+            result = self._result(c, media_version_id)
+            if (
+                not result
+                or result.result_revision != expected_revision
+                or result.analysis_status != "complete"
+                or result.freshness != "current"
+            ):
+                raise RevisionConflict("result changed or is not current")
+            stored = {r.id: r for r in result.ranges}
+            if any(
+                rid in stored
+                and (stored[rid].review_status != "proposed" or stored[rid].origin not in SUGGESTION_ORIGINS)
+                for rid in remove
+            ):
+                raise RevisionConflict("only proposed suggestions can be swapped")
+            duration = json.loads(
+                c.execute("SELECT data FROM reprise_media_versions WHERE id=?", (media_version_id,)).fetchone()["data"]
+            )["duration_ms"]
+            for r in ranges:
+                _validate_range(r, duration)
+                if r.review_status != "proposed" or r.origin not in SUGGESTION_ORIGINS or r.locked:
+                    raise ValueError("only proposed suggestions can be added")
+            for e in evidence:
+                if not is_current_profile(e.metrics) or not 0 <= e.start_ms < e.end_ms <= duration:
+                    raise ValueError("invalid evidence")
+            for rid in remove:
+                for table in ("reprise_evidence_windows", "reprise_ranges", "reprise_analysis_proposals"):
+                    c.execute(f"DELETE FROM {table} WHERE version_id=? AND id=?", (media_version_id, rid))
+            for e in evidence:
+                c.execute(
+                    "INSERT INTO reprise_evidence_windows VALUES (?,?,?)",
+                    (media_version_id, e.id, _json(asdict(e))),
+                )
+            for r in ranges:
+                for table in ("reprise_ranges", "reprise_analysis_proposals"):
+                    c.execute(f"INSERT INTO {table} VALUES (?,?,?)", (media_version_id, r.id, _json(asdict(r))))
+            if remove or evidence or ranges or tuple(reasons) != result.reasons:
+                c.execute(
+                    "UPDATE reprise_decision_results SET revision=revision+1,reasons=? WHERE version_id=?",
+                    (_json(list(reasons)), media_version_id),
+                )
+            self._mark_cross_checked(c, media_version_id, logic)
+            return self._result(c, media_version_id)
 
     def online_answer(self, source, lookup_key):
         """What an online source answered for one episode, as ``online.OnlineLookups`` stored it; None when never asked."""

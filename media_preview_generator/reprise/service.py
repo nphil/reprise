@@ -21,10 +21,17 @@ from loguru import logger
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
 from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
-from . import artwork, chapters, jump_preview, recovery, scan_cache
+from . import artwork, chapters, consensus, jump_preview, recovery, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .identity import currency, media_version
-from .models import SUGGESTION_ORIGINS, AnalysisRefused, CandidateWindow, PlaybackIdentity, is_owner_span
+from .models import (
+    SUGGESTION_ORIGINS,
+    AnalysisDraft,
+    AnalysisRefused,
+    CandidateWindow,
+    PlaybackIdentity,
+    is_owner_span,
+)
 from .policy import eligible_ranges
 from .setup_guide import plex_database_findings, sending_refusal
 from .verification_profile import POLICY_VERSION, PROFILE_FINGERPRINT, is_current_profile
@@ -423,22 +430,28 @@ def _vision_hints(ranges):
     return hints
 
 
-def _confident_local(ranges, evidence):
-    """The proposed skips only the local vision model suggested and rated high confidence (its own evidence says so), for
-    a kind the owner has set no exact skip for: what 'approve the confident ones' would approve."""
+def confident_picks(ranges, evidence):
+    """The proposed skips the owner may approve, and the automatic sender may send, without a second look: those only
+    the local vision model suggested and rated high confidence (its own evidence says so), and those the cross-check
+    rated sure (several independent sources agree, see ``consensus``), for a kind the owner has set no exact skip for:
+    what 'approve the confident ones' would approve."""
+    from .consensus import SOURCE_NAME as CROSS_CHECK
     from .localvision import HIGH, SOURCE_NAME
 
     owned = {r.kind for r in ranges if is_owner_span(r) and r.review_status == "approved"}
     rated = {e.id: (e.metrics.get("local_model") or {}).get("confidence") for e in evidence}
+    sure = {e.id for e in evidence if (e.metrics.get("consensus") or {}).get("sure") is True}
     return [
         r
         for r in ranges
         if r.action == "skip"
         and r.review_status == "proposed"
         and r.origin in SUGGESTION_ORIGINS
-        and tuple(r.suggested_by) == (SOURCE_NAME,)
         and r.kind not in owned
-        and any(rated.get(evidence_id) == HIGH for evidence_id in r.evidence_ids)
+        and (
+            (tuple(r.suggested_by) == (SOURCE_NAME,) and any(rated.get(i) == HIGH for i in r.evidence_ids))
+            or (tuple(r.suggested_by) == (CROSS_CHECK,) and any(i in sure for i in r.evidence_ids))
+        )
     ]
 
 
@@ -1020,7 +1033,7 @@ class RepriseService:
                     "freshness": current["freshness"] if current else "unavailable",
                     "stale": _stale(why) if why else None,
                     "ranges": _range_counts(stored.ranges if stored else ()),
-                    "confident": len(_confident_local(stored.ranges, stored.evidence)) if stored else 0,
+                    "confident": len(confident_picks(stored.ranges, stored.evidence)) if stored else 0,
                     "reasons": list(stored.reasons) if stored else [],
                     "identities": [asdict(b[0]) for b in bindings],
                 }
@@ -1138,7 +1151,7 @@ class RepriseService:
             if only is not None and version_id not in only:
                 continue
             stored = self.store.get_result(version_id)
-            picks = _confident_local(stored.ranges, stored.evidence) if stored else []
+            picks = confident_picks(stored.ranges, stored.evidence) if stored else []
             if not picks:
                 if only is not None:
                     skipped.append({"id": version_id, "episode": meta.get("episode"), "reason": NOT_SURE_ANY_MORE})
@@ -1298,11 +1311,12 @@ class RepriseService:
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
 
-    def enqueue_backfill(self, media_version_ids, label, urgent=False):
+    def enqueue_backfill(self, media_version_ids, label, urgent=False, cross_check=False):
         """Queue the slow, background analysis of some files for Reprise's own automatic work, in the order given. It
         runs below everything the owner or a new import asks for; ``urgent`` (files of the shows the owner analyses
-        first) lifts it one step, above the low-priority new-file backlogs. Files that can't be read any more are left out;
-        returns the job, or None when none was left."""
+        first) lifts it one step, above the low-priority new-file backlogs. With ``cross_check`` the files are not
+        analysed again: each already analysed one is only looked at again by the cross-check rules. Files that can't be
+        read any more are left out; returns the job, or None when none was left."""
         from ..web.jobs import PRIORITY_LOW, PRIORITY_NORMAL
         from ..web.routes.job_runner import _start_job_async
 
@@ -1320,15 +1334,21 @@ class RepriseService:
                 if (
                     job.kind == "reprise"
                     and c.get("source") == AUTOPILOT_BACKFILL_SOURCE
+                    and bool(c.get("cross_check")) == cross_check
                     and c.get("media_version_ids") == ids
                     and job.status.value in ("pending", "running")
                 ):
                     return self._job_json(job)
             job = self.job_manager.create_job(
-                library_name=f"Reprise backfill: {label}"[:80],
+                library_name=f"Reprise {'second look' if cross_check else 'backfill'}: {label}"[:80],
                 kind="reprise",
                 priority=PRIORITY_NORMAL if urgent else PRIORITY_LOW,
-                config={"media_version_ids": ids, "reprise_owner": "owner", "source": AUTOPILOT_BACKFILL_SOURCE},
+                config={
+                    "media_version_ids": ids,
+                    "reprise_owner": "owner",
+                    "source": AUTOPILOT_BACKFILL_SOURCE,
+                    **({"cross_check": True} if cross_check else {}),
+                },
             )
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
@@ -1996,6 +2016,126 @@ class RepriseService:
             logger.warning("The local vision check failed: {}", type(exc).__name__)
             return draft
 
+    def _cut_reader(self, version):
+        """``cuts(start_ms, end_ms)``: the hard cuts of this file's picture between two times, or None when they cannot
+        be read (a problem reading them is no cut)."""
+        try:
+            frames, _ = self.picture_source(version.id)
+        except FileNotFoundError:
+            return None
+
+        def cuts(start_ms, end_ms):
+            try:
+                return frames.cuts(version, start_ms, end_ms)
+            except Exception as exc:
+                logger.debug("Cuts of the picture could not be read: {}", type(exc).__name__)
+                return []
+
+        return cuts
+
+    def _cross_picks(self, draft, version, bindings, ffmpeg_path, online_windows):
+        """``({kind: consensus.Pick}, the kinds looked at, {kind: where a story chapter follows})``: the spans the sources agree on (see ``consensus``): the file's chapters, Plex's
+        marker, the online databases' times, the local vision model and the comparison with other episodes (all read from
+        the draft), with the hard cuts of the picture to put the edges on."""
+        from .consensus import CHAPTER, ONLINE, PLEX, Source
+        from .media import paired_ffprobe
+
+        meta = bindings[0][2]
+        kinds = ("credits",) if meta.get("kind") == "movie" else ("intro", "credits")
+        duration = version.duration_ms
+        layout = chapters.layout(chapters.read(paired_ffprobe(ffmpeg_path), version.canonical_path), duration)
+        cuts = self._cut_reader(version)
+        picks, stories = {}, {}
+        for kind in kinds:
+            sources, mark = [], layout.get(kind)
+            if mark is not None:
+                sources.append(Source(CHAPTER, chapters.SOURCE_NAME, mark.start_ms, mark.stop_ms))
+            for found in meta.get("candidates", []):
+                window = CandidateWindow(**found)
+                end = min(window.end_ms, duration)
+                if window.kind == kind and 0 <= window.start_ms < end:
+                    sources.append(Source(PLEX, "Plex", window.start_ms, end))
+            for window in (online_windows or {}).get(version.id, ()):
+                names = [name for name in window.sources if name != chapters.SOURCE_NAME]
+                if window.kind == kind and names and not window.dissent:
+                    sources.append(Source(ONLINE, ", ".join(names), window.start_ms, window.end_ms))
+            story = mark.stop_ms if mark is not None and mark.follows == "story" else None
+            if story is not None:
+                stories[kind] = story
+            vision, confirmed, unconfirmed = consensus.drafted(kind, draft.ranges, draft.evidence)
+            pick = consensus.decide(
+                kind,
+                duration,
+                [*sources, *vision],
+                story_from_ms=story,
+                confirmed=confirmed,
+                unconfirmed=unconfirmed,
+                cuts=cuts,
+            )
+            if pick is not None:
+                picks[kind] = pick
+        return picks, kinds, stories
+
+    def _cross_checked(self, draft, version, bindings, ffmpeg_path, online_windows, known=()):
+        from .analysis import with_cross_check
+
+        picks, kinds, stories = self._cross_picks(draft, version, bindings, ffmpeg_path, online_windows)
+        return with_cross_check(draft, version, picks, kinds, known, stories)
+
+    def _with_cross_check(self, draft, version, bindings, ffmpeg_path, online_windows, previous=None):
+        """``(draft, whether it was cross-checked)``: the draft with the one span the sources agree on for each kind as a
+        suggestion, ``previous`` being the episode's earlier result (the owner's own skips and turned-down spans, which a
+        fresh draft does not hold). Nothing here may fail the analysis: any problem leaves the draft as it was."""
+        try:
+            known = previous.ranges if previous is not None else ()
+            return self._cross_checked(draft, version, bindings, ffmpeg_path, online_windows, known), True
+        except Exception as exc:
+            logger.warning("The cross-check failed: {}", type(exc).__name__)
+            return draft, False
+
+    def _cross_check_episode(self, media_version_id, lookups, job, ffmpeg_path):
+        """Look again, with today's cross-check rules, at an episode whose analysis is complete and current, without
+        analysing it again: its cross-checked suggestions are swapped for the ones the rules give now, and everything
+        else in the result stays. Nothing is sent from here. Returns whether it was looked at."""
+        from .store import RevisionConflict
+
+        version = self.store.get_media(media_version_id)
+        bindings = self._bindings(media_version_id) if version else []
+        result = self.store.get_result(media_version_id)
+        if (
+            not version
+            or not bindings
+            or result is None
+            or result.analysis_status != "complete"
+            or result.freshness != "current"
+            or not all(self._valid_binding(version, *b) for b in bindings)
+        ):
+            return False
+        try:
+            draft = AnalysisDraft(result.evidence, result.ranges, "complete", result.reasons)
+            windows = self._database_windows(lookups, version, bindings, [], job)
+            new = self._cross_checked(draft, version, bindings, ffmpeg_path, windows)
+            old_ranges, old_evidence = {r.id: r for r in result.ranges}, {e.id: e for e in result.evidence}
+            now_ranges, now_evidence = {r.id: r for r in new.ranges}, {e.id: e for e in new.evidence}
+            gone = {i for i, r in old_ranges.items() if now_ranges.get(i) != r} | {
+                i for i, e in old_evidence.items() if now_evidence.get(i) != e
+            }
+            self.store.amend_cross_check(
+                media_version_id,
+                result.result_revision,
+                gone,
+                [e for e in new.evidence if old_evidence.get(e.id) != e],
+                [r for r in new.ranges if old_ranges.get(r.id) != r],
+                new.reasons,
+                consensus.LOGIC,
+            )
+            return True
+        except RevisionConflict:
+            return False  # the episode changed while it was looked at: it is looked at again later
+        except Exception as exc:
+            logger.warning("The second look at an episode failed: {}", type(exc).__name__)
+            return False
+
     def _online_lookups(self):
         """This job's online lookups (None when the switch is off or settings cannot be read): nothing here may fail an
         analysis, so a problem only means no online times."""
@@ -2296,6 +2436,11 @@ class RepriseService:
                 )
                 leave_out(index, mid, code, all_bindings)
                 continue
+            if (job.config or {}).get("cross_check"):
+                # A second look with the cross-check rules: nothing is analysed again, nothing is sent from here.
+                self._cross_check_episode(mid, lookups, job, ffmpeg_path)
+                settle(index, mid, recovery.RESULT)
+                continue
             if autopilot_job and self._is_current(mid, bindings):
                 # Reprise's own looks at the library never redo what is already done and still counts.
                 settle(index, mid, recovery.RESULT)
@@ -2426,10 +2571,17 @@ class RepriseService:
                         references,
                         lambda: self.job_manager.is_cancellation_requested(job_id),
                     )
+                    draft, cross_checked = self._with_cross_check(
+                        draft, version, bindings, ffmpeg_path, online_windows, self.store.get_result(mid)
+                    )
                     reasons = [no_comparison_note if reason == NO_REFERENCES else reason for reason in draft.reasons]
 
-                    def commit(aid=aid, draft=draft, version=version, reasons=reasons, index=index):
+                    def commit(
+                        aid=aid, draft=draft, version=version, reasons=reasons, index=index, cross_checked=cross_checked
+                    ):
                         self.store.finish_analysis(aid, draft.evidence, draft.ranges, version.id, reasons)
+                        if cross_checked:
+                            self.store.mark_cross_checked(version.id, consensus.LOGIC)
                         self._record_outcome(job_id, version.id, *_analysis_summary(draft.ranges, reasons))
                         settle(index, version.id, recovery.RESULT)
 

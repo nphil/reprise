@@ -84,12 +84,14 @@ def _meets(start, end, first, last):
     return start < last and first < end
 
 
-def sure_runs(result, decided, keeps):
+def sure_runs(result, decided, keeps, deferred=frozenset()):
     """What Reprise may send by itself from one result, as ``({kind: pieces}, notes)``.
 
     ``decided`` is the set of range ids that are the owner's and ``keeps`` the ``(start, end)`` of every scene the
     owner keeps. A kind is in ``pieces`` (ordered) only when its confirmed pieces make one unbroken run that none of
-    the owner's choices touches; ``notes`` say, in plain words, why a kind or the whole result is not."""
+    the owner's choices touches; ``notes`` say, in plain words, why a kind or the whole result is not. A kind in
+    ``deferred`` has a cross-checked span (several sources agreeing, see ``consensus``) that is sent instead of the
+    confirmed pieces, which only part of it was found by comparing episodes."""
     if any(is_owner_span(r) for r in result.ranges):
         # An exact skip the owner set is theirs alone: it is never sent, replaced or worked around automatically.
         return {}, ["You set a skip yourself, so sending it is up to you."]
@@ -97,6 +99,9 @@ def sure_runs(result, decided, keeps):
         return {}, ["You already approved part of it, so sending it is up to you."]
     runs, notes = {}, []
     for kind in KINDS:
+        if kind in deferred:
+            notes.append(f"The {kind} was cross-checked against other sources, so that is what gets sent.")
+            continue
         sure = sorted(
             (r for r in result.ranges if r.kind == kind and _is_sure(r, decided)), key=lambda r: (r.start_ms, r.id)
         )
@@ -134,11 +139,22 @@ class AutoSender:
     TABLE = _ATTEMPTS_TABLE  # where this sender writes down what it decided (a fixed name, never request data)
 
     def __init__(
-        self, service, concerns, state, *, config_dir, enabled=lambda: True, clock=time.time, backup=None, hold=None
+        self,
+        service,
+        concerns,
+        state,
+        *,
+        config_dir,
+        enabled=lambda: True,
+        clock=time.time,
+        backup=None,
+        hold=None,
+        defer=lambda: (),
     ):
         self.service, self.concerns, self.state = service, concerns, state
         self.config_dir = config_dir
         self._enabled = enabled
+        self._defer = defer  # the kinds whose sure cross-checked span another sender sends (see ``sure_runs``)
         self._hold = hold or (lambda: None)  # a sentence while something (Plex playing) asks sending to wait
         self._clock = clock
         self._backup = backup or plexbackup.ensure_daily_backup
@@ -249,10 +265,25 @@ class AutoSender:
             return self._decline(version_id, revision, held, now)
         return result, bindings, meta
 
+    def _deferred(self, result):
+        """The kinds whose sure cross-checked span the local sender sends instead of the confirmed pieces."""
+        from .consensus import SOURCE_NAME
+        from .service import confident_picks
+
+        offered = set(self._defer())
+        return (
+            frozenset(
+                r.kind for r in confident_picks(result.ranges, result.evidence) if r.suggested_by == (SOURCE_NAME,)
+            )
+            & offered
+        )
+
     def _decide(self, version_id, revision, result, bindings, meta, now):
         """The sure matches of one vetted episode, sent when Plex can take them exactly as they were found."""
         store = self.service.store
-        runs, notes = sure_runs(result, store.owner_decided_ids(version_id), store.owner_keep_ranges(version_id))
+        runs, notes = sure_runs(
+            result, store.owner_decided_ids(version_id), store.owner_keep_ranges(version_id), self._deferred(result)
+        )
         if not runs:
             return self._decline(
                 version_id,
@@ -575,19 +606,30 @@ INTRO_AUTOSEND_SAFE = True
 LOCAL_FAILED_KEY = "local_send_failed"  # followed by the episode
 
 
+def _automatic(item, decided):
+    """An approved skip Reprise itself made and sent (the confirmed pieces of an earlier automatic send)."""
+    return item.origin == "detector" and not item.locked and item.id not in decided
+
+
 def local_runs(result, kinds, decided):
-    """What Reprise may send by itself from the local vision model's High-confidence suggestions in one result, as
-    ``({kind: [pick]}, notes)``; ``decided`` is the set of range ids that are the owner's.
+    """What Reprise may send by itself from the AI model's High-confidence and the cross-checked sure suggestions in
+    one result, as ``({kind: [pick]}, notes)``; ``decided`` is the set of range ids that are the owner's.
 
-    Only the proposed skips the model alone suggested and rated High (``service._confident_local``) of the offered
-    ``kinds``, one per kind. Nothing at all when the owner already approved anything (a send would carry it along).
-    A kind is left alone when the owner set, took back or turned down a skip for it, or when anything the analysis or
-    the owner keeps or locked overlaps the pick; ``notes`` say why, in plain words."""
-    from .service import _confident_local
+    Only the proposed skips the model alone suggested and rated High, or several sources agreed on (see
+    ``service.confident_picks``), of the offered ``kinds``, one per kind. Nothing at all when the owner approved
+    anything (a send would carry it along); the confirmed pieces Reprise approved itself in another kind do not count,
+    and a kind with such pieces is left for the owner. A kind is left alone when the owner set, took back or turned
+    down a skip for it, or when anything the owner keeps or locked, or (for the AI model alone) the analysis keeps,
+    overlaps the pick; a cross-check has already weighed what the comparison could not confirm. ``notes`` say why, in
+    plain words."""
+    from .consensus import SOURCE_NAME as CROSS_CHECK
+    from .policy import protects
+    from .service import confident_picks
 
-    if any(r.action == "skip" and r.review_status == "approved" for r in result.ranges):
+    approved = [r for r in result.ranges if r.action == "skip" and r.review_status == "approved"]
+    if any(not _automatic(r, decided) for r in approved):
         return {}, ["You already approved something in it, so sending it is up to you."]
-    confident = _confident_local(result.ranges, result.evidence)
+    confident = confident_picks(result.ranges, result.evidence)
     picks, notes = {}, []
     for kind in kinds:
         found = [r for r in confident if r.kind == kind]
@@ -597,10 +639,17 @@ def local_runs(result, kinds, decided):
             notes.append(f"You set or took back the {kind} skip yourself, so it is up to you.")
         elif any(r.action == "skip" and r.kind == kind and r.review_status == "rejected" for r in result.ranges):
             notes.append(f"You turned down the {kind}, so it is left alone.")
+        elif any(r.kind == kind for r in approved):
+            notes.append(f"Part of the {kind} is already approved, so the rest needs your approval.")
         elif len(found) != 1:
-            notes.append(f"The AI model gave more than one {kind}, so it needs your approval.")
+            notes.append(f"Reprise found more than one sure {kind}, so it needs your approval.")
         elif any(
-            (r.action == "keep" or r.locked or r.id in decided) and _meets(r.start_ms, r.end_ms, *_span(found[0]))
+            (
+                protects(r) or r.locked or r.id in decided
+                if found[0].suggested_by == (CROSS_CHECK,)
+                else r.action == "keep" or r.locked or r.id in decided
+            )
+            and _meets(r.start_ms, r.end_ms, *_span(found[0]))
             for r in result.ranges
         ):
             notes.append(f"Something is kept, locked or decided inside the {kind}, so it needs your approval.")
@@ -633,18 +682,18 @@ class LocalModelSender(AutoSender):
             concerns,
             state,
             config_dir=config_dir,
-            enabled=lambda: bool(self._offered()),
+            enabled=lambda: bool(self.offered()),
             clock=clock,
             backup=backup,
             hold=hold,
         )
 
-    def _offered(self):
+    def offered(self):
         """The kinds that may be sent now: what the owner switched on, and never an intro while those are not safe."""
         return tuple(kind for kind in self._kinds() if kind == "credits" or INTRO_AUTOSEND_SAFE)
 
     def _decide(self, version_id, revision, result, bindings, meta, now):
-        picks, notes = local_runs(result, self._offered(), self.service.store.owner_decided_ids(version_id))
+        picks, notes = local_runs(result, self.offered(), self.service.store.owner_decided_ids(version_id))
         if not picks:
             return self._decline(
                 version_id,

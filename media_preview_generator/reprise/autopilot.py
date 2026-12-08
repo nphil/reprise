@@ -24,7 +24,7 @@ import time
 from loguru import logger
 
 from ..shutdown import is_shutting_down
-from . import autosend, recovery
+from . import autosend, consensus, recovery
 from .alerts import Alerts
 from .autosend import AutoSender, LocalModelSender, QueuedSender, label_of
 from .autostate import AutopilotState, Concerns
@@ -110,6 +110,10 @@ PART_TRIES = len(PART_BACKOFF_S) + 1
 BACKFILL_JOB_SIZE = 5
 BACKFILL_BACKOFF_S = (3600, 6 * 3600)
 BACKFILL_TRIES = len(BACKFILL_BACKOFF_S) + 1
+# The second look with the cross-check rules at episodes analysed before (only the shows analysed first): it analyses
+# nothing again, so a job takes many files, and a file that keeps failing is given up on after a few tries.
+CROSS_CHECK_JOB_SIZE = 40
+CROSS_CHECK_TRIES = 3
 PLEX_DOWN_ALERT_S = 3600
 LOW_DISK_BYTES = 2 * 1024**3
 DISK_OK_BYTES = 3 * 1024**3
@@ -203,6 +207,7 @@ class Autopilot:
             clock=clock,
             backup=backup,
             hold=lambda: self.playback.send_hold(),
+            defer=lambda: self.local_sender.offered(),
         )
         self.local_sender = LocalModelSender(
             service,
@@ -577,6 +582,7 @@ class Autopilot:
     def _backfill_if_due(self, now):
         if self._on(SETTING_BACKFILL) and not self.service._processing_paused():
             self.plan_backfill(now)
+            self.plan_cross_checks(now)
 
     def _queued_versions(self):
         """The files that already wait in any reprise job, whoever queued it."""
@@ -619,6 +625,36 @@ class Autopilot:
         self.service.enqueue_backfill(ids, label, urgent=_is_first(batch[0], first))
         for version_id in ids:
             self.state.bump("version", version_id, now)  # also those that could not be queued: not chosen again at once
+        return ids
+
+    def plan_cross_checks(self, now=None):
+        """Queue a second look, with the current cross-check rules, at the next episodes of the shows analysed first
+        whose analysis is complete and current but was made, or last looked at, under older rules. It analyses nothing
+        again and sends nothing: it only swaps the cross-checked suggestions, which the senders then treat like any
+        other. One such job at a time. Returns the ids of the files queued."""
+        now = self._clock() if now is None else now
+        first = self.priority_shows()
+        if not first or any((job.config or {}).get("cross_check") for job in self._active_jobs()):
+            return []
+        tries = self.state.all_tries("check")
+        waiting = self._queued_versions()
+        ready = [
+            row
+            for row in self.service.store.unchecked(consensus.LOGIC)
+            if _is_first(row, first)
+            and row["version_id"] not in waiting
+            and tries.get(f"{consensus.LOGIC}:{row['version_id']}", (0, 0))[0] < CROSS_CHECK_TRIES
+        ]
+        if not ready:
+            return []
+        batch = backfill_order(ready, self.state.plays(), first)[:CROSS_CHECK_JOB_SIZE]
+        ids = [row["version_id"] for row in batch]
+        lead = batch[0]["metadata"]
+        shows = {row["metadata"].get("show_title") or row["metadata"].get("title") for row in batch}
+        label = str(lead.get("show_title") or lead.get("title") or "library") + (" and more" if len(shows) > 1 else "")
+        self.service.enqueue_backfill(ids, label, urgent=True, cross_check=True)
+        for version_id in ids:
+            self.state.bump("check", f"{consensus.LOGIC}:{version_id}", now)
         return ids
 
     # ── problems ──────────────────────────────────────────────────────────────────────────────────────────────────
