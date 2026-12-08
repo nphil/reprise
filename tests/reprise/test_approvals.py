@@ -737,3 +737,57 @@ def test_pictures_come_back_as_cacheable_jpegs_and_a_bad_ask_is_refused(client, 
         assert client.get(f"{base}/{bad}").status_code == 400
     assert client.get("/api/reprise/media/nope/frame?t_ms=1").status_code == 404
     assert client.get(f"{base}/cuts?start_ms=5000&end_ms=12345").status_code == 502
+
+
+# ── the list is shown at once and refreshed in place ──────────────────────────────────────────────────────────────
+
+
+def test_the_list_is_answered_from_the_saved_one_and_only_worked_out_again_when_it_is_old_or_the_owner_changed_it(
+    lab, monkeypatch
+):
+    analyse(lab, lab.episode(1), SURE_CREDITS)
+    worked = []
+    real = approvals.queue
+    monkeypatch.setattr(approvals, "queue", lambda service: worked.append(1) or real(service))
+
+    first = approvals.queue_view(lab.service)  # the very first list is worked out while the page waits
+    assert (first["totals"]["sure"], first["refreshing"], len(worked)) == (1, False, 1)
+
+    again = approvals.queue_view(lab.service)
+    assert (again["as_of"], again["refreshing"], len(worked)) == (first["as_of"], False, 1)  # nothing re-read
+
+    analyse(lab, lab.episode(2), SURE_INTRO)  # an analysis finishing is not the owner's change: the list ages instead
+    assert approvals.queue_view(lab.service)["totals"]["sure"] == 1
+    approvals.invalidate(lab.service)  # the owner changed something: the new list is waited for a moment
+    changed = approvals.queue_view(lab.service)
+    assert (changed["totals"]["sure"], changed["refreshing"], len(worked)) == (2, False, 2)
+
+
+def test_a_slow_refresh_never_holds_the_page_and_a_saved_list_serves_the_first_look_after_a_restart(lab, monkeypatch):
+    import threading
+
+    analyse(lab, lab.episode(1), SURE_CREDITS)
+    approvals.queue_view(lab.service)
+    gate, started = threading.Event(), threading.Event()
+    real = approvals.queue
+
+    def slow(service):
+        started.set()
+        gate.wait(5)
+        return real(service)
+
+    monkeypatch.setattr(approvals, "queue", slow)
+    analyse(lab, lab.episode(2), SURE_INTRO)
+    approvals.invalidate(lab.service)
+    shown = approvals.queue_view(lab.service, wait_s=0.05)
+    assert (shown["totals"]["sure"], shown["refreshing"]) == (1, True)  # the old list, at once, with a newer one coming
+    assert started.wait(2)
+    gate.set()
+    lab.service._queue_view.thread.join(5)
+    assert approvals.queue_view(lab.service)["totals"]["sure"] == 2
+
+    # A restart: nothing in memory, the saved list answers before anything is worked out.
+    del lab.service._queue_view
+    monkeypatch.setattr(approvals, "queue", lambda service: (_ for _ in ()).throw(RuntimeError("slow")))
+    saved = approvals.queue_view(lab.service, wait_s=0)
+    assert (saved["totals"]["sure"], saved["refreshing"]) == (2, True)

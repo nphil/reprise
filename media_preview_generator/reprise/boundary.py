@@ -16,6 +16,10 @@ from . import acceleration
 from .jump_preview import _CONTAINERS, JumpPreviewBusy
 
 WINDOW_MS = 10000
+# "Skip starts here" plays from the proposed start itself and on for at least 8 s: its video begins at the grid step at or
+# before the start (at most 4 s earlier) and lasts 12 s. "Playback resumes here" keeps the 10 s window around its edge.
+START_WINDOW_MS = 12000
+WINDOWS = (WINDOW_MS, START_WINDOW_MS)
 GRID_MS = 4000
 BUDGET = 512 * 1024 * 1024
 _NICE = shutil.which("nice")
@@ -23,7 +27,13 @@ _thread = threading.local()
 
 
 def origin(at_ms):
+    """Where the video around a skip's end begins (and the strip of pictures around either edge)."""
     return max(0, at_ms - 3000) // GRID_MS * GRID_MS
+
+
+def start_origin(at_ms):
+    """Where the video of a skip's start begins: the grid step at or before the start."""
+    return max(0, at_ms) // GRID_MS * GRID_MS
 
 
 @contextlib.contextmanager
@@ -51,10 +61,12 @@ class BoundaryCache:
         for abandoned in self.directory.glob("*.part"):
             abandoned.unlink(missing_ok=True)
 
-    def open(self, file, version, start, ffmpeg):
-        if start < 0 or start >= version.duration_ms or start % GRID_MS:
+    def open(self, file, version, start, ffmpeg, window=WINDOW_MS):
+        if start < 0 or start >= version.duration_ms or start % GRID_MS or window not in WINDOWS:
             raise ValueError("Choose a time inside this episode.")
-        key = hashlib.sha256(f"1:{version.id}:{version.size_bytes}:{version.mtime_ns}:{start}".encode()).hexdigest()
+        # The 10 s videos keep the key they always had; the longer start video is a new kind, so it has its own.
+        kind = f"1:{version.id}:{version.size_bytes}:{version.mtime_ns}:{start}"
+        key = hashlib.sha256((kind if window == WINDOW_MS else f"2:{kind[2:]}:{window}").encode()).hexdigest()
         path = self.directory / (key + ".mp4")
         with self.lock:
             try:
@@ -76,7 +88,7 @@ class BoundaryCache:
             with tempfile.NamedTemporaryFile(dir=self.directory, suffix=".part", delete=False) as temporary:
                 temp = Path(temporary.name)
             try:
-                self._encode(file, start, version, temp, ffmpeg)
+                self._encode(file, start, version, temp, ffmpeg, window)
                 info = os.fstat(file.fileno())
                 if (info.st_size, info.st_mtime_ns) != (version.size_bytes, version.mtime_ns):
                     raise FileNotFoundError("The episode changed while preparing the short video.")
@@ -101,7 +113,7 @@ class BoundaryCache:
                     break
 
     @staticmethod
-    def _encode(file, start, version, output, ffmpeg):
+    def _encode(file, start, version, output, ffmpeg, window=WINDOW_MS):
         streams = json.loads(version.stream_signature)["streams"]
         tracks = [s for s in streams if s["codec_type"] == "audio"]
         track = next((s for s in tracks if s.get("disposition", {}).get("default")), tracks[0] if tracks else None)
@@ -117,7 +129,7 @@ class BoundaryCache:
             "-i",
             f"/proc/self/fd/{file.fileno()}",
             "-t",
-            f"{min(WINDOW_MS, version.duration_ms - start) / 1000:.3f}",
+            f"{min(window, version.duration_ms - start) / 1000:.3f}",
             "-map",
             "0:V:0",
             *(["-map", f"0:{track['index']}"] if track else []),

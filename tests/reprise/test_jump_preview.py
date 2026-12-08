@@ -281,3 +281,55 @@ def test_one_look_remembers_a_file_only_inside_its_block(tmp_path):
         path.unlink()
         assert identity.is_current(version)  # the same read never looks twice
     assert identity.currency(version) == "missing"  # the next read looks again
+
+
+def test_the_start_video_begins_at_the_start_and_lasts_past_eight_seconds_while_the_resume_video_is_unchanged():
+    from media_preview_generator.reprise import boundary
+
+    for edge in range(0, 3_600_000, 733):  # wherever the proposed start falls between two grid steps
+        begin = boundary.start_origin(edge)
+        assert begin <= edge < begin + boundary.GRID_MS
+        assert begin + boundary.START_WINDOW_MS >= edge + 8000  # at least 8 s of video after the start
+    assert boundary.origin(10_000) == 4000  # the resume video still opens 3 s ahead of its edge, on the grid
+
+
+def test_the_start_video_has_its_own_cache_entry_and_the_resume_video_keeps_its_old_one(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    from types import SimpleNamespace
+
+    from media_preview_generator.reprise import boundary
+    from media_preview_generator.reprise.boundary import BoundaryCache
+
+    source = tmp_path / "episode.mkv"
+    source.write_bytes(b"x" * 10)
+    info = source.stat()
+    version = SimpleNamespace(
+        id="v1", size_bytes=info.st_size, mtime_ns=info.st_mtime_ns, duration_ms=60_000, stream_signature="{}"
+    )
+    lengths = []
+
+    def encode(file, start, version, output, ffmpeg, window=boundary.WINDOW_MS):
+        lengths.append((start, window))
+        output.write_bytes(b"clip")
+
+    monkeypatch.setattr(BoundaryCache, "_encode", staticmethod(encode))
+    cache = BoundaryCache(tmp_path / "clips")
+    with source.open("rb") as file:
+        cache.open(file, version, 8000, "ffmpeg").close()
+        cache.open(file, version, 8000, "ffmpeg", boundary.START_WINDOW_MS).close()
+        cache.open(file, version, 8000, "ffmpeg", boundary.START_WINDOW_MS).close()  # served from disk
+        with pytest.raises(ValueError):
+            cache.open(file, version, 8000, "ffmpeg", 11_000)
+    assert lengths == [(8000, 10_000), (8000, 12_000)]
+    old = hashlib.sha256(f"1:v1:{info.st_size}:{info.st_mtime_ns}:8000".encode()).hexdigest() + ".mp4"
+    assert old in os.listdir(tmp_path / "clips")  # the resume videos made before are still the ones used
+    assert len(os.listdir(tmp_path / "clips")) == 2
+
+
+def test_the_boundary_route_only_makes_the_lengths_the_review_uses(app, make_video):
+    owner, register = app
+    path, streams, ffmpeg = make_video()
+    url = register(path, streams).replace("jump-preview", "boundary") + "?start_ms=4000"
+    assert owner.get(url + "&length_ms=12000").status_code == 200
+    assert owner.get(url + "&length_ms=11000").status_code == 400

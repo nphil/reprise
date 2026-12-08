@@ -80,6 +80,14 @@
 .ap-edge.is-active .ap-edge-title { color: var(--lu-ink); }
 .ap-edge .lu-clip-time { pointer-events: none; font-variant-numeric: tabular-nums; }
 .ap-edge [role="status"]:empty { display: none; }
+/* A correction: what the owner approved, shown beside what Reprise now proposes. */
+.ap-lead {
+  display: grid; gap: var(--lu-space-1); padding: var(--lu-space-3) var(--lu-space-4); border-radius: var(--lu-radius-row);
+  background: color-mix(in srgb, var(--lu-warning) 12%, transparent);
+}
+.ap-was { display: grid; gap: var(--lu-space-1); margin: 0; min-width: 0; }
+.ap-was img { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--lu-radius-control); background: var(--lu-glass-raised); object-fit: cover; }
+.ap-was img.is-missing { visibility: hidden; }
 .ap-plex { display: flex; align-items: flex-start; gap: var(--lu-space-2); }
 .ap-plex .bi { flex: none; margin-top: 1px; font-size: 14px; }
 .ap-batch {

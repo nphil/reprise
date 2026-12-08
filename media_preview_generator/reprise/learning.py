@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from loguru import logger
 
 from ..markers.models import Source
-from . import chapters, consensus, online, patterns, replay, truthcases
+from . import chapters, consensus, corrections, online, patterns, replay, truthcases
 from .models import Lesson
 
 EVERY_S = 24 * 3600  # the score is made again at most this often (sooner when the rules changed)
@@ -118,9 +118,42 @@ class Learner:
         self.state.put("learn_pass", now)
         if self._build(now):
             return
+        self.suggest(now)
         latest = self.service.store.latest_replay()
         if latest is None or latest["logic"] != consensus.LOGIC or now - latest["at"] >= EVERY_S or self._stale(latest):
             self.score(now)
+
+    def suggest(self, now=None):
+        """The nightly self-check of what the owner approved: where strong independent evidence disagrees with an approved
+        skip (see ``corrections.propose``) a correction is proposed in "To approve". The approval is never changed here;
+        a proposal the owner already turned down is not made again. Done again only when the cases or the rule changed.
+        Returns how many corrections were added."""
+        now = self._clock() if now is None else now
+        store = self.service.store
+        stamp = [corrections.RULE, store.truth_stamp()]
+        if self.state.get("corrections_checked") == stamp:
+            return 0
+        added = 0
+        for version_id, _, truth, _, data in store.truth_cases():
+            for proposal in corrections.propose(replay.case_from_json(json.loads(data))):
+                approved = tuple(truth[proposal.kind])
+                reason = corrections.reason(
+                    proposal.kind, approved, (proposal.start_ms, proposal.end_ms), proposal.names
+                )
+                if store.add_correction(
+                    version_id,
+                    proposal.kind,
+                    proposal.start_ms,
+                    proposal.end_ms,
+                    approved,
+                    " and ".join(proposal.names),
+                    reason,
+                    now,
+                ):
+                    added += 1
+        self.state.put("corrections_checked", stamp)
+        logger.info("Self-check of approved skips: {} correction(s) suggested", added)
+        return added
 
     def _stale(self, latest):
         return latest.get("stamp") != self.service.store.truth_stamp()

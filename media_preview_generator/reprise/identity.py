@@ -65,6 +65,13 @@ def one_look():
         _look.seen = None
 
 
+def remember(key, value):
+    """Within a ``one_look`` block, hand over something already read so the block's later reads of it cost nothing."""
+    seen = getattr(_look, "seen", None)
+    if seen is not None:
+        seen.setdefault(key, value)
+
+
 def _once(key, look):
     seen = getattr(_look, "seen", None)
     if seen is None:

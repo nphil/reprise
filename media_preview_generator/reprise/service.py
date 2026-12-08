@@ -480,6 +480,7 @@ class RepriseService:
         self._resume_stop = threading.Event()
         self._frames = None  # the reader of stills and cuts for the approval screen, made on first use
         self._boundary_cache = None
+        self._pending_warmed = False
         self._warm_lock = threading.Lock()
         self._warm_queue = collections.deque(maxlen=256)
         self._warming = False
@@ -1128,14 +1129,23 @@ class RepriseService:
             os.close(fd)
             raise
 
-    def boundary_video(self, media_version_id, start):
+    def boundary_video(self, media_version_id, start, window=boundary.WINDOW_MS):
         file, version = self.open_stream(media_version_id)
         with file:
             with self._warm_lock:
                 if self._boundary_cache is None:
                     directory = os.path.join(self.job_manager.config_dir, "reprise-boundaries")
                     self._boundary_cache = boundary.BoundaryCache(directory)
-            return self._boundary_cache.open(file, version, start, ffmpeg_binary())
+            return self._boundary_cache.open(file, version, start, ffmpeg_binary(), window)
+
+    def warm_pending_reviews(self):
+        """Once per start: have the videos of every skip waiting for review made ahead of time, in the background and
+        within the same disk budget (the videos made before the start video changed are not used again and age out)."""
+        if self._pending_warmed:
+            return
+        self._pending_warmed = True
+        for media_id in sorted(self.store.versions_with_skips("proposed"))[:300]:
+            self._warm_after_analysis(media_id)
 
     def _warm_after_analysis(self, media_id):
         """Preview work is expendable, independent of a finished result, and serial across episodes."""
@@ -1159,7 +1169,8 @@ class RepriseService:
                 with boundary.background():
                     frames, version = self.picture_source(mid)
                     items = _decisions(mid, {}, self.store.get_result(mid), version.duration_ms)
-                    for edge in dict.fromkeys(item[k] for item in items for k in ("start_ms", "end_ms")):
+                    edges = dict.fromkeys((item[k], k == "start_ms") for item in items for k in ("start_ms", "end_ms"))
+                    for edge, is_start in edges:
                         start = boundary.origin(edge)
                         for part in ("picture", "strip", "video"):
                             while self._processing_paused() and not is_shutting_down():
@@ -1172,7 +1183,12 @@ class RepriseService:
                                 count = min(6, (version.duration_ms - start + 1999) // 2000)
                                 frames.strip(version, start, 2000, count, 120)
                             else:
-                                self.boundary_video(mid, start).close()
+                                if is_start:  # the start's video begins at the start itself and lasts 12 s
+                                    self.boundary_video(
+                                        mid, boundary.start_origin(edge), boundary.START_WINDOW_MS
+                                    ).close()
+                                else:
+                                    self.boundary_video(mid, start).close()
             except Exception:
                 logger.exception("Could not warm the review previews for {}", mid)
 

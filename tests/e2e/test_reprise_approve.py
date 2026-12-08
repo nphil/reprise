@@ -54,6 +54,27 @@ def start_review(page: Page) -> None:
 
 
 @pytest.mark.e2e
+def test_the_list_is_there_at_once_and_refreshes_in_place_while_the_server_is_slow(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    api = open_page(page, app_url)
+    expect(page.get_by_text("Parks and Recreation", exact=True)).to_be_visible()  # the first visit: it has to wait
+
+    api.hold.add("/approvals")  # the server is busy with an analysis: it answers late
+    page.goto(f"{app_url}/reprise/approve")
+    expect(page.get_by_text("Parks and Recreation", exact=True)).to_be_visible()  # the last list, no waiting message
+    expect(page.locator("#apSub")).to_contain_text("updating")
+    expect(page.get_by_text("Loading seasons")).to_have_count(0)
+
+    api.spans = [s for s in api.spans if s["mid"].startswith("v20")]  # meanwhile Parks and Recreation is done
+    api.release()
+    expect(page.get_by_text("Parks and Recreation", exact=True)).to_have_count(0)
+    expect(page.locator("#apSub")).not_to_contain_text("updating")
+    assert errors == []
+
+
+@pytest.mark.e2e
 def test_the_queue_shows_each_season_and_what_you_can_do(authed_page: Page, app_url: str, errors: list[str]) -> None:
     page = authed_page
     open_page(page, app_url)
@@ -543,7 +564,7 @@ def test_boundary_playback_and_local_nudging_without_opening_adjust(authed_page:
     expect(page.locator("#apTimes")).to_contain_text("0:01.5 → 0:34")
     expect(video).to_have_js_property("paused", True)
     expect(video).to_be_visible()
-    assert set(url.split("?")[1] for url in requests) == {"start_ms=0", "start_ms=28000"}
+    assert set(url.split("?")[1] for url in requests) == {"start_ms=0&length_ms=12000", "start_ms=28000"}
     expect(choose(page, "Adjust timings")).to_have_attribute("aria-pressed", "false")
 
 
@@ -655,6 +676,170 @@ def test_the_phone_layout_does_not_scroll_sideways(authed_page: Page, app_url: s
     # The three choices stay reachable at phone width.
     for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings"):
         expect(choose(page, name)).to_be_in_viewport()
+
+
+@pytest.mark.e2e
+def test_the_start_clip_begins_at_the_start_and_follows_a_nudged_start_while_the_resume_clip_is_as_before(
+    authed_page: Page, app_url: str
+) -> None:
+    page = authed_page
+    asked: list[tuple[int, int | None]] = []
+
+    def note(request) -> None:
+        match = re.search(r"/boundary\?start_ms=(\d+)(?:&length_ms=(\d+))?$", request.url)
+        if match:
+            asked.append((int(match.group(1)), int(match.group(2)) if match.group(2) else None))
+
+    page.on("request", note)
+    open_page(page, app_url)
+    start_review(page)
+    page.keyboard.press("a")  # the first card: credits that start at 20:40 (1,240,000 ms), on a grid step
+    page.get_by_role("button", name="Play around skip starts").click()
+    page.wait_for_timeout(600)
+    assert {a for a in asked if a[1]} == {(1_240_000, 12_000)}  # begins at the start, lasts 12 s: 8+ s after it
+
+    start = page.get_by_role("button", name="Skip starts: 2 seconds later")
+    for _ in range(3):
+        start.click()  # 20:46 now: 8 s after it no longer fits the first clip, so the clip follows the start
+    page.get_by_role("button", name="Play around skip starts").click()
+    page.wait_for_timeout(600)
+    assert {a for a in asked if a[1]} == {(1_240_000, 12_000), (1_244_000, 12_000)}
+
+    page.get_by_role("button", name="Play around skip ends").click()
+    page.wait_for_timeout(600)
+    assert {a for a in asked if not a[1]} == {(1_316_000, None)}  # the resume clip keeps its own, shorter window
+
+
+_COVERED = """(el) => {
+  const tray = document.querySelector('.ap-choose').getBoundingClientRect(), box = el.getBoundingClientRect();
+  return box.bottom > tray.top && box.top < tray.bottom && box.right > tray.left && box.left < tray.right;
+}"""
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("size", [(390, 844), (1440, 900)], ids=["phone", "desktop"])
+def test_the_choice_bar_never_hides_a_control_or_the_reason(authed_page: Page, app_url: str, size) -> None:
+    page = authed_page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    open_page(page, app_url)
+    start_review(page)
+    page.keyboard.press("a")  # the timing editor is open: the most controls on screen
+    expect(page.get_by_role("button", name="Skip starts: 0.5 seconds later")).to_be_visible()
+
+    controls = page.locator(".ap-card").locator("button, input, summary")
+    covered = []
+    for index in range(controls.count()):
+        control = controls.nth(index)
+        if not control.is_visible():
+            continue
+        page.evaluate("window.scrollTo(0, 0)")
+        control.focus()  # what Tab, a screen reader or a click's scroll-into-view does
+        page.wait_for_timeout(150)
+        if control.evaluate(_COVERED):
+            covered.append(
+                control.evaluate("el => el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30)")
+            )
+    assert covered == []
+
+    # Scrolled to the end, the reason and the Plex note sit clear of the bar too.
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    for text in (page.locator(".ap-reason"), page.locator(".ap-plex")):
+        assert not text.evaluate(_COVERED)
+    for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings"):
+        expect(choose(page, name)).to_be_in_viewport()
+
+
+def correction_spans() -> list[dict]:
+    why = "Two sources agree on 20:40 to the end. Plex has no skip here."
+    return [
+        span(
+            "v203",
+            "credits",
+            "needs",
+            1_240_000,
+            1_320_000,
+            "correction",
+            "Reprise",
+            why,
+            approved=(1_250_000, 1_320_000),
+        ),
+        span(
+            "v204", "intro", "needs", 1_000, 33_000, "medium", "chapters", "The chapter list marks this as the intro."
+        ),
+    ]
+
+
+def open_corrections(page: Page, app_url: str) -> ApprovalsApi:
+    api = open_page(page, app_url, spans=correction_spans())
+    open_season(page)
+    page.get_by_role("link", name="Review 2 skips", exact=True).click()
+    expect(page.locator(".ap-card")).to_be_visible()
+    return api
+
+
+@pytest.mark.e2e
+def test_a_correction_shows_approved_and_proposed_and_changes_nothing_until_approved(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    api = open_corrections(page, app_url)
+    card = page.locator(".ap-card")
+    expect(card).to_contain_text("Reprise thinks this approved skip is off")
+    expect(card).to_contain_text("You approved 20:50 to 22:00")
+    expect(card).to_contain_text("Suggested correction")
+    expect(card.locator(".ap-edge-title")).to_have_text(["Proposed start", "Proposed end: the episode ends"])
+    expect(card.locator(".ap-was")).to_have_count(2)
+    expect(card.locator(".ap-was").first).to_contain_text("Approved now · 20:50")
+    expect(card.locator(".ap-was").last).to_contain_text("about the same")
+    expect(card.locator(".ap-was img")).to_have_count(2)
+    expect(page.locator(".ap-times")).to_contain_text("20:40")
+    assert api.posts("/approvals/decide") == []  # looking changes nothing
+
+    choose(page, "Approve correction").click()
+    expect(page.locator("#apToasts")).to_contain_text("Correction approved. It replaces your earlier approval.")
+    [sent] = api.posts("/approvals/decide")
+    assert (sent["decision"], sent["kind"], sent["start_ms"], sent["end_ms"]) == (
+        "correct",
+        "credits",
+        1_240_000,
+        1_320_000,
+    )
+    assert api.posts("/approvals/send") == []  # a correction is never sent by itself
+    expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
+
+    page.locator("#apToasts").get_by_role("button", name="Undo").click()
+    expect(page.locator(".ap-top")).to_contain_text("Skip 1 of 2")
+    undone = api.posts("/approvals/decide")[-1]
+    assert (undone["decision"], undone["start_ms"], undone["end_ms"]) == ("revert_correction", 1_250_000, 1_320_000)
+    assert errors == []
+
+
+@pytest.mark.e2e
+def test_keeping_my_approval_leaves_it_alone_and_a_moved_correction_sends_the_moved_times(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    api = open_corrections(page, app_url)
+    choose(page, "Keep my approval").click()
+    expect(page.locator("#apToasts")).to_contain_text("Kept your approval. Nothing changed.")
+    [kept] = api.posts("/approvals/decide")
+    assert (kept["decision"], kept["kind"]) == ("keep_approval", "credits") and "start_ms" not in kept
+    expect(page.locator(".ap-card")).not_to_contain_text(
+        "Reprise thinks this approved skip is off"
+    )  # the next, ordinary skip
+    page.keyboard.press("u")
+    expect(page.locator(".ap-card")).to_contain_text("Reprise thinks this approved skip is off")
+    assert api.posts("/approvals/decide")[-1]["decision"] == "reopen_correction"
+
+    page.get_by_role("button", name="Skip starts: 0.5 seconds later").click()
+    choose(page, "Approve correction").click()
+    moved = api.posts("/approvals/decide")[-1]
+    assert (moved["decision"], moved["start_ms"]) == ("correct", 1_240_500)
+    expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
+    page.keyboard.press("k")
+    expect(page.locator(".ap-done")).to_contain_text("1 skip approved")
+    expect(page.locator(".ap-done")).to_contain_text("1 suggestion dismissed")
+    assert errors == []
 
 
 # ── how often Reprise was right ─────────────────────────────────────────────────────────────────────────────────

@@ -2,14 +2,20 @@
 (function () {
   'use strict';
   const base = id => '/api/reprise/media/' + encodeURIComponent(id);
-  const WINDOW = 10000, origin = t => Math.floor(Math.max(0, t - 3000) / 4000) * 4000;
+  const GRID = 4000, origin = t => Math.floor(Math.max(0, t - 3000) / GRID) * GRID;   // the strip's start, and the resume clip's
+  /* "Skip starts here" plays from the proposed start itself and for at least 8 s after it, so a short video begins at
+   * the start (a whole grid step at most before it) and lasts 12 s. "Playback resumes here" keeps its 2.5 s either side. */
+  const PLAY_AFTER = 8000;
+  const clipOf = side => side === 'start'
+    ? { span: 12000, from: t => Math.floor(Math.max(0, t) / GRID) * GRID, query: '&length_ms=12000' }
+    : { span: 10000, from: origin, query: '' };
   const frameUrl = (id, t) => base(id) + '/frame?t_ms=' + t + '&w=480';
-  const videoUrl = (id, t) => base(id) + '/boundary?start_ms=' + origin(t);
+  const videoUrl = (id, t, side) => base(id) + '/boundary?start_ms=' + clipOf(side).from(t) + clipOf(side).query;
   const frugal = () => Boolean(navigator.connection?.saveData);
   const prefetch = (id, t) => { const image = new Image(); image.src = frameUrl(id, t); };
   /* Ask for the short video of a skip that comes next, so the server has it ready; the answer itself is not kept. */
-  const warm = (id, t) => {
-    if (!frugal()) fetch(videoUrl(id, t), { priority: 'low' }).then(r => r.body?.cancel()).catch(() => {});
+  const warm = (id, t, side) => {
+    if (!frugal()) fetch(videoUrl(id, t, side), { priority: 'low' }).then(r => r.body?.cancel()).catch(() => {});
   };
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   function fmt(ms) {
@@ -28,6 +34,7 @@
 
   function create(host, opts) {
     const { mediaId: id, originalMs, durationMs, label } = opts;
+    const clip = clipOf(opts.side);
     let edge = opts.edgeMs, lo = 0, hi = durationMs, win = -1, stripStart = -1;
     let timer, moveTimer, stripTimer, snapRequest, active = false, expanded = false, disposed = false;
     let from = 0, to = 0, lastEdge = edge, preloaded = -1;
@@ -86,16 +93,16 @@
     function clock() { return win + video.currentTime * 1000; }
     function seek(ms) { video.currentTime = clamp((ms - win) / 1000, 0, Math.max(0, video.duration - 0.045)); }
     function load(at) {
-      const wanted = origin(at);
+      const wanted = clip.from(at);
       if (win !== wanted) {
-        win = wanted; video.hidden = true; video.src = base(id) + '/boundary?start_ms=' + win;
+        win = wanted; video.hidden = true; video.src = videoUrl(id, at, opts.side);
         video.load();
       }
     }
     function watch() { clearTimeout(timer); timer = setTimeout(fail, 18000); }
     function inspect() {
       if (disposed || mode !== 'still') return;
-      if (win < 0 || edge < win || edge >= win + WINDOW) load(edge);
+      if (win < 0 || edge < win || edge >= win + clip.span) load(edge);
       watch();
       if (video.readyState >= 1) seek(edge);
     }
@@ -103,8 +110,11 @@
       if (mode !== 'still') { stop(); paint(); inspect(); return; }
       if (playing && playing !== api) playing.pause();
       playing = api; status.textContent = '';
-      if (win < 0 || Math.max(0, edge - 2500) < win || Math.min(durationMs, edge + 2500) > win + WINDOW) load(edge);
-      from = Math.max(win, edge - 2500); to = Math.min(durationMs, edge + 2500);
+      const first = opts.side === 'start' ? edge : Math.max(0, edge - 2500);
+      const last = Math.min(durationMs, edge + (opts.side === 'start' ? PLAY_AFTER : 2500));
+      if (win < 0 || first < win || last > win + clip.span) load(edge);
+      // The start plays on to the end of its short video (8 s or more after the start); the other edge stops 2.5 s after.
+      from = Math.max(win, first); to = opts.side === 'start' ? Math.min(durationMs, win + clip.span) : last;
       state('loading'); watch();
       if (video.readyState >= 1) seek(from);
       video.play().catch(error => { if (!disposed && mode !== 'still' && error.name !== 'AbortError') fail(); });
@@ -165,7 +175,7 @@
       if (playing && playing !== api) playing.pause();
       status.textContent = ''; opts.onChange(); layoutStrip(recenter);
       clearTimeout(moveTimer);
-      if (win >= 0 && video.readyState >= 1 && edge >= win && edge < win + WINDOW) inspect();
+      if (win >= 0 && video.readyState >= 1 && edge >= win && edge < win + clip.span) inspect();
       else moveTimer = setTimeout(() => { still.src = frameUrl(id, edge); inspect(); }, 90);
     }
     function nudge(delta) { setEdge(edge + delta); }

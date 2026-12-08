@@ -14,7 +14,7 @@ from datetime import datetime
 from loguru import logger
 
 from .admission import pair_provenance, restamp_provenance, stable_metadata
-from .identity import is_current
+from .identity import _once, is_current, remember
 from .models import (
     ORIGIN_OWNER,
     REASON_OWNER_SPAN,
@@ -149,6 +149,9 @@ def _cut_back_to_locks(ranges, locks):
     return cut
 
 
+SAME_PROPOSAL_MS = 1000  # a correction this close to one the owner turned down, at both ends, is that same one
+
+
 class RepriseStore:
     def __init__(self, existing_marker_store):
         self.marker_store = existing_marker_store
@@ -171,6 +174,8 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_repairs (name TEXT PRIMARY KEY)",
                 "CREATE TABLE IF NOT EXISTS reprise_cross_checks (version_id TEXT PRIMARY KEY, logic TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_truth_cases (version_id TEXT PRIMARY KEY, show_key TEXT NOT NULL, truth TEXT NOT NULL, confirmed_at REAL NOT NULL, data TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS reprise_corrections (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, approved_start INTEGER NOT NULL, approved_end INTEGER NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, created_at REAL NOT NULL, decided_at REAL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
+                "CREATE TABLE IF NOT EXISTS reprise_queue_snapshot (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL, computed_at REAL NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_replay_scores (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, logic TEXT NOT NULL, report TEXT NOT NULL)",
             ):
                 c.execute(sql)
@@ -473,11 +478,17 @@ class RepriseStore:
         return removed
 
     def get_media(self, media_version_id):
+        return _once(("media", media_version_id), lambda: self._read_media(media_version_id))
+
+    def _read_media(self, media_version_id):
         with self.marker_store._reading() as c:
             row = c.execute("SELECT data FROM reprise_media_versions WHERE id=?", (media_version_id,)).fetchone()
         return MediaVersion(**json.loads(row["data"])) if row else None
 
     def get_bindings(self, media_version_id):
+        return _once(("bindings", media_version_id), lambda: self._read_bindings(media_version_id))
+
+    def _read_bindings(self, media_version_id):
         with self.marker_store._reading() as c:
             return self._bindings_in_transaction(c, media_version_id)
 
@@ -595,40 +606,54 @@ class RepriseStore:
         r = c.execute("SELECT * FROM reprise_decision_results WHERE version_id=?", (media_version_id,)).fetchone()
         if not r:
             return None
-        evidence = tuple(Evidence(**data) for data in self._documents(c, "reprise_evidence_windows", media_version_id))
-        ranges = tuple(_range(data) for data in self._documents(c, "reprise_ranges", media_version_id))
         v = c.execute("SELECT data FROM reprise_media_versions WHERE id=?", (media_version_id,)).fetchone()
+
+        def reference(reference_id):
+            ref = c.execute(
+                "SELECT data FROM reprise_media_versions WHERE id=? AND EXISTS (SELECT 1 FROM reprise_bindings WHERE version_id=? AND active=1)",
+                (reference_id, reference_id),
+            ).fetchone()
+            return (ref["data"], self._bindings_in_transaction(c, reference_id)) if ref else None
+
+        return self._assemble(
+            media_version_id,
+            r,
+            self._documents(c, "reprise_evidence_windows", media_version_id),
+            self._documents(c, "reprise_ranges", media_version_id),
+            v["data"] if v else None,
+            lambda version_id: self._bindings_in_transaction(c, version_id),
+            reference,
+        )
+
+    @staticmethod
+    def _assemble(media_version_id, r, evidence_documents, range_documents, media_data, bindings_of, reference_of):
+        """One version's ``AnalysisResult`` from what was read for it: the result row ``r``, its evidence and range
+        documents, the stored media version (None when there is none), ``bindings_of(version_id)`` its active
+        bindings and ``reference_of(version_id)`` a reference episode's ``(media version text, bindings)`` (None when
+        it is gone or unbound). Reading it a way that asks the database less often changes nothing here."""
+        evidence = tuple(Evidence(**data) for data in evidence_documents)
+        ranges = tuple(_range(data) for data in range_documents)
+        target_bindings = bindings_of(media_version_id) if media_data else []
         freshness = (
             "current"
             if r["policy_version"] == POLICY_VERSION
             and all(is_current_profile(entry.metrics) for entry in evidence)
-            and v
-            and is_current(MediaVersion(**json.loads(v["data"])))
-            and c.execute(
-                "SELECT 1 FROM reprise_bindings WHERE version_id=? AND active=1", (media_version_id,)
-            ).fetchone()
+            and media_data
+            and is_current(MediaVersion(**json.loads(media_data)))
+            and target_bindings
             else "stale"
         )
         if freshness == "current":
-            target = MediaVersion(**json.loads(v["data"]))
-            target_bindings = self._bindings_in_transaction(c, media_version_id)
+            target = MediaVersion(**json.loads(media_data))
             snapshots = {}  # several windows usually name the same reference episode
             for entry in evidence:
                 if entry.verdict.lower() != "match":
                     continue
                 reference_id = entry.reference_version_id
                 if reference_id not in snapshots:
-                    ref = c.execute(
-                        "SELECT data FROM reprise_media_versions WHERE id=? AND EXISTS (SELECT 1 FROM reprise_bindings WHERE version_id=? AND active=1)",
-                        (reference_id, reference_id),
-                    ).fetchone()
+                    ref = reference_of(reference_id)
                     snapshots[reference_id] = (
-                        pair_provenance(
-                            target,
-                            target_bindings,
-                            MediaVersion(**json.loads(ref["data"])),
-                            self._bindings_in_transaction(c, reference_id),
-                        )
+                        pair_provenance(target, target_bindings, MediaVersion(**json.loads(ref[0])), ref[1])
                         if ref
                         else None
                     )
@@ -650,8 +675,119 @@ class RepriseStore:
         )
 
     def get_result(self, media_version_id):
+        return _once(("result", media_version_id), lambda: self._read_result(media_version_id))
+
+    def _read_result(self, media_version_id):
         with self.marker_store._reading(snapshot=True) as c:
             return self._result(c, media_version_id)
+
+    def read_results(self, media_version_ids):
+        """``{version_id: (MediaVersion, AnalysisResult)}`` for each of these versions that has both, read in a handful
+        of statements however many there are. While an analysis runs in the same process, every statement waits its
+        turn for the interpreter (several milliseconds each), so a screen that reads a hundred episodes one by one
+        took fifteen seconds; each answer here is packed in one row (see ``catalogue``) so it costs one turn."""
+        ids = list(media_version_ids)
+        if not ids:
+            return {}
+        with self.marker_store._reading(snapshot=True) as c:
+            results = {
+                row[0]: {
+                    "analysis_id": row[1],
+                    "revision": row[2],
+                    "status": row[3],
+                    "signature": row[4],
+                    "policy_version": row[5],
+                    "reasons": row[6],
+                }
+                for row in self._packed(
+                    c,
+                    "SELECT json_group_array(json_array(version_id,analysis_id,revision,status,signature,policy_version,reasons)) "
+                    "FROM reprise_decision_results WHERE version_id IN (SELECT value FROM json_each(?))",
+                    ids,
+                )
+            }
+            ids = [i for i in ids if i in results]
+            if not ids:
+                return {}
+            documents = {}
+            for table in ("reprise_evidence_windows", "reprise_ranges"):
+                found = {}
+                for version_id, document_id, data in self._packed(
+                    c,
+                    f"SELECT json_group_array(json_array(version_id,id,data)) FROM {table} "  # noqa: S608
+                    "WHERE version_id IN (SELECT value FROM json_each(?))",
+                    ids,
+                ):
+                    found.setdefault(version_id, []).append((document_id, json.loads(data)))
+                documents[table] = {
+                    v: [d for _, d in sorted(rows, key=lambda row: row[0])] for v, rows in found.items()
+                }
+            media, bindings = self._media_and_bindings(c, ids)
+            references = {
+                data["reference_version_id"]
+                for version_id in ids
+                for data in documents["reprise_evidence_windows"].get(version_id, ())
+                if str(data.get("verdict", "")).lower() == "match"
+            } - set(ids)
+            if references:
+                more_media, more_bindings = self._media_and_bindings(c, sorted(references))
+                media.update(more_media)
+                bindings.update(more_bindings)
+
+        def reference(reference_id):
+            data, active = media.get(reference_id), bindings.get(reference_id)
+            return (data, active) if data and active else None
+
+        found = {}
+        for version_id in ids:
+            if version_id not in media:
+                continue
+            result = self._assemble(
+                version_id,
+                results[version_id],
+                documents["reprise_evidence_windows"].get(version_id, ()),
+                documents["reprise_ranges"].get(version_id, ()),
+                media[version_id],
+                lambda i: bindings.get(i, []),
+                reference,
+            )
+            found[version_id] = (MediaVersion(**json.loads(media[version_id])), result)
+            remember(("result", version_id), result)
+        for version_id, data in media.items():
+            remember(("media", version_id), MediaVersion(**json.loads(data)))
+            remember(("bindings", version_id), bindings.get(version_id, []))
+        return found
+
+    @staticmethod
+    def _packed(c, sql, ids):
+        """The rows a ``json_group_array`` statement packed into its one answer, over the ids in ``ids``."""
+        return json.loads(c.execute(sql, (json.dumps(ids),)).fetchone()[0])
+
+    def _media_and_bindings(self, c, ids):
+        """``({id: stored media version text}, {id: [(identity, server_id, metadata)] of its active bindings})``."""
+        media = {
+            version_id: data
+            for version_id, data in self._packed(
+                c,
+                "SELECT json_group_array(json_array(id,data)) FROM reprise_media_versions "
+                "WHERE id IN (SELECT value FROM json_each(?))",
+                ids,
+            )
+        }
+        bindings: dict[str, list] = {}
+        for _, version_id, identity, server_id, metadata in sorted(
+            self._packed(
+                c,
+                "SELECT json_group_array(json_array(rowid,version_id,identity,server_id,metadata)) FROM reprise_bindings "
+                "WHERE active=1 AND version_id IN (SELECT value FROM json_each(?))",
+                ids,
+            ),
+            key=lambda row: row[0],
+        ):
+            bindings.setdefault(version_id, []).append(
+                (PlaybackIdentity(**json.loads(identity)), server_id, json.loads(metadata))
+            )
+        return media, bindings
 
     @staticmethod
     def _override_ids(c, media_version_id):
@@ -785,6 +921,83 @@ class RepriseStore:
             for version_id in have:
                 if version_id not in keep:
                     c.execute("DELETE FROM reprise_truth_cases WHERE version_id=?", (version_id,))
+
+    # ── corrections: proposals to change a skip the owner approved, which it does only if the owner approves them ──
+
+    def add_correction(self, media_version_id, kind, start_ms, end_ms, approved, source, reason, now):
+        """Propose ``start_ms``-``end_ms`` for ``kind`` in place of the owner's approved ``approved`` ``(start, end)``.
+        Returns False, adding nothing, when the owner already kept their approval against this proposal (a proposal
+        within a second at both ends counts as the same). Another open proposal for the same kind is replaced; the
+        approval itself is never touched."""
+        with self.transaction() as c:
+            for row in c.execute(
+                "SELECT start_ms,end_ms FROM reprise_corrections WHERE version_id=? AND kind=? AND status='kept'",
+                (media_version_id, kind),
+            ):
+                if (
+                    abs(row["start_ms"] - start_ms) <= SAME_PROPOSAL_MS
+                    and abs(row["end_ms"] - end_ms) <= SAME_PROPOSAL_MS
+                ):
+                    return False
+            c.execute(
+                "DELETE FROM reprise_corrections WHERE version_id=? AND kind=? AND status='open' AND NOT (start_ms=? AND end_ms=?)",
+                (media_version_id, kind, start_ms, end_ms),
+            )
+            c.execute(
+                "INSERT INTO reprise_corrections VALUES (?,?,?,?,?,?,'open',?,?,?,NULL) ON CONFLICT(version_id,kind,start_ms,end_ms) "
+                "DO UPDATE SET approved_start=excluded.approved_start, approved_end=excluded.approved_end, status='open', "
+                "source=excluded.source, reason=excluded.reason, decided_at=NULL",
+                (media_version_id, kind, start_ms, end_ms, approved[0], approved[1], source, reason, now),
+            )
+        return True
+
+    def queue_snapshot(self):
+        """The last "To approve" list that was worked out, as ``(json text, when)``, or None: the page shows it at once
+        and is refreshed in place (see ``approvals.queue_view``)."""
+        with self.marker_store._reading() as c:
+            row = c.execute("SELECT data, computed_at FROM reprise_queue_snapshot WHERE id=1").fetchone()
+        return (row[0], row[1]) if row else None
+
+    def save_queue_snapshot(self, data, computed_at):
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO reprise_queue_snapshot (id, data, computed_at) VALUES (1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET data=excluded.data, computed_at=excluded.computed_at",
+                (data, computed_at),
+            )
+
+    def open_corrections(self):
+        """``{version_id: [correction, ...]}`` for every correction waiting for the owner, in one statement (see
+        ``read_results``)."""
+        with self.marker_store._reading() as c:
+            packed = c.execute(
+                "SELECT json_group_array(json_object('version_id',version_id,'kind',kind,'start_ms',start_ms,"
+                "'end_ms',end_ms,'approved_start',approved_start,'approved_end',approved_end,'source',source,"
+                "'reason',reason)) FROM reprise_corrections WHERE status='open'"
+            ).fetchone()[0]
+        found: dict[str, list[dict]] = {}
+        for row in sorted(json.loads(packed), key=lambda r: (r["version_id"], r["kind"])):
+            found.setdefault(row["version_id"], []).append(row)
+        return found
+
+    def correction(self, media_version_id, kind, status="open", approved=None):
+        """The latest correction of this kind in this state (and, when given, against this approved ``(start, end)``),
+        or None."""
+        with self.marker_store._reading() as c:
+            row = c.execute(
+                "SELECT * FROM reprise_corrections WHERE version_id=? AND kind=? AND status=? "
+                "AND (? IS NULL OR (approved_start=? AND approved_end=?)) ORDER BY COALESCE(decided_at,created_at) DESC LIMIT 1",
+                (media_version_id, kind, status, *((None, None, None) if approved is None else (1, *approved))),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def settle_correction(self, media_version_id, kind, start_ms, end_ms, status, now):
+        """Move one correction to ``open``, ``kept`` (the owner turned it down) or ``applied`` (they approved it)."""
+        with self.transaction() as c:
+            c.execute(
+                "UPDATE reprise_corrections SET status=?, decided_at=? WHERE version_id=? AND kind=? AND start_ms=? AND end_ms=?",
+                (status, None if status == "open" else now, media_version_id, kind, start_ms, end_ms),
+            )
 
     def save_replay(self, at, logic, report):
         """Keep how the rules scored against the owner's cases just now; only the latest few are kept."""

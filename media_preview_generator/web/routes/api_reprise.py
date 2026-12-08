@@ -9,7 +9,7 @@ from functools import wraps
 from flask import Blueprint, Response, g, jsonify, request, send_file, stream_with_context
 from loguru import logger
 
-from ...reprise import acceleration, approvals
+from ...reprise import acceleration, approvals, boundary
 from ...reprise import autopilot as automatic_work
 from ...reprise import setup_guide as guide
 from ...reprise.api_auth import DEFAULT_SCOPES, SCOPES, bearer_secret, require_client
@@ -332,12 +332,21 @@ def create_reprise_blueprint(service):
             raise ReportRefused("The season must be a number.")
         return jsonify(_json(service.approve_confident(show.strip(), season)))
 
+    @bp.after_request
+    def _owner_changed_something(response):
+        """Any change the owner makes sends the next "To approve" list to be worked out again (see ``queue_view``)."""
+        if request.method in ("POST", "PATCH", "PUT", "DELETE") and response.status_code < 400:
+            approvals.invalidate(service)
+        return response
+
     @bp.get("/api/reprise/approvals")
     @owner
     def approvals_queue():
         """Everything waiting for the owner, by show and season: the store plus one batched read of what Plex serves, so
-        a skip Plex already has is not listed as work. If Plex cannot be read nothing is taken out."""
-        return jsonify(_json(approvals.queue(service)))
+        a skip Plex already has is not listed as work. If Plex cannot be read nothing is taken out. The last list is
+        answered at once and worked out again in the background (``refreshing`` says one is on its way)."""
+        service.warm_pending_reviews()
+        return jsonify(_json(approvals.queue_view(service)))
 
     @bp.get("/api/reprise/approvals/season")
     @owner
@@ -448,6 +457,30 @@ def create_reprise_blueprint(service):
             )
         )
 
+    @bp.post("/api/reprise/approvals/corrections")
+    @owner
+    def approvals_correction():
+        """Suggest a correction of a skip already approved: it waits in "To approve" with both versions and changes the
+        approval only when the owner approves it. Nothing is sent to Plex."""
+        data = _body(
+            {"media_version_id", "kind", "start_ms", "end_ms", "note"},
+            {"media_version_id", "kind", "start_ms", "end_ms"},
+        )
+        if not isinstance(data["media_version_id"], str) or not isinstance(data["kind"], str):
+            raise ValueError("Invalid request")
+        return jsonify(
+            _json(
+                approvals.add_correction(
+                    service,
+                    data["media_version_id"],
+                    data["kind"],
+                    data["start_ms"],
+                    data["end_ms"],
+                    note=data.get("note"),
+                )
+            )
+        ), 201
+
     @bp.post("/api/reprise/refresh")
     @owner
     def refresh():
@@ -491,8 +524,11 @@ def create_reprise_blueprint(service):
     @owner
     def media_boundary(media_id):
         start = _query_int("start_ms", 0, 999_999_999)
+        window = _query_int("length_ms", 0, 999_999_999, boundary.WINDOW_MS)
+        if window not in boundary.WINDOWS:
+            raise ValueError("Choose a length the review uses.")
         try:
-            file = service.boundary_video(media_id, start)
+            file = service.boundary_video(media_id, start, window)
         except JumpPreviewBusy:
             return jsonify(error="Other previews are being prepared. Try again shortly."), 503
         except OSError:

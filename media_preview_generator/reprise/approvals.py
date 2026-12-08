@@ -10,6 +10,9 @@ and only the first can ever be approved in bulk:
 * **needs you**: every other skip Reprise suggested that would change Plex (a Medium or Low guess of the local model,
   the file's chapter marks, an online database, a skip found by comparing episodes that was not sent by itself). Plex's
   own marker is not one of them: confirming it would change nothing. Nor is a suggestion Plex already serves.
+  A **correction** is one of these too: Reprise's proposal to change a skip the owner already approved (see
+  ``corrections``). It shows both versions, changes the approval only if the owner approves it, and never reaches Plex
+  by itself.
 * **ready**: skips the owner approved that Plex does not have yet. A skip Plex already serves exactly is not waiting,
   whether Reprise sent it, an older version of Reprise did, or Plex found it itself.
 
@@ -24,25 +27,31 @@ from __future__ import annotations
 import json
 import sqlite3
 import statistics
+import threading
 import time
 from collections import defaultdict
+from dataclasses import replace
 
 from loguru import logger
 
 from ..markers.publishers import plex_db
+from . import corrections as corrections_of
 from . import plexbackup
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
 from .consensus import SOURCE_NAME as CROSS_CHECK
 from .identity import one_look
 from .localvision import display_names
 from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
+from .policy import blocked_sentence, owner_blockers, span_limit
 from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
 from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, read_plex_markers
+from .store import RevisionConflict
 
 OWNER = "owner"
 KINDS = ("intro", "credits")
 KIND_WORD = {"intro": "Intro", "credits": "Credits"}
 SURE, NEEDS = "sure", "needs"
+CORRECTION_DECISIONS = ("correct", "keep_approval", "revert_correction", "reopen_correction")
 BIG_MOVE_MS = 30000  # a skip that moves this far from Plex's is worth a look before it is sent
 NOTHING_TO_SEND = "Plex already has these skips. Nothing to send."
 
@@ -170,6 +179,46 @@ def _decisions(version_id, meta, result, duration_ms):
                 "agreement": [display_names((s["name"],)) for s in check.get("signals", ())],
                 "dissent": [display_names((s["name"],)) for s in check.get("dissent", ())],
                 "range_ids": [r.id for r in candidates],
+                "revision": result.result_revision,
+            }
+        )
+    return items
+
+
+def _corrections(version_id, meta, result, duration_ms, rows):
+    """The corrections waiting for this episode's owner, as review items with the approval they would replace under
+    ``approved``. One that no longer fits the approval (the owner moved it, or it was taken back) or that a scene the
+    owner protects now blocks is not shown."""
+    if not _current(result):
+        return []
+    items = []
+    for row in rows:
+        owned = [
+            r for r in result.ranges if is_owner_span(r) and r.review_status == "approved" and r.kind == row["kind"]
+        ]
+        if len(owned) != 1 or (owned[0].start_ms, owned[0].end_ms) != (row["approved_start"], row["approved_end"]):
+            continue
+        if owner_blockers(result.ranges, replace(owned[0], start_ms=row["start_ms"], end_ms=row["end_ms"])):
+            continue
+        items.append(
+            {
+                "media_version_id": version_id,
+                "episode": meta.get("episode"),
+                "title": meta.get("title", ""),
+                "label": episode_label(meta),
+                "kind": row["kind"],
+                "bucket": NEEDS,
+                "type": "correction",
+                "start_ms": row["start_ms"],
+                "end_ms": row["end_ms"],
+                "approved": {"start_ms": row["approved_start"], "end_ms": row["approved_end"]},
+                "duration_ms": duration_ms,
+                "how_sure": "correction",
+                "source": row["source"],
+                "reason": row["reason"],
+                "agreement": [],
+                "dissent": [],
+                "range_ids": [],
                 "revision": result.result_revision,
             }
         )
@@ -305,18 +354,21 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None):
     approved = {v for v in store.versions_with_skips("approved") if wanted(v)}
     settled = publisher.settled_states(sorted(approved)) if publisher is not None and approved else {}
     queued = {q["media_version_id"] for q in publisher.queued_sends()} if publisher is not None and approved else set()
+    corrections = store.open_corrections() if approved else {}
     with one_look():
-        for version_id in sorted(proposed | approved):
+        loaded = store.read_results(sorted(proposed | approved))
+        for version_id in sorted(loaded):
             meta = rows[version_id]["metadata"]
-            version = store.get_media(version_id)
-            result = store.get_result(version_id)
-            if version is None or result is None:
-                continue
+            version, result = loaded[version_id]
             key = (str(meta["show_title"]), meta.get("season"))
             if version_id in proposed:
                 for item in _decisions(version_id, meta, result, version.duration_ms):
                     groups[key][item["bucket"]].append(item)
             if version_id in approved:
+                if version_id in corrections:
+                    groups[key][NEEDS].extend(
+                        _corrections(version_id, meta, result, version.duration_ms, corrections[version_id])
+                    )
                 ready = _ready(service, version_id, meta, result, version.duration_ms, settled)
                 if ready:
                     groups[key]["ready"].append({**ready, "queued": version_id in queued})
@@ -381,6 +433,103 @@ def queue(service):
         },
         "sending": sending(service),
     }
+
+
+# ── the list, shown at once ──────────────────────────────────────────────────────────────────────────────────────
+
+SNAPSHOT_FRESH_S = 30.0  # how old the saved list may be before it is worked out again in the background
+SNAPSHOT_WAIT_S = 0.6  # after the owner's own change: how long to wait for the new list before showing the old one
+SNAPSHOT_RETRY_S = 10.0  # after a refresh failed: how long before the next try
+
+
+class _QueueView:
+    """The "To approve" list, kept so the page never waits for it. Working it out reads every proposed and approved
+    skip and asks Plex about them: seconds while an analysis runs in this process. So the last answer is served at
+    once, saved in the database (the first visit after a restart is as quick), and worked out again in the background
+    when it is older than ``SNAPSHOT_FRESH_S`` or after a change of the owner's own; the page swaps the new list in."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.loaded = False
+        self.snapshot = None
+        self.computed_at = 0.0
+        self.generation = 0  # bumped by every change the owner makes: a list worked out before it is already old
+        self.fresh_generation = 0
+        self.thread = None
+        self.failed_at = 0.0
+
+
+def _view_of(service):
+    view = getattr(service, "_queue_view", None)
+    if view is None:
+        view = service.__dict__.setdefault("_queue_view", _QueueView())
+    return view
+
+
+def invalidate(service):
+    """The owner changed something the list shows: the next read starts a new one."""
+    view = _view_of(service)
+    with view.lock:
+        view.generation += 1
+
+
+def _refresh(service, view, generation):
+    """Work the list out and keep it (in memory and in the database). Runs on its own thread, one at a time."""
+    try:
+        data = queue(service)
+        now = time.time()
+        text = json.dumps(data)
+        with view.lock:
+            view.snapshot, view.computed_at = data, now
+            view.fresh_generation = generation
+        try:
+            service.store.save_queue_snapshot(text, now)
+        except Exception:
+            logger.opt(exception=True).debug("The saved To approve list could not be kept")
+    except Exception:
+        with view.lock:
+            view.failed_at = time.time()
+        logger.opt(exception=True).warning("The To approve list could not be refreshed")
+
+
+def queue_view(service, *, wait_s=SNAPSHOT_WAIT_S):
+    """``queue(service)`` without the wait: the last list worked out, with ``as_of`` (when) and ``refreshing`` (a newer
+    one is on its way: ask again in a moment). Only the very first list ever has to be worked out while the page waits.
+    ``sending`` is always the current answer, never the saved one."""
+    view = _view_of(service)
+    with view.lock:
+        if not view.loaded:
+            view.loaded = True
+            saved = service.store.queue_snapshot()
+            if saved:
+                view.snapshot, view.computed_at = json.loads(saved[0]), saved[1]
+                view.fresh_generation = -1  # the saved list is from before this start: it is shown, then replaced
+        have = view.snapshot is not None
+    if not have:
+        _refresh(service, view, view.generation)
+        with view.lock:
+            if view.snapshot is None:
+                raise RuntimeError("The To approve list could not be read")
+    with view.lock:
+        now = time.time()
+        owner_changed = view.fresh_generation != view.generation
+        old = owner_changed or now - view.computed_at > SNAPSHOT_FRESH_S
+        running = view.thread is not None and view.thread.is_alive()
+        if old and not running and now - view.failed_at > SNAPSHOT_RETRY_S:
+            view.thread = threading.Thread(
+                target=_refresh, args=(service, view, view.generation), name="reprise-queue", daemon=True
+            )
+            view.thread.start()
+            running = True
+        thread = view.thread
+    if running and owner_changed and wait_s:
+        thread.join(wait_s)  # the owner just changed something: the list is usually right back
+    with view.lock:
+        owner_changed = view.fresh_generation != view.generation
+        running = view.thread is not None and view.thread.is_alive()
+        data = {**view.snapshot, "sending": sending(service), "as_of": view.computed_at}
+        data["refreshing"] = bool(owner_changed or running)
+    return data
 
 
 # ── what would change in Plex ────────────────────────────────────────────────────────────────────────────────────
@@ -568,9 +717,13 @@ def decide(
 ):
     """Settle one suggestion. ``skip`` sets the owner's own exact skip at ``start_ms``-``end_ms`` (what the owner saw,
     or moved); ``keep`` rejects the suggestions of this kind; ``restore`` takes either back (the ``undo`` that every
-    answer carries). Returns the new revision and the ``undo`` that reverses exactly this decision."""
+    answer carries). A correction is settled by ``correct`` (replace the approval with the proposal, or with
+    ``start_ms``-``end_ms`` when the owner moved it) or ``keep_approval``; see ``_decide_correction``. Returns the new
+    revision and the ``undo`` that reverses exactly this decision."""
     if kind not in KINDS:
         raise ReviewRefused("Only an intro or a credits skip can be decided here.")
+    if decision in CORRECTION_DECISIONS:
+        return _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms)
     stored = service.store.get_result(media_version_id)
     if stored is None:
         raise KeyError(media_version_id)
@@ -629,6 +782,108 @@ def decide(
         answer.update(start_ms=start_ms, end_ms=end_ms, span_id=undo["span_id"])
     answer["undo"] = undo
     return answer
+
+
+def _approved_span(result, kind):
+    """The one skip the owner approved for this kind, or None."""
+    owned = [r for r in result.ranges if is_owner_span(r) and r.review_status == "approved" and r.kind == kind]
+    return owned[0] if len(owned) == 1 else None
+
+
+def _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms):
+    """Settle a correction (see ``corrections``). ``correct`` replaces the approved skip with the proposal; its undo,
+    ``revert_correction``, sets the old approval back exactly and asks again. ``keep_approval`` leaves the approval as
+    it is and the same proposal is never made again; its undo, ``reopen_correction``, asks again. Nothing here touches
+    the suggestions of the analysis or sends anything to Plex."""
+    store, now = service.store, time.time()
+    stored = store.get_result(media_version_id)
+    if stored is None:
+        raise KeyError(media_version_id)
+    answer = {"media_version_id": media_version_id, "kind": kind, "decision": decision}
+    if decision in ("correct", "keep_approval"):
+        row = store.correction(media_version_id, kind)
+        approved = _approved_span(stored, kind)
+        if (
+            row is None
+            or approved is None
+            or (approved.start_ms, approved.end_ms)
+            != (
+                row["approved_start"],
+                row["approved_end"],
+            )
+        ):
+            raise ReviewRefused("There is nothing left to decide for this one.")
+        if decision == "keep_approval":
+            if stored.result_revision != expected_revision:
+                raise RevisionConflict("result changed or is not current")
+            store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "kept", now)
+            return {
+                **answer,
+                "revision": stored.result_revision,
+                "undo": {"decision": "reopen_correction", "kind": kind},
+            }
+        if start_ms is None and end_ms is None:
+            start_ms, end_ms = row["start_ms"], row["end_ms"]
+        saved = decide(service, media_version_id, expected_revision, kind, "skip", start_ms=start_ms, end_ms=end_ms)
+        store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "applied", now)
+        undo = {"decision": "revert_correction", "kind": kind, "start_ms": approved.start_ms, "end_ms": approved.end_ms}
+        return {**saved, **answer, "undo": undo}
+    if decision == "reopen_correction":
+        row = store.correction(media_version_id, kind, "kept")
+        if row is None:
+            raise ReviewRefused("That decision no longer exists.")
+        store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "open", now)
+        return {**answer, "revision": stored.result_revision, "undo": {"decision": "keep_approval", "kind": kind}}
+    row = store.correction(media_version_id, kind, "applied", approved=(start_ms, end_ms))
+    saved = decide(service, media_version_id, expected_revision, kind, "skip", start_ms=start_ms, end_ms=end_ms)
+    undo = {"decision": "correct", "kind": kind}
+    if row is not None:
+        store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "open", now)
+    return {**saved, **answer, "undo": undo}
+
+
+def add_correction(service, media_version_id, kind, start_ms, end_ms, note=None):
+    """Propose ``start_ms``-``end_ms`` as a correction of the skip the owner approved for ``kind`` (an agent's or the
+    owner's own suggestion). The approval stays as it is until the owner approves the correction in "To approve"."""
+    if kind not in KINDS:
+        raise ReviewRefused("Only an intro or a credits skip can be corrected.")
+    if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms:
+        raise ReviewRefused("Say where the corrected skip starts and ends.")
+    if note is not None and (not isinstance(note, str) or len(note) > 300):
+        raise ReviewRefused("A note is at most 300 characters.")
+    store = service.store
+    version, stored = store.get_media(media_version_id), store.get_result(media_version_id)
+    if version is None or stored is None:
+        raise KeyError(media_version_id)
+    if end_ms > version.duration_ms:
+        raise ReviewRefused("The skip ends after the episode does.")
+    approved = _approved_span(stored, kind)
+    if approved is None:
+        raise ReviewRefused(
+            "You have not approved a skip of this kind for this episode, so there is nothing to correct."
+        )
+    if max(abs(start_ms - approved.start_ms), abs(end_ms - approved.end_ms)) <= corrections_of.MANUAL_DIFFERS_MS:
+        raise ReviewRefused("That is the skip you approved already (within a second).")
+    limit = span_limit(kind, start_ms, end_ms, version.duration_ms, owner=True)
+    if limit:
+        raise ReviewRefused(limit[0].upper() + limit[1:] + ".")
+    blockers = owner_blockers(stored.ranges, replace(approved, start_ms=start_ms, end_ms=end_ms))
+    if blockers:
+        raise ReviewRefused(blocked_sentence(replace(approved, start_ms=start_ms, end_ms=end_ms), blockers))
+    span = (approved.start_ms, approved.end_ms)
+    reason = corrections_of.manual_reason(kind, span, (start_ms, end_ms), note)
+    if not store.add_correction(
+        media_version_id, kind, start_ms, end_ms, span, "Added by request", reason, time.time()
+    ):
+        raise ReviewRefused("You kept your approval against this suggestion already.")
+    return {
+        "media_version_id": media_version_id,
+        "kind": kind,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "approved": {"start_ms": span[0], "end_ms": span[1]},
+        "reason": reason,
+    }
 
 
 # ── sending ──────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -61,9 +61,11 @@ def automatic_entry(mid: str, n: int, *, kinds=("credits",), sent_at: int = 1_70
     }
 
 
-def span(mid, kind, bucket, start, end, how_sure="high", source="Reprise", reason="", plex=None) -> dict:
-    """One skip Reprise found: ``bucket`` is sure / needs (to look at) / ready (approved, not sent) / sent / kept."""
+def span(mid, kind, bucket, start, end, how_sure="high", source="Reprise", reason="", plex=None, approved=None) -> dict:
+    """One skip Reprise found: ``bucket`` is sure / needs (to look at) / ready (approved, not sent) / sent / kept.
+    ``approved=(start, end)`` makes it a correction: Reprise thinks that approved skip is off and proposes this one."""
     return {
+        "approved": approved,
         "mid": mid,
         "kind": kind,
         "bucket": bucket,
@@ -289,7 +291,13 @@ class ApprovalsApi:
     def _item(self, s: dict) -> dict:
         mid = s["mid"]
         _show, _season, number, title = EPISODES[mid]
+        correction = (
+            {"type": "correction", "approved": {"start_ms": s["approved"][0], "end_ms": s["approved"][1]}}
+            if s["approved"]
+            else {}
+        )
         return {
+            **correction,
             "media_version_id": mid,
             "episode": number,
             "title": title,
@@ -429,9 +437,24 @@ class ApprovalsApi:
         if decision == "skip":
             target["bucket"], target["start_ms"], target["end_ms"] = "ready", body["start_ms"], body["end_ms"]
             undo = {"decision": "restore", "kind": kind, "span_id": owner_id, "range_ids": []}
+        elif decision == "correct":
+            target["bucket"], target["start_ms"], target["end_ms"] = "ready", body["start_ms"], body["end_ms"]
+            undo = {
+                "decision": "revert_correction",
+                "kind": kind,
+                "start_ms": target["approved"][0],
+                "end_ms": target["approved"][1],
+            }
+        elif decision == "keep_approval":
+            target["bucket"] = "kept"
+            undo = {"decision": "reopen_correction", "kind": kind}
         elif decision == "keep":
             target["bucket"] = "kept"
             undo = {"decision": "restore", "kind": kind, "span_id": None, "range_ids": [f"r-{mid}-{kind}"]}
+        elif decision in ("revert_correction", "reopen_correction"):
+            target["bucket"] = target["first_bucket"]
+            target["start_ms"], target["end_ms"] = target["first"]
+            undo = {"decision": "correct", "kind": kind}
         else:  # restore: the suggestion waits again at the time it was found
             target["bucket"] = target["first_bucket"]
             target["start_ms"], target["end_ms"] = target["first"]
@@ -444,7 +467,7 @@ class ApprovalsApi:
             "revision": self.revisions[mid],
             "undo": undo,
         }
-        if decision == "skip":
+        if decision in ("skip", "correct"):
             answer.update(start_ms=body["start_ms"], end_ms=body["end_ms"], span_id=owner_id)
         return 200, answer
 

@@ -156,16 +156,34 @@
   }
 
   /* ═══ The queue ═══════════════════════════════════════════════════════════════════════════════════════════════ */
+  /* The list is shown as soon as there is any: the one this tab kept last time at once, then the server's saved one
+   * (it answers without waiting for Plex), and again in place when a fresh one is ready. Only a first visit waits. */
+  const QUEUE_KEY = 'reprise.approve.queue';
+  const sleep = ms => new Promise(done => setTimeout(done, ms));
+  function keptQueue() {
+    try { return JSON.parse(localStorage.getItem(QUEUE_KEY)); } catch (_) { return null; }
+  }
   async function loadQueue(route) {
     queueEl.setAttribute('aria-busy', 'true');
-    renderSkeleton();
+    const kept = keptQueue();
+    let shown = null;   // what the server last said and the page drew; the kept list only holds the place until then
+    if (kept?.shows) renderQueue(kept, true); else renderSkeleton();
     try {
-      const queue = await api('/approvals');
-      if (route !== state.route) return;
-      renderNotice(queue.sending);
-      renderQueue(queue);
+      for (let tries = 0; tries < 40; tries += 1) {
+        const queue = await api('/approvals');
+        if (route !== state.route) return;
+        renderNotice(queue.sending);
+        if (!shown || queue.as_of !== shown.as_of || queue.refreshing !== shown.refreshing || queue.sending?.enabled !== shown.sending?.enabled) {
+          renderQueue(queue, queue.refreshing);
+        }
+        shown = queue;
+        try { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); } catch (_) { /* a full or blocked store only costs the head start */ }
+        if (!queue.refreshing) break;
+        await sleep(tries < 4 ? 1000 : 3000);
+        if (route !== state.route) return;
+      }
     } catch (error) {
-      if (route === state.route) renderLoadError(error);
+      if (route === state.route && !shown) renderLoadError(error);
     } finally {
       if (route === state.route) queueEl.setAttribute('aria-busy', 'false');
     }
@@ -209,9 +227,9 @@
     noticeEl.append(note);
   }
 
-  function renderQueue(queue) {
+  function renderQueue(queue, updating) {
     const { sure, needs, ready } = queue.totals;
-    subEl.textContent = counts(sure, needs, ready);
+    subEl.textContent = counts(sure, needs, ready) + (updating ? ' · updating…' : '');
     if (!queue.shows.length) { queueEl.replaceChildren(emptyState()); return; }
     queueEl.replaceChildren(...queue.shows.map(showPanel));
   }
@@ -624,10 +642,12 @@
     confirmed: { tone: 'lu-pos', mark: 'check2-all', text: 'Matched across episodes' },
     medium: { tone: 'lu-warn', mark: 'question-circle', text: 'Medium confidence' },
     low: { tone: 'lu-warn', mark: 'exclamation-circle', text: 'Low confidence' },
+    correction: { tone: 'lu-warn', mark: 'arrow-left-right', text: 'Suggested correction' },
   };
   const sureness = item => SURENESS[item.how_sure] || { tone: 'lu-inf', mark: 'info-circle', text: 'From ' + item.source };
 
   function plexNote(item) {
+    if (item.type === 'correction') return 'Your approved skip stays as it is unless you approve this. Nothing is sent to Plex either way.';
     if (item.plex) return 'Plex now skips ' + fmt(item.plex.start_ms) + ' to ' + fmt(item.plex.end_ms) + '. Keeping Plex unchanged won’t remove that skip.';
     if (item.change === 'new') return 'Plex has no ' + KIND[item.kind].toLowerCase() + ' skip.';
     return 'Plex’s current timing is unavailable. Keeping Plex unchanged won’t remove any existing skip.';
@@ -715,10 +735,25 @@
 
   window.addEventListener('popstate', loadRoute);
 
+  /* The choice tray floats over the bottom of the page. Whatever the browser scrolls into view (a focused nudge button,
+   * a jump to a control) must stop above it, so the page keeps scroll room equal to the tray and what sits below it. */
+  function keepClearOfTray(rv, tray) {
+    const html = document.documentElement;
+    const sync = () => {
+      const below = Number.parseFloat(getComputedStyle(tray).bottom) || 0;
+      html.style.scrollPaddingBottom = Math.ceil(tray.offsetHeight + below + 16) + 'px';
+    };
+    rv.tray = new ResizeObserver(sync);
+    rv.tray.observe(tray);
+    rv.tray.observe(html);
+    sync();
+  }
+
   function teardownClips() {
     const rv = state.review;
     if (!rv) return;
     if (rv.clips) { rv.clips.start.destroy(); rv.clips.end.destroy(); rv.clips = null; }
+    if (rv.tray) { rv.tray.disconnect(); rv.tray = null; document.documentElement.style.removeProperty('scroll-padding-bottom'); }
   }
 
   function renderReview() {
@@ -726,7 +761,7 @@
     if (!rv) return;
     if (rv.index >= rv.items.length) { renderDone(); return; }
     teardownClips();
-    const item = rv.items[rv.index], total = rv.items.length;
+    const item = rv.items[rv.index], total = rv.items.length, fix = item.type === 'correction';
 
     const top = el('div', 'ap-top');
     const where = el('div', 'lu-col lu-grow');
@@ -764,15 +799,22 @@
     if (item.source && item.source !== 'Reprise') badges.append(el('span', 'lu-cap lu-muted', item.source));
     head.append(heading, badges);
     card.append(head);
-    const batch = matching(rv);
+    if (fix) {
+      const lead = el('div', 'ap-lead');
+      lead.append(el('b', 'lu-h', 'Reprise thinks this approved skip is off'),
+        el('p', 'lu-cap lu-muted', 'You approved ' + fmt(item.approved.start_ms) + ' to ' + fmt(item.approved.end_ms) + '. It changes only if you approve the correction.'));
+      card.append(lead);
+    }
+    const batch = fix ? null : matching(rv);
     if (batch) card.append(batchPanel(item, batch));
 
     const clips = el('div', 'ap-clips');
     const boxes = {};
-    for (const [side, title] of [['start', 'Skip starts here'], ['end', endOf(item) === item.duration_ms ? 'Episode ends here' : 'Playback resumes here']]) {
+    for (const [side, title] of [['start', edgeTitle(item, 'start', startOf(item))], ['end', edgeTitle(item, 'end', endOf(item))]]) {
       const box = el('div', 'ap-edge'); box.dataset.side = side;
       box.append(el('span', 'lu-h ap-edge-title', title));
       boxes[side] = el('div'); box.append(boxes[side]);
+      if (fix) box.append(approvedStill(item, side));
       box.addEventListener('focusin', () => pick(side));
       box.addEventListener('pointerdown', () => pick(side));
       clips.append(box);
@@ -796,18 +838,19 @@
     tray.setAttribute('role', 'group'); tray.setAttribute('aria-label', 'Your choice');
     const row = el('div', 'lu-trow');
     const sum = el('div', 'lu-tsum');
-    sum.append(el('b', null, KIND[item.kind] + ' skip'));
+    sum.append(el('b', null, KIND[item.kind] + (fix ? ' correction' : ' skip')));
     const times = el('span', 'ap-times'); times.id = 'apTimes';
     sum.append(times);
     const buttons = el('div', 'ap-buttons');
     const adjust = button('Adjust timings', { icon: 'sliders', key: 'A', act: 'adjust' });
     adjust.setAttribute('aria-pressed', String(rv.adjusting));
-    buttons.append(button('Approve skip', { cls: 'lu-primary', icon: 'check2', key: 'S', act: 'skip' }),
-      button('Keep Plex unchanged', { key: 'K', act: 'keep' }), adjust);
+    buttons.append(button(fix ? 'Approve correction' : 'Approve skip', { cls: 'lu-primary', icon: 'check2', key: 'S', act: 'skip' }),
+      button(fix ? 'Keep my approval' : 'Keep Plex unchanged', { key: 'K', act: 'keep' }), adjust);
     row.append(sum, buttons);
     tray.append(row);
 
     reviewEl.replaceChildren(top, bar, help, card, tray);
+    keepClearOfTray(rv, tray);
 
     const make = (side, edge, originalMs, label) => Clip.create(boxes[side], {
       side, mediaId: item.media_version_id, durationMs: item.duration_ms, edgeMs: edge, originalMs, label,
@@ -826,9 +869,29 @@
       clearTimeout(rv.warmTimer);
       rv.warmTimer = setTimeout(() => {
         if (state.review !== rv || rv.items[rv.index + 1] !== next) return;
-        Clip.warm(next.media_version_id, startOf(next)); Clip.warm(next.media_version_id, endOf(next));
+        Clip.warm(next.media_version_id, startOf(next), 'start'); Clip.warm(next.media_version_id, endOf(next), 'end');
       }, 2500);
     }
+  }
+
+  const edgeTitle = (item, side, ms) => {
+    const fix = item.type === 'correction';
+    if (side === 'start') return fix ? 'Proposed start' : 'Skip starts here';
+    if (ms === item.duration_ms) return fix ? 'Proposed end: the episode ends' : 'Episode ends here';
+    return fix ? 'Proposed end' : 'Playback resumes here';
+  };
+
+  /* What the owner approved at one edge of a correction, as a still beside the proposed edge. */
+  function approvedStill(item, side) {
+    const at = item.approved[side === 'start' ? 'start_ms' : 'end_ms'], same = Math.abs(at - (side === 'start' ? item.start_ms : item.end_ms)) < 1000;
+    const figure = el('figure', 'ap-was');
+    const img = el('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
+    img.src = Clip.frameUrl(item.media_version_id, at);
+    img.addEventListener('error', () => img.classList.add('is-missing'), { once: true });
+    const caption = el('figcaption', 'lu-cap lu-muted');
+    caption.append('Approved now · ', el('b', 'lu-num', fmt(at)), same ? ' · about the same' : '');
+    figure.append(img, caption);
+    return figure;
   }
 
   /* The start can't pass the end, nor the end the start: each clip learns the other's limit. */
@@ -856,7 +919,7 @@
     node.replaceChildren();
     const one = (ms, moved) => el('span', moved ? 'lu-acc' : null, fmt(ms));
     node.append(one(start, start !== item.start_ms), ' → ', one(end, end !== item.end_ms), ' · ' + length(end - start));
-    reviewEl.querySelector('[data-side="end"] .ap-edge-title').textContent = end === item.duration_ms ? 'Episode ends here' : 'Playback resumes here';
+    reviewEl.querySelector('[data-side="end"] .ap-edge-title').textContent = edgeTitle(item, 'end', end);
   }
 
   function setAdjusting(on) {
@@ -871,14 +934,16 @@
     if (card) card.dataset.adjusting = String(on);
   }
 
-  async function decide(decision) {
+  async function decide(choice) {
     const rv = state.review;
     if (!rv || rv.busy || rv.index >= rv.items.length || !rv.clips) return;
     const item = rv.items[rv.index], start = rv.clips.start.edge, end = rv.clips.end.edge;
+    // A correction is answered the same two ways: approve it (replacing the approval) or keep the approval.
+    const decision = item.type === 'correction' ? (choice === 'skip' ? 'correct' : 'keep_approval') : choice;
     const body = {
       media_version_id: item.media_version_id, expected_revision: rv.revs.get(item.media_version_id), kind: item.kind, decision,
     };
-    if (decision === 'skip') Object.assign(body, { start_ms: start, end_ms: end });
+    if (decision === 'skip' || decision === 'correct') Object.assign(body, { start_ms: start, end_ms: end });
     rv.busy = true;
     reviewEl.classList.add('is-busy');
     try {
@@ -890,7 +955,11 @@
       rv.index += 1;
       rv.adjusting = location.hash === '#fix';
       rv.active = 'start';
-      toast(decision === 'skip' ? 'Skip approved. Nothing sent to Plex.' : 'Suggestion dismissed. Plex unchanged.',
+      toast({
+        skip: 'Skip approved. Nothing sent to Plex.',
+        correct: 'Correction approved. It replaces your earlier approval. Nothing sent to Plex.',
+        keep_approval: 'Kept your approval. Nothing changed.',
+      }[decision] || 'Suggestion dismissed. Plex unchanged.',
         { undo: () => { if (state.review === rv) undoLast(); } });
       renderReview();
     } catch (error) {
@@ -910,11 +979,12 @@
    * every remaining one has the same source and the same length (to 1.5 s). One changed or kept skip ends the offer. */
   function matching(rv) {
     const item = rv.items[rv.index], len = i => i.end_ms - i.start_ms;
+    if (item.type === 'correction') return null;
     const done = rv.history.filter(h => h.item.kind === item.kind);
     const clean = done.filter(h => h.decision === 'skip' && h.item.edit.start_ms === h.item.start_ms && h.item.edit.end_ms === h.item.end_ms);
     if (clean.length < 2 || clean.length !== done.length) return null;
     const lengths = clean.map(h => len(h.item)).sort((a, b) => a - b), usual = lengths[lengths.length >> 1];
-    const fits = i => i.kind === item.kind && i.source === item.source && !i.dissent?.length && Math.abs(len(i) - usual) <= 1500;
+    const fits = i => i.type !== 'correction' && i.kind === item.kind && i.source === item.source && !i.dissent?.length && Math.abs(len(i) - usual) <= 1500;
     if (!clean.every(h => fits(h.item))) return null;
     const rest = rv.items.slice(rv.index).filter(fits);
     return rest.length > 1 && rest.includes(item) ? { rest, usual, approved: clean.length } : null;
@@ -1018,13 +1088,15 @@
   function renderDone() {
     const rv = state.review;
     teardownClips();
-    const approved = rv.history.filter(h => h.decision === 'skip').length;
-    const dismissed = rv.history.length - approved;
+    const approved = rv.history.filter(h => h.decision === 'skip' || h.decision === 'correct').length;
+    const kept = rv.history.filter(h => h.decision === 'keep_approval').length;
+    const dismissed = rv.history.length - approved - kept;
     const text = el('div', 'lu-col');
     const heading = el('h2', 'lu-title', rv.episode ? 'Episode review complete' : 'Timing review complete');
     heading.tabIndex = -1;
     text.append(heading, el('p', 'lu-muted', [
       approved ? plural(approved, 'skip') + ' approved' : '',
+      kept ? plural(kept, 'approval') + ' kept' : '',
       dismissed ? plural(dismissed, 'suggestion') + ' dismissed' : '',
     ].filter(Boolean).join(' · ')), el('p', 'lu-cap lu-muted', 'Nothing was sent to Plex.'));
     const box = el('div', 'lu-panel ap-done');
