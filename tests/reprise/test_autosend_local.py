@@ -16,6 +16,8 @@ from media_preview_generator.reprise.store import RevisionConflict
 from media_preview_generator.web.routes.api_reprise import create_reprise_blueprint
 from tests.reprise.test_approvals import SURE_CREDITS, SURE_INTRO, analyse, owner_spans
 from tests.reprise.test_autosend import (
+    CHANGED,
+    COPIES,
     DURATION,
     T0,
     Flaky,
@@ -375,6 +377,58 @@ def test_an_alert_about_a_failed_send_is_closed_once_plex_turns_out_to_have_the_
     assert not lab.concerns.open_keys()
     assert lab.post.titles() == [FAILED_TITLE, f"Resolved: {FAILED_TITLE}"]
     assert local_attempts(lab, ep)[-1]["outcome"] == "already"  # the earlier failures stay on their old revisions
+
+
+def test_an_episode_plex_holds_two_copies_of_is_left_to_the_owner_without_an_alert(lab):
+    first = credits_episode(lab)
+    second = lab.copy_of(first)
+    analyse(lab, second, ("credits", 80_000, DURATION, localvision.HIGH))
+    before = lab.rows()
+
+    assert lab.local.sweep(T0) == 0
+
+    for copy in (first, second):
+        assert_untouched(lab, copy, before)
+        assert [(a["outcome"], a["detail"]) for a in local_attempts(lab, copy)] == [("declined", COPIES)]
+    assert lab.post.calls == [] and lab.backups.calls == []
+
+
+def test_an_old_failed_send_alert_for_a_two_copy_episode_is_closed_quietly(lab):
+    first = credits_episode(lab)
+    second = lab.copy_of(first)
+    analyse(lab, second, ("credits", 80_000, DURATION, localvision.HIGH))
+    # What the version before this one left behind: a failed attempt due again, and the alert told about it.
+    lab.local._record(
+        first.vid, lab.revision(first), "failed", "Some approved skips.", now=T0, wait=autosend.FAILED_RETRY_S, tries=1
+    )
+    lab.concerns.raise_problem(f"{autosend.LOCAL_FAILED_KEY}:{first.vid}", FAILED_TITLE, "It will try again later.")
+    assert lab.post.titles() == [FAILED_TITLE]
+
+    assert lab.local.sweep(T0 + autosend.FAILED_RETRY_S) == 0
+
+    assert not lab.concerns.open_keys()
+    assert lab.post.titles() == [FAILED_TITLE]  # closed with no follow-up: nothing was fixed or sent
+    assert [(a["outcome"], a["detail"]) for a in local_attempts(lab, first)] == [("declined", COPIES)]
+
+
+def test_a_refusal_that_says_the_episode_changed_leaves_no_skip_and_is_given_up_after_three_tries_without_an_alert(
+    lab, monkeypatch
+):
+    ep = credits_episode(lab)
+    before = lab.rows()
+    stale = PublicationRefused("The reviewed revision changed")
+    spy = Flaky(lab.publisher.prepare, *(stale for _ in range(10)))
+    monkeypatch.setattr(lab.publisher, "prepare", spy)
+
+    for number in range(autosend.FAILED_TRIES + 1):
+        assert lab.local.sweep(T0 + number * autosend.FAILED_RETRY_S) == 0
+        assert_untouched(lab, ep, before)
+        assert lab.post.calls == [] and not lab.concerns.open_keys()
+
+    assert spy.calls == autosend.FAILED_TRIES  # declined for good: never tried again
+    last = local_attempts(lab, ep)[-1]
+    assert (last["outcome"], last["detail"], last["tries"]) == ("declined", CHANGED, autosend.FAILED_TRIES)
+    assert lab.local.blocked(T0 + 1) is None
 
 
 def test_taking_the_skips_back_leaves_the_owners_own_alone(lab):

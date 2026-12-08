@@ -23,7 +23,13 @@ from media_preview_generator.reprise.alerts import TOKEN_FILE, Alerts
 from media_preview_generator.reprise.autosend import AutoSender, label_of, sure_runs
 from media_preview_generator.reprise.autostate import AutopilotState, Concerns
 from media_preview_generator.reprise.identity import media_version
-from media_preview_generator.reprise.models import AnalysisResult, DecisionRange, Evidence, PlaybackIdentity
+from media_preview_generator.reprise.models import (
+    AnalysisResult,
+    DecisionRange,
+    Evidence,
+    PlaybackIdentity,
+    PublicationRefused,
+)
 from media_preview_generator.reprise.publishing import AUTO_ACTOR, ReprisePublisher
 from media_preview_generator.reprise.report import episode_row
 from media_preview_generator.reprise.service import RepriseService, _mapping_fingerprint
@@ -45,6 +51,11 @@ ALREADY_APPROVED = "You already approved part of it, so sending it is up to you.
 NOT_ELIGIBLE = "Some approved skips can't be sent for this copy of the file"
 NOT_FINISHED = "An earlier change to Plex for it is not finished."
 UNDONE = "A change sent to Plex for it was undone, so what happens next is yours to decide."
+COPIES = (
+    "Plex has more than one copy of this episode and keeps a single set of skips for all of them, "
+    "so sending it is up to you."
+)
+CHANGED = "It changed while Reprise was about to send it, so it needs a new analysis first."
 REFUSED_TITLE = "Plex refused an automatic change"
 REFUSED_PAUSE = "Paused for a while because Plex refused an automatic change."
 UNCERTAIN_PAUSE = "Paused for a while because Reprise can't tell whether Plex took a change."
@@ -442,6 +453,47 @@ class Lab:
             identity=identity,
             audio=audio,
             reference=reference,
+            provenance=provenance,
+        )
+
+    def copy_of(self, ep, season=1):
+        """A second copy of ``ep``'s episode: another file under the same item in Plex (a 1080p next to a 4K one), with
+        its own binding and its own analysis. Plex keeps one set of markers for the item, whatever it has copies of."""
+        number = ep.number + 100
+        path = self.library / f"episode-{ep.number}-copy.mkv"
+        path.write_bytes(f"private-media-fixture-copy-{ep.number}".encode())
+        size = path.stat().st_size
+        with _plex(self.plex) as db:
+            db.execute(
+                "INSERT INTO media_items (id, metadata_item_id, duration) VALUES (?, ?, ?)",
+                (number, ep.number, DURATION),
+            )
+            db.execute(
+                "INSERT INTO media_parts (id, media_item_id, file, size, duration, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 101)",
+                (number, number, str(path), size, DURATION),
+            )
+            db.execute(
+                'INSERT INTO media_streams (id, stream_type_id, "index", media_part_id, media_item_id) '
+                "VALUES (?, 2, 1, ?, ?)",
+                (number, number, number),
+            )
+        audio = str(number)
+        version = media_version(str(path), DURATION, _signature(audio))
+        identity = PlaybackIdentity(
+            "fixture-machine", str(ep.number), audio, audio, f"/library/parts/{number}/file.mkv", size, DURATION, audio
+        )
+        metadata = self._metadata(path, season, ep.number, title=f"Episode {ep.number}")
+        self.store.register_media(version, identity, server_id="local", metadata=metadata)
+        [(_, provenance)] = admit_references(version, [ep.reference], self.store)
+        return SimpleNamespace(
+            number=ep.number,
+            path=path,
+            version=version,
+            vid=version.id,
+            identity=identity,
+            audio=audio,
+            reference=ep.reference,
             provenance=provenance,
         )
 
@@ -887,6 +939,91 @@ def test_a_special_is_never_sent(lab):
     assert lab.sweep(T0) == 0
 
     assert_declined(lab, ep, before, "Specials are never sent to Plex automatically.")
+
+
+def test_an_episode_plex_holds_two_copies_of_is_left_to_the_owner_and_nothing_is_touched(lab):
+    first = sure_intro(lab)
+    second = lab.copy_of(first)
+    lab.analyse(second, confirmed(second, "intro", 10_000, 20_000))
+    before = lab.rows()
+
+    assert lab.sweep(T0) == 0
+
+    for copy in (first, second):
+        assert_declined(lab, copy, before, COPIES)
+        assert lab.ranges(copy)[INTRO].review_status == "proposed"
+    assert lab.post.calls == []
+
+
+def test_one_episode_with_two_copies_does_not_hold_back_the_others(lab):
+    first = sure_intro(lab, 1)
+    copy = lab.copy_of(first)
+    lab.analyse(copy, confirmed(copy, "intro", 10_000, 20_000))
+    other = sure_intro(lab, 2)
+
+    assert lab.sweep(T0) == 1
+
+    assert [a["outcome"] for a in lab.attempts(other)] == ["sent", "sent"]
+    assert lab.attempts(first)[-1]["outcome"] == "declined"
+    assert _marker_times(lab.plex, "intro", 2) == [(10_000, 20_000)]
+
+
+STALE = PublicationRefused("A playable media version or its evidence is no longer current")
+
+
+def test_a_refusal_that_says_the_episode_changed_is_retried_later_without_an_alert(lab, monkeypatch):
+    ep = sure_intro(lab)
+    before = lab.rows()
+    spy = Flaky(lab.publisher.prepare, STALE)
+    monkeypatch.setattr(lab.publisher, "prepare", spy)
+
+    assert lab.sweep(T0) == 0
+
+    assert lab.rows() == before
+    assert lab.ranges(ep)[INTRO].review_status == "proposed"  # the approval was taken back
+    assert [(a["revision"], a["outcome"], a["detail"], a["tries"]) for a in lab.attempts(ep)] == [
+        (1, "failed", CHANGED, 1),
+        (3, "failed", CHANGED, 1),
+    ]
+    assert lab.post.calls == [] and lab.sender.blocked(T0 + 1) is None
+
+    assert lab.sweep(T0 + autosend.FAILED_RETRY_S) == 1  # the analysis is current again and it goes through
+    assert _marker_times(lab.plex, "intro") == [(10_000, 20_000)]
+    assert lab.post.calls == []
+
+
+def test_a_refusal_that_says_the_episode_changed_is_given_up_after_three_tries_without_ever_alerting(lab, monkeypatch):
+    ep = sure_intro(lab)
+    before = lab.rows()
+    spy = Flaky(lab.publisher.prepare, *(STALE for _ in range(10)))
+    monkeypatch.setattr(lab.publisher, "prepare", spy)
+
+    for number in range(autosend.FAILED_TRIES + 1):
+        assert lab.sweep(T0 + number * autosend.FAILED_RETRY_S) == 0
+
+    assert spy.calls == autosend.FAILED_TRIES  # declined for good: never tried again
+    assert lab.rows() == before
+    assert lab.ranges(ep)[INTRO].review_status == "proposed"
+    last = lab.attempts(ep)[-1]
+    assert (last["outcome"], last["detail"], last["tries"]) == ("declined", CHANGED, autosend.FAILED_TRIES)
+    assert lab.post.calls == [] and lab.sender.blocked(T0 + 1) is None
+
+
+def test_a_refusal_that_says_the_episode_changed_while_applying_is_not_blamed_on_plex(lab, monkeypatch):
+    ep = sure_intro(lab)
+    before = lab.rows()
+    spy = Flaky(lab.publisher.apply, PublicationRefused("The media file generation changed"))
+    monkeypatch.setattr(lab.publisher, "apply", spy)
+
+    assert lab.sweep(T0) == 0
+
+    assert lab.rows() == before
+    assert [c["state"] for c in lab.publisher.list_changes(ep.vid)] == ["not_applied"]
+    assert lab.ranges(ep)[INTRO].review_status == "proposed"
+    assert [(a["outcome"], a["detail"]) for a in lab.attempts(ep)] == [("failed", CHANGED)] * 2
+    assert lab.post.calls == []
+    assert not lab.concerns.is_open(autosend.REFUSED_KEY)
+    assert lab.sender.blocked(T0 + 1) is None
 
 
 def test_an_episode_the_owner_already_sent_is_left_alone(lab):

@@ -120,13 +120,13 @@ class Concerns:
             self.state.put(self._PREFIX + key, [title, message])
         self.alerts.problem(key, title, message)
 
-    def resolve(self, key, message=None):
-        """Close a problem and tell the owner it is fixed (only if they were told about it). Nothing happens when the
-        problem is not open."""
+    def resolve(self, key, message=None, *, quiet=False):
+        """Close a problem and tell the owner it is fixed (only if they were told about it, and never when ``quiet``:
+        a problem that is simply no longer true, with nothing to celebrate). Nothing happens when it is not open."""
         if self.state.get(self._PREFIX + key) is None:
             return
         self.state.drop(self._PREFIX + key)
-        self.alerts.resolved(key, message)
+        self.alerts.resolved(key, message, quiet=quiet)
 
     def is_open(self, key):
         return self.state.get(self._PREFIX + key) is not None

@@ -393,6 +393,20 @@ def test_one_click_backs_plex_up_then_approves_and_sends_only_the_sure_ones(lab)
     assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
 
 
+def test_an_episode_with_two_copies_in_plex_is_approved_and_sent_on_both_together(lab):
+    first = lab.episode(1)
+    second = lab.copy_of(first)
+    analyse(lab, first, SURE_INTRO)
+    analyse(lab, second, SURE_INTRO)
+
+    done = approvals.send(lab.service, "Community", 1, "sure")
+
+    assert [a["label"] for a in done["approved"]] == ["S01E01", "S01E01"]
+    assert len(done["sent"]) == 1 and len(done["already"]) == 1 and done["failed"] == []  # Plex has one set for both
+    assert _marker_times(lab.plex, "intro") == [(5_000, 20_000)]
+    assert len(owner_spans(lab, first)) == 1 and len(owner_spans(lab, second)) == 1
+
+
 def test_undo_gives_plex_its_old_markers_back_and_the_sure_ones_wait_again(lab):
     sure, _ = sure_season(lab)
     done = approvals.send(lab.service, "Community", 1, "sure")

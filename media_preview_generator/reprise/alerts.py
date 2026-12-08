@@ -98,8 +98,9 @@ class Alerts:
                     )
             return sent
 
-    def resolved(self, key, message=None):
-        """Close an open problem; sends a follow-up only if its alert was delivered. True if one was sent."""
+    def resolved(self, key, message=None, *, quiet=False):
+        """Close an open problem; sends a follow-up only if its alert was delivered, and never when ``quiet``. True if
+        one was sent."""
         with self._lock:
             now = int(self._clock())
             row = self._row(key)
@@ -107,7 +108,7 @@ class Alerts:
                 return False
             with self.store.transaction() as conn:
                 conn.execute("UPDATE reprise_alerts SET state='resolved', resolved_at=? WHERE key=?", (now, key))
-            if row["sent_at"] is None or not self._enabled():
+            if quiet or row["sent_at"] is None or not self._enabled():
                 return False
             title = _plain_title(f"Resolved: {row['title']}")
             if self._send(title, message or _FIXED, "default", "white_check_mark") is not None:

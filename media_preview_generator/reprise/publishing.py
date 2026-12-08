@@ -161,6 +161,26 @@ def worth_trying_again(exc):
     )
 
 
+# Refusals that say the episode moved on since its analysis was read: the file, its Plex item, one of its copies or the
+# analysis itself is no longer what was reviewed. That approval can never go through as it stands, whatever is tried
+# again, and a fresh analysis (which Reprise starts by itself) is the cure, so there is nothing for the owner to do.
+_STALE_ANALYSIS = frozenset(
+    {
+        _CHANGED_SINCE_REVIEW,
+        _NO_MATCH,
+        _FILE_CHANGED,
+        _OWNER_SENTENCES["Every playable version and shared-file sibling needs an unambiguous reviewed binding"],
+        "This episode's analysis isn't finished or is out of date. Analyze it again.",
+    }
+)
+
+
+def needs_fresh_analysis(exc):
+    """Whether a refused send says only that the episode changed since it was analysed (its file, its Plex item, one of
+    its copies or the analysis itself): the same approval can never be sent, and nothing the owner does helps."""
+    return owner_sentence(exc) in _STALE_ANALYSIS
+
+
 def owner_sentence(exc):
     """Why a send, or an undo, was refused, as one plain sentence with what to do next. A refusal this table does not
     know is already worded for the owner (the limits in ``policy.py`` and ``review.py``, Plex's own database errors)

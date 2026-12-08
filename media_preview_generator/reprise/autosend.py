@@ -11,6 +11,9 @@ for your approval, exactly as before.
 * It passes every check a manual send passes: it is approved, prepared and applied through the same publisher, and a
   dry run of Plex's own exact-projection rule must give back exactly what was found.
 * Nothing was ever sent, undone or left unfinished for that episode before: one automatic send per episode.
+* Plex lists the episode once. Plex keeps a single set of skips for an episode, however many copies of it there are,
+  and a send has to approve it on every copy together: an episode with more than one copy is left to you, and **To
+  approve** sends the copies together.
 
 Only the confirmed kind is replaced: sure credits leave Plex's intro exactly as it is, and the reverse. One episode is
 sent at a time. Every automatic change is journalled and can be undone from the report. Before the first automatic
@@ -31,7 +34,7 @@ from ..shutdown import is_shutting_down
 from . import plexbackup
 from .models import ORIGIN_OWNER, REASON_OWNER_SPAN, DecisionRange, NothingToPublish, ReviewRefused, is_owner_span
 from .policy import eligible_ranges
-from .publishing import AUTO_ACTOR, owner_sentence
+from .publishing import AUTO_ACTOR, needs_fresh_analysis, owner_sentence
 from .review import plex_projection
 from .store import RevisionConflict
 from .verification_profile import POLICY_VERSION
@@ -52,6 +55,12 @@ BACKUP_RETRY_S = 30 * 60  # how long before a failed backup is tried again
 REFUSED_KEY = "plex_refused"
 BACKUP_KEY = "backup_failed"
 UNCERTAIN_KEY = "plex_uncertain"  # followed by the episode: each such change is reported once and never "fixed"
+
+COPIES_NOTE = (
+    "Plex has more than one copy of this episode and keeps a single set of skips for all of them, "
+    "so sending it is up to you."
+)
+CHANGED_NOTE = "It changed while Reprise was about to send it, so it needs a new analysis first."
 
 
 def _attempts_ddl(table):
@@ -253,6 +262,8 @@ class AutoSender:
             return self._decline(version_id, revision, "Films are never sent to Plex automatically.", now)
         if meta.get("season") == 0:
             return self._decline(version_id, revision, "Specials are never sent to Plex automatically.", now)
+        if store.other_copies(version_id):
+            return self._decline(version_id, revision, COPIES_NOTE, now)
         if (
             result.analysis_status != "complete"
             or result.freshness != "current"
@@ -404,6 +415,8 @@ class AutoSender:
             back = self._take_back(version_id, new_revision, ids)
             if _transient(exc):
                 return self._wait_for_plex(version_id, revision, now)
+            if needs_fresh_analysis(exc):
+                return self._stale(version_id, (revision, back), now)
             return self._fail(version_id, (revision, back), owner_sentence(exc), now)
         try:
             publisher.apply(change["id"], AUTO_ACTOR)
@@ -433,6 +446,8 @@ class AutoSender:
             back = self._take_back(version_id, new_revision, ids)
             if _transient(exc):
                 return self._wait_for_plex(version_id, revision, now)
+            if needs_fresh_analysis(exc):
+                return self._stale(version_id, (revision, back), now)
             self._refused(label, now)
             return self._fail(version_id, (revision, back), owner_sentence(exc), now)
         # Plex may or may not hold the change. Nothing is repeated or undone from here; the owner decides.
@@ -594,6 +609,13 @@ class AutoSender:
             else:
                 self._record(version_id, revision, "failed", detail, now=now, wait=FAILED_RETRY_S, tries=tries)
         return "declined" if final else "failed"
+
+    def _stale(self, version_id, revisions, now):
+        """The publisher refused a send because the episode changed since it was analysed (a copy, its file or the
+        analysis itself moved on). Nothing reached Plex and the approval is back as it was. It is tried again later,
+        by the same rule as any other failure (an episode whose analysis is not current is never tried, see ``_vet``),
+        but it is not Plex's refusal and the owner can do nothing about it, so nobody is told."""
+        return self._fail(version_id, revisions, CHANGED_NOTE, now)
 
 
 # ── the local vision model's high-confidence skips ───────────────────────────────────────────────────────────────
@@ -767,9 +789,19 @@ class LocalModelSender(AutoSender):
         result = self.service.store.get_result(version_id)
         return result.result_revision if result else revision
 
+    def _decline(self, version_id, revision, detail, now):
+        outcome = super()._decline(version_id, revision, detail, now)
+        # A failure told about this episode earlier is over: nothing will be tried again, it is left for the owner.
+        self.concerns.resolve(f"{LOCAL_FAILED_KEY}:{version_id}", quiet=True)
+        return outcome
+
     def _refused(self, label, now):
         self._alerted = True  # Plex's refusal is already told to the owner in its own words
         super()._refused(label, now)
+
+    def _stale(self, version_id, revisions, now):
+        self._alerted = True  # the episode changed under the send: nothing for the owner to do, so nothing to tell
+        return super()._stale(version_id, revisions, now)
 
     def _fail(self, version_id, revisions, detail, now):
         outcome = super()._fail(version_id, revisions, detail, now)
