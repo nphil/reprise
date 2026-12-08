@@ -14,6 +14,7 @@ from ...reprise import setup_guide as guide
 from ...reprise.api_auth import DEFAULT_SCOPES, SCOPES, bearer_secret, require_client
 from ...reprise.jump_preview import JumpPreviewBusy
 from ...reprise.models import AnalysisRefused, PlaybackIdentity, PublicationRefused, ReportRefused, ReviewRefused
+from ...reprise.publishing import owner_sentence
 from ...reprise.report import render_text
 from ...reprise.store import NEEDS_OWNER_SPAN_ACKNOWLEDGMENT
 from ..auth import (
@@ -826,11 +827,13 @@ def create_reprise_blueprint(service):
     def publication(change_id, action):
         if service.publisher is None:
             return jsonify(error="Sending to Plex isn't available right now."), 503
-        if action not in {"apply", "undo", "recover"}:
+        if action not in {"apply", "undo", "recover", "resolve"}:
             raise KeyError(action)
         try:
             result = getattr(service.publisher, action)(change_id, "owner")
-        except ValueError:
+        except ValueError as error:
+            if action in ("undo", "resolve"):  # each refusal says what happened and what to do
+                return jsonify(error=owner_sentence(error)), 409
             return jsonify(error="This changed while you were working on it. Refresh the page and try again."), 409
         return jsonify(_json(result))
 

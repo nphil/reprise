@@ -49,6 +49,7 @@ NOTHING_SURE = "Reprise isn't sure about any of it."
 OWNER_NOTE = "You changed, locked or keep something in the intro, so it needs your approval."
 ALREADY_APPROVED = "You already approved part of it, so sending it is up to you."
 NOT_ELIGIBLE = "Some approved skips can't be sent for this copy of the file"
+TAIL = " Open the episode and adjust the skip to what is confirmed, or use Set a skip exactly, then send again."
 NOT_FINISHED = "An earlier change to Plex for it is not finished."
 UNDONE = "A change sent to Plex for it was undone, so what happens next is yours to decide."
 COPIES = (
@@ -1443,7 +1444,12 @@ def test_a_run_whose_sound_was_never_compared_is_not_sent(lab):
 
     assert lab.sweep(T0) == 0
 
-    assert_declined(lab, ep, before, f"The intro can't be sent. {NOT_ELIGIBLE}.")
+    assert_declined(
+        lab,
+        ep,
+        before,
+        f"The intro can't be sent. {NOT_ELIGIBLE}. Reprise hasn't confirmed any of the approved intro (0:10 to 0:20) in this copy.{TAIL}",
+    )
 
 
 def test_a_scene_the_analysis_itself_keeps_inside_the_run_stops_it_being_sent(lab):
@@ -1453,7 +1459,12 @@ def test_a_scene_the_analysis_itself_keeps_inside_the_run_stops_it_being_sent(la
 
     assert lab.sweep(T0) == 0
 
-    assert_declined(lab, ep, before, f"The intro can't be sent. {NOT_ELIGIBLE}.")
+    assert_declined(
+        lab,
+        ep,
+        before,
+        f"The intro can't be sent. {NOT_ELIGIBLE}. Reprise has only confirmed the intro from 0:10 to 0:12 and 0:14 to 0:20, not the approved 0:10 to 0:20.{TAIL}",
+    )
 
 
 def test_audio_tracks_that_disagree_decline_the_kind(lab, monkeypatch):

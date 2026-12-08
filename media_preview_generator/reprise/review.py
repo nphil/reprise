@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from .models import ORIGIN_PLEX, NothingToPublish, PublicationRefused, is_owner_span
-from .policy import blocked_sentence, owner_blockers, span_limit
+from .policy import blocked_sentence, clock, owner_blockers, span_limit
 
 
 def reject_legacy_publication() -> None:
@@ -16,6 +16,22 @@ def reject_legacy_publication() -> None:
 def save_review(store, media_version_id, expected_revision, edits, actor):
     """Save owner decisions without publishing them to any media server."""
     return store.save_review(media_version_id, expected_revision, edits, actor)
+
+
+def _not_sendable(approved, eligible):
+    """Why the approved skips are not exactly what Reprise may send for this copy of the file, and what to do."""
+    base = "Some approved skips can't be sent for this copy of the file."
+    if not approved:
+        return f"{base} Nothing is approved for this copy. Open the episode, check this copy and approve its skip."
+    item = next(r for r in approved if r not in eligible)
+    span = f"{clock(item.start_ms)} to {clock(item.end_ms)}"
+    confirmed = [r for r in eligible if r.kind == item.kind and r.start_ms < item.end_ms and r.end_ms > item.start_ms]
+    if confirmed:
+        parts = " and ".join(f"{clock(r.start_ms)} to {clock(r.end_ms)}" for r in confirmed[:3])
+        found = f"Reprise has only confirmed the {item.kind} from {parts}, not the approved {span}."
+    else:
+        found = f"Reprise hasn't confirmed any of the approved {item.kind} ({span}) in this copy."
+    return f"{base} {found} Open the episode and adjust the skip to what is confirmed, or use Set a skip exactly, then send again."
 
 
 def plex_projection(result, identity, eligible, plex_now=None):
@@ -61,7 +77,7 @@ def plex_projection(result, identity, eligible, plex_now=None):
     if not approved and any(r.review_status == "approved" and r.origin == ORIGIN_PLEX for r in result.ranges):
         raise NothingToPublish("Those suggestions are already in Plex, so there's nothing to send")
     if not approved or approved != eligible:
-        raise ValueError("Some approved skips can't be sent for this copy of the file")
+        raise ValueError(_not_sendable(approved, eligible))
     seen = set()
     previous = None
     merged = []

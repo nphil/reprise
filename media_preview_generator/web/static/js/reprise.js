@@ -743,7 +743,10 @@
                 info.append(el('span', "This change was interrupted. Check what happened. Reprise won't send it again by itself.", 'rp-note'));
                 row.append(button('Check what happened', async () => { try { Object.assign(change, await api('/api/reprise/publications/' + encodeURIComponent(change.id) + '/recover', { method: 'POST', body: {} })); renderPublication(); } catch (error) { fail(error); } }));
             }
-            if (change.status === 'uncertain') info.append(el('span', "Reprise can't tell whether this went through. It won't try again by itself.", 'rp-note'));
+            if (change.status === 'uncertain') {
+                info.append(el('span', "Reprise can't tell whether this went through. It won't try again by itself. Check Plex again settles it when Plex's markers are exactly what they were before or what Reprise sent.", 'rp-note'));
+                row.append(button('Check Plex again', async () => { try { Object.assign(change, await api('/api/reprise/publications/' + encodeURIComponent(change.id) + '/resolve', { method: 'POST', body: {} })); renderPublication(); } catch (error) { fail(error); } }));
+            }
             if (change.status === 'applied') row.append(button('Undo', async () => { if (!confirm('Undo this change in Plex?')) return; try { Object.assign(change, await api(`/api/reprise/publications/${encodeURIComponent(change.id)}/undo`, { method: 'POST', body: {} })); renderPublication(); } catch (error) { fail(error); } }));
             root.append(row);
         });

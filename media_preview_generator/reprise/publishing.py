@@ -19,6 +19,8 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from urllib.parse import urlsplit
 
+from loguru import logger
+
 from ..markers.models import Marker, MarkerType
 from ..markers.publishers import plex_db
 from ..markers.publishers.base import Capability
@@ -56,6 +58,9 @@ _UNKNOWN_DATABASE = (
     "Plex's database is laid out differently from what Reprise expects (Plex may have changed it in an update), "
     "so Reprise didn't change it. Nothing was sent."
 )
+_PLEX_ROWS_CHANGED = "Plex's rows for the item changed since the send; undo refused"
+_NOT_UNDOABLE = "The change is not in an applied state"
+_UNCERTAIN = "The change is uncertain; check Plex again before retrying"
 _DATABASE_MOVED = "Plex's database changed while Reprise was working, so nothing was sent. Try again."
 _WHICH_COPY = "Reprise doesn't know which copy of this file in Plex to use. Refresh the library, then try again."
 _OWNER_SENTENCES = {
@@ -140,6 +145,18 @@ _OWNER_SENTENCES = {
         "This change was interrupted. Check what happened instead of sending it again."
     ),
     "The publication intent was already recovered": "This interrupted change was already checked.",
+    _PLEX_ROWS_CHANGED: (
+        "Plex's skip markers for this episode have changed since Reprise sent them (Plex or someone else edited "
+        "them), so Undo left them alone and nothing was changed."
+    ),
+    _NOT_UNDOABLE: "This change isn't applied, so there is nothing to undo.",
+    _UNCERTAIN: (
+        "Reprise can't tell whether Plex took this change. Use Check Plex again to settle it, or send it again."
+    ),
+    "Plex's rows match neither the state before nor after this change": (
+        "Plex's markers for this episode match neither what they were before this change nor what Reprise sent, "
+        "so Reprise can't settle it. Nothing was changed."
+    ),
 }
 
 
@@ -211,6 +228,19 @@ def _selected(conn, table, column, values):
 
 def _live(row):
     return row.get("deleted_at") is None
+
+
+def _marker_view(snapshot):
+    """The part of a snapshot an undo or a recovery compares: the item's skip-marker rows, its media parts and the
+    table layout. The rest of what Plex keeps for the item (ratings, cast, chapters, other tags, analysis of the
+    streams) is Plex's own, changes on every refresh and is never written by a publication, so it never decides
+    whether Plex still holds what Reprise sent."""
+    marker_tags = {t["id"] for t in snapshot["tags"] if t["tag_type"] == 12}
+    return {
+        "taggings": [t for t in snapshot["taggings"] if t["tag_id"] in marker_tags],
+        "media_parts": snapshot["media_parts"],
+        "schema": snapshot["schema"],
+    }
 
 
 def _projection(ranges):
@@ -824,6 +854,10 @@ class ReprisePublisher:
         with self._journal() as conn:
             row = self._load(change_id)
             if row["state"] != source:
+                if source == "applied" and row["state"] == "uncertain":
+                    raise PublicationConflict(_UNCERTAIN)
+                if source == "applied" and row["state"] in ("prepared", "undone", "not_applied"):
+                    raise PublicationConflict(_NOT_UNDOABLE)
                 raise PublicationConflict(
                     "Publication is not in the required state; recover interrupted intents instead of replaying"
                 )
@@ -857,9 +891,14 @@ class ReprisePublisher:
         for part in target["media_parts"]:
             if prior_parts[part["id"]]["extra_data"] != part["extra_data"]:
                 conn.execute("UPDATE media_parts SET extra_data=? WHERE id=?", (part["extra_data"], part["id"]))
-        # AUTOINCREMENT is an owned side effect too. Exact precondition checks
-        # include this row, so an unrelated later insert makes undo refuse
-        # rather than rewinding another writer's sequence.
+        # AUTOINCREMENT is an owned side effect too. It moves only while it is still where this publication's source
+        # state left it: after another writer inserted a tagging (Plex does, constantly) it is left alone rather than
+        # rewound over that writer's rows.
+        if (
+            _rows(conn, "SELECT name,seq FROM sqlite_sequence WHERE name='taggings' ORDER BY name")
+            != source["tagging_sequence"]
+        ):
+            return
         if target["tagging_sequence"]:
             conn.execute(
                 "UPDATE sqlite_sequence SET seq=? WHERE name='taggings'", (target["tagging_sequence"][0]["seq"],)
@@ -885,49 +924,102 @@ class ReprisePublisher:
                 ):
                     raise PublicationConflict("The bound library, path mapping, or authorization changed")
 
+    def _undo_authorized(self, payload):
+        """What an undo still needs from Reprise's own records: the library and folder the change was sent through are
+        still set up and authorized. The media-file and playback-binding records may have been refreshed since (a
+        re-analysis or library refresh), which says nothing about Plex's rows, so they are not compared: Undo checks
+        Plex's actual rows instead."""
+        for entry in payload["canonical"]:
+            version = self.store.get_media(entry["version"]["id"])
+            if version is None:
+                continue
+            for binding in entry["bindings"]:
+                identity = PlaybackIdentity(**json.loads(binding["identity"]))
+                for current in self.store.get_bindings(version.id):
+                    if current[0] == identity and not self.service._valid_binding(version, *current):
+                        raise PublicationConflict("The bound library, path mapping, or authorization changed")
+
+    def _roll_back_intent(self, change_id, intent_state, source_state, actor):
+        """Put a change back to the state it had before an undo began, when the undo was refused before anything was
+        written to Plex. Only if the journal still says the undo is under way (a recovery may have settled it)."""
+        try:
+            with self._journal() as conn:
+                conn.execute(
+                    "UPDATE reprise_publication_changes SET state=?,updated_actor=?,updated_at=? WHERE id=? AND state=?",
+                    (source_state, actor, int(time.time()), change_id, intent_state),
+                )
+        except Exception:
+            logger.opt(exception=True).warning("Reprise could not return a refused undo to its earlier state")
+
     def _execute(self, change_id, actor, *, undo):
         self._enabled()
         self._actor(actor)
         row = self._load(change_id)
         payload = row["payload"]
         identity = PlaybackIdentity(**payload["identity"])
-        self._generation_current(payload)
+        if undo:
+            self._undo_authorized(payload)
+        else:
+            self._generation_current(payload)
         db = self._database_for(payload["server_id"], identity)
-        if list(db.trust_key()[1]) != payload["db_identity"]:
+        if not undo and list(db.trust_key()[1]) != payload["db_identity"]:
             raise PublicationConflict("The Plex database file was replaced")
         source_state, intent_state = ("applied", "undoing") if undo else ("prepared", "applying")
         self._intent(change_id, source_state, intent_state, actor)
         before, after = (payload["after"], payload["before"]) if undo else (payload["before"], payload["after"])
-        # Hold the canonical store writer lock from revalidation through Plex
-        # commit. Its earlier intent is already durable on another transaction.
-        with self._journal():
-            if self._load(change_id)["state"] != intent_state:
-                raise PublicationConflict("The publication intent was already recovered")
-            self._generation_current(payload)
-            with db._database(read_only=False, deadline=time.monotonic() + 10) as conn:
-                conn.execute("PRAGMA synchronous=FULL")
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    current = self._snapshot(conn, identity)
-                    if current != before:
-                        raise PublicationConflict("Plex rows or part generation changed; publication refused")
-                    if not undo:
-                        canonical, projection = self._canonical(
-                            current, identity, row["media_version_id"], payload["revision"]
-                        )
-                        if canonical != payload["canonical"] or json.loads(_json(projection)) != payload["projection"]:
-                            raise PublicationConflict("The approved revision, evidence, or track bindings changed")
-                    self._enabled()
-                    self._restore_rows(conn, before, after)
-                    if self._snapshot(conn, identity) != after:
-                        raise PublicationConflict("Plex did not retain the exact planned state")
+        committing = False
+        try:
+            # Hold the canonical store writer lock from revalidation through Plex
+            # commit. Its earlier intent is already durable on another transaction.
+            with self._journal():
+                if self._load(change_id)["state"] != intent_state:
+                    raise PublicationConflict("The publication intent was already recovered")
+                if undo:
+                    self._undo_authorized(payload)
+                else:
                     self._generation_current(payload)
-                    self._enabled()
-                    conn.execute("COMMIT")
-                except BaseException:
-                    if conn.in_transaction:
-                        conn.execute("ROLLBACK")
-                    raise
+                with db._database(read_only=False, deadline=time.monotonic() + 10) as conn:
+                    conn.execute("PRAGMA synchronous=FULL")
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        current = self._snapshot(conn, identity)
+                        if (_marker_view(current) != _marker_view(before)) if undo else (current != before):
+                            raise PublicationConflict(
+                                _PLEX_ROWS_CHANGED
+                                if undo
+                                else "Plex rows or part generation changed; publication refused"
+                            )
+                        if not undo:
+                            canonical, projection = self._canonical(
+                                current, identity, row["media_version_id"], payload["revision"]
+                            )
+                            if (
+                                canonical != payload["canonical"]
+                                or json.loads(_json(projection)) != payload["projection"]
+                            ):
+                                raise PublicationConflict("The approved revision, evidence, or track bindings changed")
+                        self._enabled()
+                        self._restore_rows(conn, before, after)
+                        written = self._snapshot(conn, identity)
+                        if (_marker_view(written) != _marker_view(after)) if undo else (written != after):
+                            raise PublicationConflict("Plex did not retain the exact planned state")
+                        if undo:
+                            self._undo_authorized(payload)
+                        else:
+                            self._generation_current(payload)
+                        self._enabled()
+                        committing = True
+                        conn.execute("COMMIT")
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+        except BaseException:
+            # Refused before the commit began: nothing reached Plex, so the change is exactly as it was and can be
+            # tried again. A failure during or after the commit may have written, and stays for recovery.
+            if undo and not committing:
+                self._roll_back_intent(change_id, intent_state, source_state, actor)
+            raise
         # If this journal update fails, the earlier intent survives. Never
         # pretend the app/Plex commits were atomic or blindly run them again.
         self._set_state(change_id, "undone" if undo else "applied", actor)
@@ -938,6 +1030,20 @@ class ReprisePublisher:
 
     def undo(self, change_id, actor):
         return self._execute(change_id, actor, undo=True)
+
+    def _classify(self, payload, identity, db, *, owned_rows_only=False):
+        """Which recorded state Plex's rows for the item are in right now: ``"after"``, ``"before"`` or None when they
+        match neither. Reads Plex only, and compares Plex's actual rows, not Reprise's own bookkeeping. With
+        ``owned_rows_only`` only the rows a publication writes count (``_marker_view``), as for an undo."""
+        with db._database(read_only=True, deadline=time.monotonic() + 10) as conn:
+            conn.execute("BEGIN")
+            current = self._snapshot(conn, identity)
+        same = (lambda a, b: _marker_view(a) == _marker_view(b)) if owned_rows_only else (lambda a, b: a == b)
+        if same(current, payload["after"]):
+            return "after"
+        if same(current, payload["before"]):
+            return "before"
+        return None
 
     def recover(self, change_id, actor="recovery"):
         """Classify an interrupted intent without ever writing to Plex."""
@@ -954,20 +1060,39 @@ class ReprisePublisher:
                 return self._public(row)
             state = "uncertain"
             try:
-                self._generation_current(payload)
-                if list(db.trust_key()[1]) != payload["db_identity"]:
-                    raise PublicationConflict("Plex database generation changed")
-                with db._database(read_only=True, deadline=time.monotonic() + 10) as conn:
-                    conn.execute("BEGIN")
-                    current = self._snapshot(conn, identity)
-                if current == payload["before"]:
+                found = self._classify(payload, identity, db)
+                if found == "before":
                     state = "undone" if row["state"] == "undoing" else "not_applied"
-                elif current == payload["after"]:
+                elif found == "after":
                     state = "applied"
             except (ValueError, OSError, sqlite3.Error):
                 state = "uncertain"
             app.execute(
                 "UPDATE reprise_publication_changes SET state=?,updated_actor=?,updated_at=? WHERE id=?",
                 (state, actor, int(time.time()), change_id),
+            )
+        return self._public(self._load(change_id))
+
+    def resolve(self, change_id, actor="recovery"):
+        """Settle an ``uncertain`` change from Plex's actual rows, without writing to Plex: rows exactly as Reprise sent
+        them make it ``applied``; rows exactly as they were before make it ``undone``. Anything else is refused and the
+        change stays ``uncertain``."""
+        self._actor(actor)
+        row = self._load(change_id)
+        if row["state"] != "uncertain":
+            return self._public(row)
+        payload = row["payload"]
+        identity = PlaybackIdentity(**payload["identity"])
+        db = self._database_for(payload["server_id"], identity)
+        with self._journal() as app:
+            row = self._load(change_id)
+            if row["state"] != "uncertain":
+                return self._public(row)
+            found = self._classify(payload, identity, db, owned_rows_only=True)
+            if found is None:
+                raise PublicationConflict("Plex's rows match neither the state before nor after this change")
+            app.execute(
+                "UPDATE reprise_publication_changes SET state=?,updated_actor=?,updated_at=? WHERE id=? AND state='uncertain'",
+                ("applied" if found == "after" else "undone", actor, int(time.time()), change_id),
             )
         return self._public(self._load(change_id))

@@ -11,6 +11,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.reprise.admission import admit_references
 from media_preview_generator.reprise.identity import media_version
 from media_preview_generator.reprise.models import DecisionRange, Evidence, PlaybackIdentity
+from media_preview_generator.reprise.publishing import owner_sentence
 from media_preview_generator.reprise.service import RepriseService, _mapping_fingerprint
 from media_preview_generator.reprise.store import RepriseStore
 from media_preview_generator.reprise.verification_profile import PROFILE_FINGERPRINT, PROFILE_ID
@@ -400,16 +401,39 @@ def test_recovery_classifies_interrupted_intent_before_plex_write(case):
     assert _rows(c["plex"]) == before
 
 
-def test_undo_refuses_unrelated_later_tagging_insertion(case):
+def test_undo_refuses_when_a_marker_of_the_item_was_added_later(case):
     c = case
     change = _prepare(c)
     c["publisher"].apply(change, "owner")
     with sqlite3.connect(c["plex"]) as db:
-        db.execute("INSERT INTO taggings (metadata_item_id,tag_id,text) VALUES (999,12,'intro')")
+        db.execute("INSERT INTO taggings (metadata_item_id,tag_id,text) VALUES (1,12,'intro')")
     edited = _rows(c["plex"])
     with pytest.raises((ValueError, RuntimeError)):
         c["publisher"].undo(change, "owner")
     assert _rows(c["plex"]) == edited
+    assert _state(c, change) == "applied"
+
+
+def test_undo_ignores_plex_changes_it_does_not_own_and_keeps_the_sequence(case):
+    c = case
+    before = _rows(c["plex"])
+    with sqlite3.connect(c["plex"]) as db:
+        item_before = db.execute("SELECT * FROM taggings WHERE metadata_item_id=1 ORDER BY id").fetchall()
+    change = _prepare(c)
+    c["publisher"].apply(change, "owner")
+    with sqlite3.connect(c["plex"]) as db:
+        db.execute("INSERT INTO taggings (metadata_item_id,tag_id,text) VALUES (999,12,'intro')")  # another item
+        db.execute("UPDATE metadata_items SET title='Renamed by a refresh' WHERE id=1")
+        sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='taggings'").fetchone()[0]
+    c["publisher"].undo(change, "owner")
+    restored = _rows(c["plex"])
+    assert restored["media_parts"] == before["media_parts"]
+    with sqlite3.connect(c["plex"]) as db:
+        assert db.execute("SELECT seq FROM sqlite_sequence WHERE name='taggings'").fetchone()[0] == sequence
+        assert db.execute("SELECT * FROM taggings WHERE metadata_item_id=1 ORDER BY id").fetchall() == item_before
+        assert db.execute("SELECT title FROM metadata_items WHERE id=1").fetchone()[0] == "Renamed by a refresh"
+        assert db.execute("SELECT COUNT(*) FROM taggings WHERE metadata_item_id=999").fetchone()[0] == 1
+    assert _state(c, change) == "undone"
 
 
 def _approve(c, kinds):
@@ -818,3 +842,87 @@ def test_unsupported_existing_marker_tagging_is_not_replaced(case, extra):
     with pytest.raises((ValueError, RuntimeError)):
         _prepare(c)
     assert _rows(c["plex"]) == before
+
+
+def _state(c, change):
+    return c["publisher"]._load(change)["state"]
+
+
+def test_refused_undo_returns_to_applied_and_can_be_retried(case):
+    c = case
+    change = _prepare(c)
+    c["publisher"].apply(change, "owner")
+    with sqlite3.connect(c["plex"]) as db:
+        db.execute("UPDATE taggings SET time_offset=time_offset+1 WHERE metadata_item_id=1")
+        db.execute("UPDATE media_parts SET extra_data=extra_data||'x' WHERE id=1")
+    edited = _rows(c["plex"])
+    with pytest.raises(ValueError) as refused:
+        c["publisher"].undo(change, "owner")
+    assert "changed since Reprise sent them" in owner_sentence(refused.value)
+    assert _state(c, change) == "applied"
+    assert _rows(c["plex"]) == edited
+    # Plex is put back to what Reprise sent; the same change can now be undone.
+    with sqlite3.connect(c["plex"]) as db:
+        db.execute("UPDATE taggings SET time_offset=time_offset-1 WHERE metadata_item_id=1")
+        db.execute("UPDATE media_parts SET extra_data=substr(extra_data,1,length(extra_data)-1) WHERE id=1")
+    c["publisher"].undo(change, "owner")
+    assert _state(c, change) == "undone"
+
+
+def test_binding_refresh_does_not_block_undo_when_plex_rows_match(case):
+    c = case
+    before = _rows(c["plex"])
+    change = _prepare(c)
+    c["publisher"].apply(change, "owner")
+    # A refresh or re-analysis rewrites the media record, which used to make Undo refuse.
+    with c["marker"]._lock:
+        c["marker"]._conn.execute("UPDATE reprise_bindings SET metadata=json_set(metadata,'$.show_key','renamed')")
+        c["marker"]._conn.commit()
+    c["publisher"].undo(change, "owner")
+    assert _state(c, change) == "undone"
+    assert _rows(c["plex"]) == before
+
+
+def test_database_file_replaced_does_not_block_undo_when_rows_match(case, monkeypatch):
+    c = case
+    change = _prepare(c)
+    c["publisher"].apply(change, "owner")
+    monkeypatch.setattr(LocalPlexDb, "trust_key", lambda self: ("local", ("moved",)))
+    c["publisher"].undo(change, "owner")
+    assert _state(c, change) == "undone"
+
+
+def _make_uncertain(c, change):
+    c["publisher"]._set_state(change, "uncertain", "recovery")
+
+
+def test_uncertain_change_resolves_to_applied_when_plex_matches_after(case):
+    c = case
+    change = _prepare(c)
+    c["publisher"].apply(change, "owner")
+    _make_uncertain(c, change)
+    rows = _rows(c["plex"])
+    assert c["publisher"].resolve(change)["status"] == "applied"
+    assert _rows(c["plex"]) == rows
+    c["publisher"].undo(change, "owner")
+
+
+def test_uncertain_change_resolves_to_undone_when_plex_matches_before(case):
+    c = case
+    change = _prepare(c)
+    _make_uncertain(c, change)
+    rows = _rows(c["plex"])
+    assert c["publisher"].resolve(change)["status"] == "undone"
+    assert _rows(c["plex"]) == rows
+
+
+def test_uncertain_change_stays_uncertain_when_plex_matches_neither(case):
+    c = case
+    change = _prepare(c)
+    c["publisher"].apply(change, "owner")
+    with sqlite3.connect(c["plex"]) as db:
+        db.execute("UPDATE taggings SET time_offset=time_offset+1 WHERE metadata_item_id=1")
+    _make_uncertain(c, change)
+    with pytest.raises(ValueError):
+        c["publisher"].resolve(change)
+    assert _state(c, change) == "uncertain"
