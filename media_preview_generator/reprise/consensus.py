@@ -222,7 +222,9 @@ def drafted(kind: str, ranges, evidence) -> tuple[list[Source], list[tuple[int, 
     between two of them counts), and the keeps it left because it could not confirm them."""
     grades = {e.id: (e.metrics.get("local_model") or {}).get("confidence") for e in evidence}
     signals = {e.id: (e.metrics.get("consensus") or {}).get("signals", ()) for e in evidence}
-    vision, confirmed, unconfirmed = [], [], []
+    vision: list[Source] = []
+    confirmed: list[tuple[int, int]] = []
+    unconfirmed: list[tuple[int, int]] = []
     for r in ranges:
         if r.kind != kind or r.review_status == "rejected":
             continue
