@@ -312,6 +312,13 @@ def create_reprise_blueprint(service):
             return Response(render_text(data), mimetype="text/plain")
         return jsonify(data)
 
+    @bp.get("/api/reprise/accuracy")
+    @owner
+    def accuracy():
+        """How often Reprise's rules were right on the episodes the owner confirmed (``score`` is None before the first
+        night's check): overall and per show, the worst misses, and which shows' automatic sends are held back."""
+        return jsonify(_json({"score": service.accuracy()}))
+
     @bp.post("/api/reprise/approve-local-model")
     @owner
     def approve_local_model():

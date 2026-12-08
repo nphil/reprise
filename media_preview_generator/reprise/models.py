@@ -1,6 +1,7 @@
 """Value types shared by detection, review and clients."""
 
 from dataclasses import dataclass
+from math import sqrt
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,38 @@ class OnlineWindow:
     sources: tuple[str, ...]
     dissent: tuple[str, ...] = ()
     note: str = ""  # a sentence for the owner about this time (the show's other episodes disagree with it), else empty
+
+
+@dataclass(frozen=True)
+class Lesson:
+    """One thing a show's owner-confirmed episodes taught about reading its sources (see ``patterns``).
+
+    ``what`` is ``edge`` (the owner's ``edge`` of a ``kind`` is this ``role``'s edge plus ``delta_ms``; for credits ending
+    at the end of the file, ``final`` says the owner's credits run to the very end whenever the source's end lies
+    ``gap_lo_ms`` to ``gap_hi_ms`` before it) or ``length`` (the owner's span is ``length_ms`` long). It held in
+    ``episodes`` of the ``of`` episodes it was looked for in."""
+
+    kind: str
+    what: str
+    edge: str = ""
+    role: str = ""
+    delta_ms: int = 0
+    final: bool = False
+    gap_lo_ms: int = 0
+    gap_hi_ms: int = 0
+    length_ms: int = 0
+    episodes: int = 0
+    of: int = 0
+    spread_ms: int = 0  # how far apart, at most, the edges it held on were
+
+    @property
+    def floor(self) -> float:
+        """The share of episodes it can be counted on to hold on: the lower end (90 % confidence) of what it held on, so that
+        a habit seen in 3 of 3 episodes counts for less than one seen in 12 of 12, and 6 of 7 for little."""
+        if not self.of:
+            return 0.0
+        z, n, p = 1.2816, self.of, self.episodes / self.of
+        return (p + z * z / (2 * n) - z * sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
 
 
 @dataclass(frozen=True)

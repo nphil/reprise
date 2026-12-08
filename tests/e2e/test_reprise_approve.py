@@ -595,3 +595,115 @@ def test_the_phone_layout_does_not_scroll_sideways(authed_page: Page, app_url: s
     # The three choices stay reachable at phone width.
     for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings"):
         expect(choose(page, name)).to_be_in_viewport()
+
+
+# ── how often Reprise was right ─────────────────────────────────────────────────────────────────────────────────
+
+
+def _score(**changes) -> dict:
+    found = {
+        "at": 1_700_000_000,
+        "logic": "cross-check-2",
+        "episodes": 12,
+        "overall": {
+            "answers": 20,
+            "right": 15,
+            "near": 2,
+            "sent": 8,
+            "sent_right": 8,
+            "wrong_sends": 0,
+            "story_cuts": 0,
+        },
+        "without_hold": {
+            "answers": 20,
+            "right": 15,
+            "near": 2,
+            "sent": 11,
+            "sent_right": 8,
+            "wrong_sends": 3,
+            "story_cuts": 1,
+        },
+        "shows": [
+            {
+                "show": "s:1",
+                "title": "Community",
+                "paused": ["intro"],
+                "answers": 10,
+                "right": 4,
+                "near": 1,
+                "sent": 0,
+                "sent_right": 0,
+                "wrong_sends": 0,
+                "story_cuts": 0,
+            },
+        ],
+        "misses": [
+            {
+                "title": "Community",
+                "season": 2,
+                "episode": 4,
+                "kind": "credits",
+                "problem": "wrong send",
+                "truth": [1_000_000, 1_100_000],
+                "answer": [996_900, 1_100_000],
+                "start_error_ms": -3100,
+                "end_error_ms": 0,
+            },
+            {
+                "title": "Community",
+                "season": 2,
+                "episode": 5,
+                "kind": "intro",
+                "problem": "off",
+                "truth": [10_000, 60_000],
+                "answer": [10_000, 63_000],
+                "start_error_ms": 0,
+                "end_error_ms": 3000,
+            },
+        ],
+        "paused": {"s:1": ["intro"]},
+    }
+    return {**found, **changes}
+
+
+def _serve_score(page: Page, score: dict | None) -> None:
+    page.route("**/api/reprise/accuracy", lambda route: route.fulfill(json={"score": score}))
+
+
+@pytest.mark.e2e
+def test_the_page_says_in_plain_words_how_often_reprise_was_right_and_where_it_waits_for_you(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    _serve_score(page, _score())
+    open_page(page, app_url)
+
+    block = page.locator("#apAccuracy")
+    expect(block).to_be_visible()
+    expect(block.get_by_role("heading", name="How often Reprise was right")).to_be_visible()
+    expect(block.locator(".ap-accuracy-line")).to_contain_text("75% of the skips you confirmed were found by Reprise")
+    expect(block).to_contain_text("Of the 8 it would have sent by itself, none would have been wrong.")
+    expect(block).to_contain_text("Community: intro wait for you")
+    block.get_by_text("Biggest misses", exact=True).click()
+    expect(block).to_contain_text(
+        "Community S02E04 · Credits · starts 3.1 s early, would have been wrong if sent by itself"
+    )
+    expect(block).to_contain_text("Community S02E05 · Intro · ends 3.0 s late")
+    assert errors == []
+
+
+@pytest.mark.e2e
+def test_the_figure_is_not_shown_before_the_first_check_or_when_it_cannot_be_read(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    _serve_score(page, None)
+    open_page(page, app_url)
+    expect(page.locator("#apQueue")).not_to_have_attribute("aria-busy", "true")
+    expect(page.locator("#apAccuracy")).to_be_hidden()
+    page.unroute("**/api/reprise/accuracy")
+    page.route("**/api/reprise/accuracy", lambda route: route.fulfill(status=500, json={"error": "no"}))
+    page.reload()
+    expect(page.locator("#apQueue")).not_to_have_attribute("aria-busy", "true")
+    expect(page.locator("#apAccuracy")).to_be_hidden()
+    assert errors == []

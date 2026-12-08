@@ -28,6 +28,7 @@ from . import autosend, consensus, recovery
 from .alerts import Alerts
 from .autosend import AutoSender, LocalModelSender, QueuedSender, label_of
 from .autostate import AutopilotState, Concerns
+from .learning import Learner
 from .nudges import Notifier
 from .playback import (
     MAX_RESUME_MINUTES,
@@ -230,6 +231,9 @@ class Autopilot:
         )
         self.notifier = Notifier(service, alerts, clock=clock)
         self.playback = PlaybackPause(service, clock=clock)
+        self.learner = service.learner = Learner(
+            service, self.state, clock=clock, hold=lambda: self.playback.send_hold()
+        )
         self._nudges = {}
         self._nudge_lock = threading.Lock()
         self._note_lock = threading.Lock()
@@ -366,6 +370,7 @@ class Autopilot:
             self._step("sending the skips you approved that could not be sent before", self.queued_sender.sweep, now)
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)
+            self._step("learning from what you confirmed", self.learner.run, now)
         finally:
             self._tick_lock.release()
 

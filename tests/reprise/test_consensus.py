@@ -67,7 +67,7 @@ def test_credits_that_stopped_short_of_a_wordless_closing_shot_run_to_the_end_of
         "credits",
         end,
         [chapter(1323000, end), plex(1323070, 1416580), vision(1323070, 1441000)],
-        confirmed=[(1330000, 1380000), (1390000, 1416580)],
+        confirmed=[(1323070, 1380000), (1390000, 1416580)],
         cuts=lambda lo, hi: [t for t in (1323070,) if lo <= t <= hi],
     )
     assert (pick.start_ms, pick.end_ms, pick.final, pick.sure) == (1323070, end, True, True)
@@ -94,7 +94,7 @@ def test_credits_followed_by_story_that_everything_agrees_on_are_sure_but_still_
         1441024,
         [chapter(1234400, 1322800), plex(1234400, 1322800), vision(1234400, 1322800)],
         story_from_ms=1322800,
-        confirmed=[(1240000, 1300000)],
+        confirmed=[(1234400, 1300000)],
     )
     assert (pick.end_ms, pick.final, pick.sure) == (1322800, False, True)
 
@@ -124,7 +124,9 @@ def test_an_intro_extends_past_plexs_marker_to_the_hard_cut_the_chapter_points_a
             unconfirmed=[(990, 1001), (plex_end, plex_end + 38)],
             cuts=lambda lo, hi: [t for t in (90010,) if lo <= t <= hi],
         )
-        assert (pick.start_ms, pick.end_ms, pick.sure) == (0, 90010, True), plex_end
+        # sure only where the sources and the confirmed stretch end within 1.5 s of each other; 3.3 s apart waits
+        assert (pick.start_ms, pick.end_ms, pick.sure) == (0, 90010, plex_end > 88000), plex_end
+        assert pick.sure or any("1.5 s apart on the end" in note for note in pick.notes), plex_end
 
 
 def test_an_intro_does_not_stretch_to_a_cut_when_no_other_source_reaches_it():

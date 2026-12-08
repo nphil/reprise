@@ -41,11 +41,13 @@ def lab(tmp_path, monkeypatch):
 
 
 def fragments(ep):
-    """The ending confirmed in two pieces with an unconfirmed stretch kept between them."""
+    """The ending confirmed in two pieces with an unconfirmed stretch kept between them. The first starts within a second
+    of where the sources put the ending and the last stops well short of its end (a confirmed stretch that stops 1.5 to
+    8 s from an edge the sources agree on would make them unsure). Together they are the 8 s the comparison needs."""
     return [
-        confirmed(ep, "credits", 82_000, 85_000),
-        detector_keep(ep, "credits", 85_000, 90_000),
-        confirmed(ep, "credits", 90_000, 96_000),
+        confirmed(ep, "credits", 80_400, 86_600),
+        detector_keep(ep, "credits", 86_600, 90_000),
+        confirmed(ep, "credits", 90_000, 91_900),
     ]
 
 
@@ -339,7 +341,7 @@ def test_what_was_approved_survives_a_second_look(lab, looked_at):
     ep = lab.episode(1)
     old_analysis(lab, ep)
     result = lab.store.get_result(ep.vid)
-    [piece] = [r for r in result.ranges if r.origin == "detector" and r.start_ms == 82_000]
+    [piece] = [r for r in result.ranges if r.origin == "detector" and r.start_ms == 80_400]
     lab.store.auto_approve(ep.vid, result.result_revision, [piece.id])
 
     assert looked_at(ep)

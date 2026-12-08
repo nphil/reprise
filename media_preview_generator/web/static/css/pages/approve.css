@@ -39,7 +39,13 @@
 
 /* ── What was just done (a floating tray with its Undo) ────────────────────────────────────────────────────── */
 .ap-sent { max-height: min(46dvh, 420px); overflow: auto; }
-.ap[data-view="review"] .ap-sent { display: none; }
+.ap[data-view="review"] .ap-sent, .ap[data-view="review"] .ap-accuracy { display: none; }
+.ap-accuracy { margin-top: var(--lu-space-5); }
+.ap-accuracy-body { display: grid; gap: var(--lu-space-2); padding: 0 var(--lu-space-5) var(--lu-space-4); }
+.ap-accuracy-body p { margin: 0; }
+.ap-accuracy-line { margin: 0; }
+.ap-accuracy-line b { font-size: 1.5em; font-weight: 700; margin-right: var(--lu-space-1); }
+.ap-accuracy ul { margin: 0; padding-left: 1.2em; }
 .ap-sent-row { display: flex; align-items: flex-start; gap: var(--lu-space-3); min-width: 0; }
 .ap-sent-row + .ap-sent-row { padding-top: var(--lu-space-3); border-top: 1px solid var(--lu-material-edge); }
 .ap-sent-row > .lu-col { padding-top: 2px; }

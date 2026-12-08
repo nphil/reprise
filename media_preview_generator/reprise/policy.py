@@ -77,6 +77,9 @@ def eligible_ranges(result: AnalysisResult, audio_stream_id: str) -> tuple[Decis
         return ()
     keep_barriers = [(r.start_ms, r.end_ms) for r in result.ranges if r.action == "keep"]
     unconfirmed = [(e.id, e.start_ms, e.end_ms) for e in result.evidence if e.verdict.lower() != "match"]
+    # What Plex's marker or an online database claims has no recurrence evidence behind it, so its evidence is always
+    # "unconfirmed". That is no reason to cut back what the comparison with other episodes did confirm.
+    claimed = {i for r in result.ranges if r.origin in SUGGESTION_ORIGINS for i in r.evidence_ids}
     # The owner decides the whole span of a kind they set an exact skip for: that one skip replaces every other skip
     # of its kind.
     owned = {r.kind for r in result.ranges if is_owner_span(r) and r.review_status == "approved"}
@@ -110,7 +113,7 @@ def eligible_ranges(result: AnalysisResult, audio_stream_id: str) -> tuple[Decis
                 and e.reference_version_id is not None
                 and max(item.start_ms, e.start_ms) < min(item.end_ms, e.end_ms)
             )
-            barriers = keep_barriers + [(lo, hi) for _, lo, hi in unconfirmed]
+            barriers = keep_barriers + [(lo, hi) for key, lo, hi in unconfirmed if key not in claimed]
         for start, end in barriers:
             next_intervals = []
             for lo, hi in intervals:

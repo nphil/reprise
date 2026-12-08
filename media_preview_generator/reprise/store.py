@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import sqlite3
 import threading
 import uuid
 from dataclasses import asdict, replace
@@ -169,6 +170,8 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_online_answers (source TEXT NOT NULL, lookup_key TEXT NOT NULL, status TEXT NOT NULL, candidates TEXT NOT NULL, parser_version INTEGER NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY(source,lookup_key))",
                 "CREATE TABLE IF NOT EXISTS reprise_repairs (name TEXT PRIMARY KEY)",
                 "CREATE TABLE IF NOT EXISTS reprise_cross_checks (version_id TEXT PRIMARY KEY, logic TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS reprise_truth_cases (version_id TEXT PRIMARY KEY, show_key TEXT NOT NULL, truth TEXT NOT NULL, confirmed_at REAL NOT NULL, data TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS reprise_replay_scores (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, logic TEXT NOT NULL, report TEXT NOT NULL)",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -726,6 +729,70 @@ class RepriseStore:
             {"version_id": r["version_id"], "server_id": r["server_id"], "metadata": json.loads(r["metadata"])}
             for r in rows
         ]
+
+    # ── what the owner confirmed, kept as cases to learn from and to score the rules against (see ``learning``) ─────
+
+    def truth_cases(self):
+        """``[(version_id, show_key, truth, confirmed_at, case)]`` (``case`` as the JSON text ``replay.save_cases`` writes),
+        oldest confirmation first."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT version_id,show_key,truth,confirmed_at,data FROM reprise_truth_cases ORDER BY confirmed_at,version_id"
+            ).fetchall()
+        return [(r["version_id"], r["show_key"], json.loads(r["truth"]), r["confirmed_at"], r["data"]) for r in rows]
+
+    def written_spans(self, media_version_id):
+        """``[(kind, start_ms, end_ms)]`` of every span sent to Plex for this file that is still in force (applied, not
+        undone): what Plex's own marker now says is Reprise's or the owner's doing, not Plex's."""
+        with self.marker_store._reading() as c:
+            try:
+                rows = c.execute(
+                    "SELECT json_extract(payload,'$.projection') FROM reprise_publication_changes "
+                    "WHERE media_version_id=? AND state='applied'",
+                    (media_version_id,),
+                ).fetchall()
+            except sqlite3.OperationalError:  # nothing has ever been sent: the journal does not exist yet
+                return []
+        return [(kind, start, end) for row in rows if row[0] for kind, start, end in json.loads(row[0])]
+
+    def truth_stamp(self):
+        """``[how many cases, when the latest was kept]``: it changes whenever the cases do."""
+        with self.marker_store._reading() as c:
+            row = c.execute("SELECT COUNT(*),MAX(confirmed_at) FROM reprise_truth_cases").fetchone()
+        return [row[0], row[1]]
+
+    def save_truth_case(self, media_version_id, show_key, truth, confirmed_at, data):
+        """Keep (or replace) the case of one episode the owner has an answer for."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO reprise_truth_cases VALUES (?,?,?,?,?) ON CONFLICT(version_id) DO UPDATE SET "
+                "show_key=excluded.show_key, truth=excluded.truth, confirmed_at=excluded.confirmed_at, data=excluded.data",
+                (media_version_id, show_key, json.dumps(truth, sort_keys=True), confirmed_at, data),
+            )
+
+    def forget_truth_cases(self, keep):
+        """Drop the cases of every episode not in ``keep`` (gone from the library, or the owner took the answer back)."""
+        with self.transaction() as c:
+            have = [r[0] for r in c.execute("SELECT version_id FROM reprise_truth_cases")]
+            for version_id in have:
+                if version_id not in keep:
+                    c.execute("DELETE FROM reprise_truth_cases WHERE version_id=?", (version_id,))
+
+    def save_replay(self, at, logic, report):
+        """Keep how the rules scored against the owner's cases just now; only the latest few are kept."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO reprise_replay_scores (at,logic,report) VALUES (?,?,?)", (at, logic, json.dumps(report))
+            )
+            c.execute(
+                "DELETE FROM reprise_replay_scores WHERE id NOT IN (SELECT id FROM reprise_replay_scores ORDER BY id DESC LIMIT 30)"
+            )
+
+    def latest_replay(self):
+        """``{"at", "logic", **report}`` of the latest score, or None before the first."""
+        with self.marker_store._reading() as c:
+            row = c.execute("SELECT at,logic,report FROM reprise_replay_scores ORDER BY id DESC LIMIT 1").fetchone()
+        return None if row is None else {"at": row["at"], "logic": row["logic"], **json.loads(row["report"])}
 
     def mark_cross_checked(self, media_version_id, logic):
         """Record that the cross-check rules ``logic`` have looked at this file."""

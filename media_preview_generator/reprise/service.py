@@ -21,7 +21,7 @@ from loguru import logger
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
 from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
-from . import artwork, chapters, consensus, jump_preview, recovery, scan_cache
+from . import artwork, chapters, consensus, jump_preview, patterns, recovery, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .identity import currency, media_version
 from .models import (
@@ -472,6 +472,7 @@ class RepriseService:
     def __init__(self, store, registry, job_manager):
         self.store, self.registry, self.job_manager = store, registry, job_manager
         self.publisher = None
+        self.learner = None  # what Reprise learned from the owner's answers (``learning.Learner``), set by the app
         self.autopilot = None  # Reprise's own automatic work (``autopilot.Autopilot``), set by the app at start
         self._enqueue_lock = threading.Lock()
         self._refresh_locks = {}
@@ -2046,47 +2047,47 @@ class RepriseService:
 
         return cuts
 
+    def accuracy(self):
+        """The latest score of the rules against the episodes the owner confirmed (see ``learning``), or None."""
+        return self.store.latest_replay()
+
     def _cross_picks(self, draft, version, bindings, ffmpeg_path, online_windows):
         """``({kind: consensus.Pick}, the kinds looked at, {kind: where a story chapter follows})``: the spans the sources agree on (see ``consensus``): the file's chapters, Plex's
         marker, the online databases' times, the local vision model and the comparison with other episodes (all read from
         the draft), with the hard cuts of the picture to put the edges on."""
-        from .consensus import CHAPTER, ONLINE, PLEX, Source
         from .media import paired_ffprobe
 
         meta = bindings[0][2]
         kinds = ("credits",) if meta.get("kind") == "movie" else ("intro", "credits")
         duration = version.duration_ms
         layout = chapters.layout(chapters.read(paired_ffprobe(ffmpeg_path), version.canonical_path), duration)
-        cuts = self._cut_reader(version)
-        picks, stories = {}, {}
-        for kind in kinds:
-            sources, mark = [], layout.get(kind)
-            if mark is not None:
-                sources.append(Source(CHAPTER, chapters.SOURCE_NAME, mark.start_ms, mark.stop_ms))
-            for found in meta.get("candidates", []):
-                window = CandidateWindow(**found)
-                end = min(window.end_ms, duration)
-                if window.kind == kind and 0 <= window.start_ms < end:
-                    sources.append(Source(PLEX, "Plex", window.start_ms, end))
-            for window in (online_windows or {}).get(version.id, ()):
-                names = [name for name in window.sources if name != chapters.SOURCE_NAME]
-                if window.kind == kind and names and not window.dissent:
-                    sources.append(Source(ONLINE, ", ".join(names), window.start_ms, window.end_ms))
-            story = mark.stop_ms if mark is not None and mark.follows == "story" else None
-            if story is not None:
-                stories[kind] = story
-            vision, confirmed, unconfirmed = consensus.drafted(kind, draft.ranges, draft.evidence)
-            pick = consensus.decide(
-                kind,
-                duration,
-                [*sources, *vision],
-                story_from_ms=story,
-                confirmed=confirmed,
-                unconfirmed=unconfirmed,
-                cuts=cuts,
+        show = patterns.show_of(bindings[0][1], meta)
+        learner = self.learner
+        # Plex's marker that is only the echo of what Reprise itself sent is no independent witness.
+        written = self.store.written_spans(version.id)
+        plex = [
+            CandidateWindow(**found)
+            for found in meta.get("candidates", [])
+            if not any(
+                kind == found.get("kind") and consensus.same_span(start, end, found["start_ms"], found["end_ms"])
+                for kind, start, end in written
             )
-            if pick is not None:
-                picks[kind] = pick
+        ]
+        picks, stories = consensus.picks(
+            kinds,
+            duration,
+            layout,
+            plex,
+            (online_windows or {}).get(version.id, ()),
+            draft.ranges,
+            draft.evidence,
+            self._cut_reader(version),
+            learner.lessons(show) if learner else (),
+        )
+        if learner:
+            for kind in learner.paused(show):
+                if kind in picks and picks[kind].sure:
+                    picks[kind] = replace(picks[kind], sure=False, notes=(*picks[kind].notes, consensus.PAUSED_NOTE))
         return picks, kinds, stories
 
     def _cross_checked(self, draft, version, bindings, ffmpeg_path, online_windows, known=()):

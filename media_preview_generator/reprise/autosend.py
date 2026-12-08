@@ -31,7 +31,7 @@ from loguru import logger
 
 from ..markers.publishers import plex_db
 from ..shutdown import is_shutting_down
-from . import plexbackup
+from . import consensus, patterns, plexbackup
 from .models import ORIGIN_OWNER, REASON_OWNER_SPAN, DecisionRange, NothingToPublish, ReviewRefused, is_owner_span
 from .policy import eligible_ranges
 from .publishing import AUTO_ACTOR, needs_fresh_analysis, owner_sentence
@@ -89,18 +89,25 @@ def _is_sure(item, decided):
     )
 
 
+def _paused(service, bindings, meta):
+    """The kinds whose automatic sending is held back for this episode's show (none while nothing was learned)."""
+    learner = service.learner
+    return learner.paused(patterns.show_of(bindings[0][1], meta)) if learner else frozenset()
+
+
 def _meets(start, end, first, last):
     return start < last and first < end
 
 
-def sure_runs(result, decided, keeps, deferred=frozenset()):
+def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset()):
     """What Reprise may send by itself from one result, as ``({kind: pieces}, notes)``.
 
     ``decided`` is the set of range ids that are the owner's and ``keeps`` the ``(start, end)`` of every scene the
     owner keeps. A kind is in ``pieces`` (ordered) only when its confirmed pieces make one unbroken run that none of
     the owner's choices touches; ``notes`` say, in plain words, why a kind or the whole result is not. A kind in
     ``deferred`` has a cross-checked span (several sources agreeing, see ``consensus``) that is sent instead of the
-    confirmed pieces, which only part of it was found by comparing episodes."""
+    confirmed pieces, which only part of it was found by comparing episodes. A kind in ``paused`` is one whose
+    automatic sends for this show were wrong lately (see ``patterns.paused``): it waits for the owner."""
     if any(is_owner_span(r) for r in result.ranges):
         # An exact skip the owner set is theirs alone: it is never sent, replaced or worked around automatically.
         return {}, ["You set a skip yourself, so sending it is up to you."]
@@ -108,6 +115,9 @@ def sure_runs(result, decided, keeps, deferred=frozenset()):
         return {}, ["You already approved part of it, so sending it is up to you."]
     runs, notes = {}, []
     for kind in KINDS:
+        if kind in paused:
+            notes.append(consensus.PAUSED_NOTE)
+            continue
         if kind in deferred:
             notes.append(f"The {kind} was cross-checked against other sources, so that is what gets sent.")
             continue
@@ -120,6 +130,14 @@ def sure_runs(result, decided, keeps, deferred=frozenset()):
             notes.append(f"The confirmed {kind} has gaps in it, so it needs your approval.")
             continue
         first, last = sure[0].start_ms, sure[-1].end_ms
+        other = _agreed_span(result, kind)
+        if other is not None and (
+            abs(other[0] - first) > consensus.EDGE_MS or abs(other[1] - last) > consensus.EDGE_MS
+        ):
+            notes.append(
+                f"Other sources agree on a different {kind} than the confirmed one, so it needs your approval."
+            )
+            continue
         if any(
             (r.locked or r.id in decided) and _meets(r.start_ms, r.end_ms, first, last) for r in result.ranges
         ) or any(_meets(start, end, first, last) for start, end in keeps):
@@ -127,6 +145,23 @@ def sure_runs(result, decided, keeps, deferred=frozenset()):
             continue
         runs[kind] = sure
     return runs, notes
+
+
+def _agreed_span(result, kind):
+    """``(start, end)`` of the span several sources agree on for ``kind`` (``consensus``), sure or not, or None."""
+    agreed = {e.id for e in result.evidence if len((e.metrics.get("consensus") or {}).get("signals", ())) >= 2}
+    return next(
+        (
+            (r.start_ms, r.end_ms)
+            for r in result.ranges
+            if r.kind == kind
+            and r.action == "skip"
+            and r.review_status == "proposed"
+            and tuple(r.suggested_by) == (consensus.SOURCE_NAME,)
+            and any(i in agreed for i in r.evidence_ids)
+        ),
+        None,
+    )
 
 
 def label_of(meta):
@@ -293,7 +328,11 @@ class AutoSender:
         """The sure matches of one vetted episode, sent when Plex can take them exactly as they were found."""
         store = self.service.store
         runs, notes = sure_runs(
-            result, store.owner_decided_ids(version_id), store.owner_keep_ranges(version_id), self._deferred(result)
+            result,
+            store.owner_decided_ids(version_id),
+            store.owner_keep_ranges(version_id),
+            self._deferred(result),
+            _paused(self.service, bindings, meta),
         )
         if not runs:
             return self._decline(
@@ -715,7 +754,14 @@ class LocalModelSender(AutoSender):
         return tuple(kind for kind in self._kinds() if kind == "credits" or INTRO_AUTOSEND_SAFE)
 
     def _decide(self, version_id, revision, result, bindings, meta, now):
-        picks, notes = local_runs(result, self.offered(), self.service.store.owner_decided_ids(version_id))
+        paused = _paused(self.service, bindings, meta)
+        picks, notes = local_runs(
+            result,
+            tuple(kind for kind in self.offered() if kind not in paused),
+            self.service.store.owner_decided_ids(version_id),
+        )
+        if paused and not picks:
+            notes.append(consensus.PAUSED_NOTE)
         if not picks:
             return self._decline(
                 version_id,

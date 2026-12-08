@@ -8,7 +8,7 @@
   const Clip = window.RepriseClip;
   const $ = id => document.getElementById(id);
   const fmt = Clip.fmt;
-  const queueEl = $('apQueue'), reviewEl = $('apReview'), noticeEl = $('apNotice'), subEl = $('apSub'), sentEl = $('apSent'), titleEl = $('apTitle');
+  const queueEl = $('apQueue'), reviewEl = $('apReview'), noticeEl = $('apNotice'), subEl = $('apSub'), sentEl = $('apSent'), accuracyEl = $('apAccuracy'), titleEl = $('apTitle');
 
   const state = { sent: [], review: null, route: 0, sending: false };
 
@@ -557,6 +557,60 @@
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loadAutomatic(); });
 
+  /* ═══ How often Reprise was right ══════════════════════════════════════════════════════════════════════════════
+     The nightly check of Reprise's rules against the skips you confirmed (/accuracy): one plain figure, the shows where
+     it waits for you, and its biggest misses. Nothing here can be changed; it only tells you how far to trust it. */
+  const secondsOf = ms => { const s = Math.abs(ms) / 1000; return (s < 10 ? s.toFixed(1) : String(Math.round(s))) + ' s'; };
+  function missLine(miss) {
+    const parts = [];
+    const start = miss.start_error_ms || 0, end = miss.end_error_ms || 0;
+    if (Math.abs(start) >= 1000) parts.push('starts ' + secondsOf(start) + (start < 0 ? ' early' : ' late'));
+    if (Math.abs(end) >= 1000) parts.push('ends ' + secondsOf(end) + (end < 0 ? ' early' : ' late'));
+    const what = miss.problem === 'story cut' ? 'would have skipped part of the story'
+      : miss.problem === 'wrong send' ? 'would have been wrong if sent by itself'
+        : miss.problem === 'no answer' ? 'no answer' : '';
+    const where = miss.title + ' S' + String(miss.season).padStart(2, '0') + 'E' + String(miss.episode).padStart(2, '0');
+    return where + ' · ' + (KIND[miss.kind] || miss.kind) + ' · ' + [...parts, what].filter(Boolean).join(', ');
+  }
+  function renderAccuracy(score) {
+    const all = score && score.overall;
+    accuracyEl.hidden = !all || !all.answers;
+    if (accuracyEl.hidden) { accuracyEl.replaceChildren(); return; }
+    const head = el('div', 'lu-panel-head');
+    head.append(el('h2', 'lu-title lu-grow', 'How often Reprise was right'),
+      el('span', 'lu-cap lu-muted', 'Checked ' + new Date(score.at * 1000).toLocaleDateString() + ' against ' + plural(score.episodes, 'episode') + ' you confirmed'));
+    const line = el('p', 'ap-accuracy-line');
+    line.append(el('b', null, Math.round(100 * all.right / all.answers) + '%'),
+      ' of the skips you confirmed were found by Reprise to within a second (' + all.right + ' of ' + all.answers + ').');
+    const rows = [line];
+    if (all.sent) {
+      rows.push(el('p', 'lu-muted', 'Of the ' + all.sent + ' it would have sent by itself, ' +
+        (all.wrong_sends ? all.wrong_sends + ' would have been wrong' : 'none would have been wrong') +
+        (all.story_cuts ? ', ' + plural(all.story_cuts, 'cut', 'cuts') + ' into the story' : '') + '.'));
+    }
+    const held = score.shows.filter(item => item.paused.length);
+    if (held.length) {
+      const list = el('ul');
+      for (const item of held) list.append(el('li', null, item.title + ': ' + item.paused.map(kind => (KIND[kind] || kind).toLowerCase()).join(' and ') + ' wait for you'));
+      rows.push(el('p', 'lu-muted', 'Reprise’s recent answers did not match yours on these shows, so it sends nothing there by itself until they do:'), list);
+    }
+    if (score.misses.length) {
+      const more = el('details', 'ap-episode-links');
+      more.append(el('summary', null, 'Biggest misses'));
+      const list = el('ul');
+      for (const miss of score.misses.slice(0, 5)) list.append(el('li', null, missLine(miss)));
+      more.append(list);
+      rows.push(more);
+    }
+    const body = el('div', 'ap-accuracy-body');
+    body.append(...rows);
+    accuracyEl.replaceChildren(head, body);
+  }
+  async function loadAccuracy() {
+    try { renderAccuracy((await api('/accuracy')).score); }
+    catch (_) { accuracyEl.hidden = true; }   // a figure that cannot be read is simply not shown
+  }
+
   /* ═══ The review: one by one ═══════════════════════════════════════════════════════════════════════════════════ */
   const startOf = item => (item.edit ? item.edit.start_ms : item.start_ms);
   const endOf = item => (item.edit ? item.edit.end_ms : item.end_ms);
@@ -1005,4 +1059,5 @@
   /* ═══ Start ═══════════════════════════════════════════════════════════════════════════════════════════════════ */
   loadRoute();
   if (location.hash !== '#automatic-sends') loadAutomatic();
+  loadAccuracy();
 })();
