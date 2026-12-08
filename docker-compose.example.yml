@@ -5,7 +5,7 @@
 # Review only by default: media is read-only and no Plex folder is shared. Lines marked (optional) stay off until you remove the "# " in front of them.
 services:
   reprise:
-    image: ${IMAGE:-ghcr.io/nphil/reprise@sha256:014ef88a70cc7ff7df2329e4ab737cb10f748e76546eb98400f275f1ae9fb100}
+    image: ${IMAGE:-ghcr.io/nphil/reprise@sha256:a29f6a3c0e00bd8685763e19f959e80c92b2efe64b1c8254fddfc89ad0c9f48a}
     container_name: reprise
     restart: unless-stopped
     cpus: 1
