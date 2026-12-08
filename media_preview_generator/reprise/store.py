@@ -607,24 +607,27 @@ class RepriseStore:
         if freshness == "current":
             target = MediaVersion(**json.loads(v["data"]))
             target_bindings = self._bindings_in_transaction(c, media_version_id)
+            snapshots = {}  # several windows usually name the same reference episode
             for entry in evidence:
                 if entry.verdict.lower() != "match":
                     continue
                 reference_id = entry.reference_version_id
-                ref = c.execute(
-                    "SELECT data FROM reprise_media_versions WHERE id=? AND EXISTS (SELECT 1 FROM reprise_bindings WHERE version_id=? AND active=1)",
-                    (reference_id, reference_id),
-                ).fetchone()
-                snapshot = (
-                    pair_provenance(
-                        target,
-                        target_bindings,
-                        MediaVersion(**json.loads(ref["data"])),
-                        self._bindings_in_transaction(c, reference_id),
+                if reference_id not in snapshots:
+                    ref = c.execute(
+                        "SELECT data FROM reprise_media_versions WHERE id=? AND EXISTS (SELECT 1 FROM reprise_bindings WHERE version_id=? AND active=1)",
+                        (reference_id, reference_id),
+                    ).fetchone()
+                    snapshots[reference_id] = (
+                        pair_provenance(
+                            target,
+                            target_bindings,
+                            MediaVersion(**json.loads(ref["data"])),
+                            self._bindings_in_transaction(c, reference_id),
+                        )
+                        if ref
+                        else None
                     )
-                    if ref
-                    else None
-                )
+                snapshot = snapshots[reference_id]
                 if not snapshot or entry.metrics.get("admission_provenance") != snapshot:
                     freshness = "stale"
                     break

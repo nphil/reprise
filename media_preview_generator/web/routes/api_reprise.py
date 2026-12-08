@@ -1,11 +1,12 @@
 """Owner UI and separately authenticated playback-client endpoints."""
 
+import io
 import mimetypes
 import re
 from dataclasses import asdict, is_dataclass
 from functools import wraps
 
-from flask import Blueprint, Response, g, jsonify, request, stream_with_context
+from flask import Blueprint, Response, g, jsonify, request, send_file, stream_with_context
 from loguru import logger
 
 from ...reprise import acceleration, approvals
@@ -485,6 +486,29 @@ def create_reprise_blueprint(service):
     def media_stream(media_id):
         file, version = service.open_stream(media_id)
         return _stream(file, version)
+
+    @bp.get("/api/reprise/media/<media_id>/boundary")
+    @owner
+    def media_boundary(media_id):
+        start = _query_int("start_ms", 0, 999_999_999)
+        try:
+            file = service.boundary_video(media_id, start)
+        except JumpPreviewBusy:
+            return jsonify(error="Other previews are being prepared. Try again shortly."), 503
+        except OSError:
+            return jsonify(error="Short video unavailable. Check the pictures or try again."), 404
+        try:
+            size = file.seek(0, io.SEEK_END)
+            file.seek(0)
+            response = send_file(file, mimetype="video/mp4", conditional=False)
+            response.content_length = size
+            response.make_conditional(request.environ, accept_ranges=True, complete_length=size)
+            response.headers["Cache-Control"] = "private, max-age=300"
+            response.vary.update(("Cookie", "Authorization", "X-Auth-Token"))
+            return response
+        except BaseException:
+            file.close()
+            raise
 
     @bp.get("/api/reprise/media/<media_id>/jump-preview")
     @owner

@@ -137,6 +137,10 @@ These owner-only routes back the **To approve** page (`/reprise/approve`). They 
 
 The season workspace has a shareable owner link: `/reprise/approve?show=<title>&season=<n>`. Add `&episode_id=<media_version_id>#fix` to open a particular episode. Use that episode’s **media version id**, not its Plex rating key. A link opens the editor; it does not approve a skip or change Plex.
 
+Season suggestions expose `agreement` and `dissent`: lists of source names from the saved cross-check for that exact suggestion. An empty list means no such evidence was recorded, not that every source agreed.
+
+Owner `GET /api/reprise/media/<id>/boundary?start_ms=<n>` plays up to 10 continuous seconds starting at `n`, in original-file milliseconds on a 4,000 ms grid. For an edge at `t`, use `floor(max(0,t-3000)/4000)*4000`. Audio follows the file's default track when available. The response supports byte ranges, is cached privately for five minutes and rechecks the active file binding even on disk-cache hits. An unavailable clip returns `404`, busy encoders `503`. This never changes a decision.
+
 `GET /api/reprise/media/<id>/jump-preview?start_ms=<n>&end_ms=<n>` plays the transition as an MP4: the last moments **before** the proposed skip followed by the first moments **after** it, with audio when available. A skip at the very start or end of the file has only one side to show. A clip is a preview, not a publication or a claim that the skip is safe.
 
 The owner’s Library list (`GET /api/reprise/media`) includes an optional relative `poster_url` for registered Plex episodes. `GET /api/reprise/media/<id>/poster` takes the registered media version ID and no query parameters. It reads the season’s Plex artwork or falls back to the show’s; it never reads the episode video. The image is cached privately for five minutes. Missing artwork, unavailable Plex, or an inactive or stale version returns `404` without affecting the Library list.
@@ -157,7 +161,7 @@ The pictures the page shows are made by FFmpeg from the file itself, so they wor
 
 - `GET /api/reprise/media/<id>/frame?t_ms=<ms>&w=<px>` is one JPEG still. `w` is one of 120, 160, 240, 320, 480, 640 or 960 (default 480).
 - `GET /api/reprise/media/<id>/strip?start_ms=<ms>&step_ms=<ms>&count=<n>&w=<px>` is `count` stills `step_ms` apart as one JPEG row (default width 160).
-- `GET /api/reprise/media/<id>/cuts?start_ms=<ms>&end_ms=<ms>` answers `{"cuts": [<ms>, ...]}`, the times in that stretch where the picture jumps to a different shot, ascending. The page uses it to snap a moved edge to the nearest cut.
+- `GET /api/reprise/media/<id>/cuts?start_ms=<ms>&end_ms=<ms>` answers `{"cuts": [<ms>, ...]}`, the times in that stretch where the picture jumps to a different shot, ascending. The review offers the next cut within five seconds.
 
 ## Reanalysis and job controls
 

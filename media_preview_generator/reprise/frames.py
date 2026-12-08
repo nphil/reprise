@@ -4,7 +4,7 @@ A browser cannot always play a file (a codec it lacks), but ffmpeg can always re
 shows a strip of pictures around the start or the end of a skip and lets the owner move that edge, so this module
 makes the strip, single pictures of any moment, and finds the cuts (a hard change of scene) an edge can snap to.
 
-Files are read by ffmpeg, a couple at a time at low priority, and every picture is kept in a small cache folder that
+Files are read by ffmpeg, a couple at a time, and every picture is kept in a small cache folder that
 never grows past :data:`KEEP` files. A read that fails (a file that moved, a codec ffmpeg lacks) raises ``OSError`` with
 a plain sentence; nothing is invented in its place.
 """
@@ -14,20 +14,22 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
 from collections import OrderedDict
 
+from .boundary import polite
+
 WIDTHS = (120, 160, 240, 320, 480, 640, 960)  # picture widths that can be asked for
 KEEP = 4000  # pictures kept on disk; the oldest go first
+BYTE_BUDGET = 128 * 1024 * 1024
 MAX_STRIP = 24  # most pictures in one strip
 MIN_STEP_MS = 250
 MAX_STEP_MS = 10000
 SCENE = 0.3  # how different two pictures must be (0 to 1) to count as a cut
 MAX_CUT_WINDOW_MS = 30000
-_PRUNE_EVERY = 200  # writes between looks at the cache size
+_PRUNE_EVERY = 32  # include existing entries on the first write after a restart
 _CUT_MEMORY = 256  # cut lists kept in memory
 
 
@@ -36,26 +38,25 @@ class Frames:
 
     def __init__(self, ffmpeg, directory, *, slots=2, keep=KEEP):
         self.ffmpeg, self.directory, self.keep = ffmpeg, directory, keep
-        self.nice = shutil.which("nice")
         self._slots = threading.BoundedSemaphore(slots)
         self._lock = threading.Lock()
-        self._writes = 0
+        self._writes = _PRUNE_EVERY - 1
         self._cuts = OrderedDict()
 
     # -- running ffmpeg -----------------------------------------------------------------------------------------
 
     def _run(self, args, timeout, verbosity="error"):
-        prefix = [self.nice, "-n", "10"] if self.nice else []
-        command = [*prefix, self.ffmpeg, "-nostdin", "-v", verbosity, "-threads", "1", *args]
-        with self._slots:
-            try:
-                return subprocess.run(
-                    command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise OSError("Reading the picture took too long.") from exc
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise OSError("Reprise could not run ffmpeg to read this episode.") from exc
+        command = [*polite(), self.ffmpeg, "-nostdin", "-v", verbosity, "-filter_threads", "1", "-threads", "1", *args]
+        if not self._slots.acquire(timeout=25):
+            raise OSError("Pictures are taking too long. Try again shortly.")
+        try:
+            return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise OSError("Reading the picture took too long.") from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OSError("Reprise could not run ffmpeg to read this episode.") from exc
+        finally:
+            self._slots.release()
 
     # -- the cache ----------------------------------------------------------------------------------------------
 
@@ -102,12 +103,18 @@ class Frames:
                 if name.endswith(".jpg"):
                     path = os.path.join(folder, name)
                     try:
-                        found.append((os.stat(path).st_mtime, path))
+                        info = os.stat(path)
+                        found.append((info.st_mtime_ns, path, info.st_size))
                     except OSError:
                         continue
-        for _, path in sorted(found)[: max(0, len(found) - self.keep)]:
+        size, count = sum(row[2] for row in found), len(found)
+        for _, path, length in sorted(found):
+            if count <= self.keep and size <= BYTE_BUDGET:
+                break
             try:
                 os.unlink(path)
+                size -= length
+                count -= 1
             except OSError:
                 pass
 

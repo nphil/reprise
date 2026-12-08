@@ -64,7 +64,7 @@
       if (opts.back && history.state?.reviewFrom === href) { history.back(); return; }
       if (opts.back) history.replaceState(null, '', href);
       else history.pushState({ reviewFrom: here }, '', href);
-      loadRoute();
+      loadRoute(opts.plan);
     });
     return link;
   }
@@ -108,7 +108,7 @@
   }
 
   async function api(path, body) {
-    const response = await fetch(API + path, body === undefined ? {} : {
+    const response = await fetch(API + path, body === undefined ? { signal: AbortSignal.timeout(60000) } : {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     let data = {};
@@ -323,7 +323,11 @@
       }
       if (plan.needs.length) {
         step('Check the suggested timings', viewLink('Review ' + plural(plan.needs.length, 'skip'), scopeHref(plan, '#review'),
-          { cls: 'lu-btn lu-primary', icon: 'eye' }));
+          { cls: 'lu-btn lu-primary', icon: 'eye', plan }));
+        const first = plan.needs[0];
+        if (!navigator.connection?.saveData) {
+          Clip.prefetch(first.media_version_id, first.start_ms); Clip.prefetch(first.media_version_id, first.end_ms);
+        }
       }
       if (plan.sure.length) {
         step('High-confidence suggestions', sendButton(plan, 'sure', !plan.needs.length, loadRoute), planDetails(plan, 'sure'));
@@ -341,7 +345,7 @@
         for (const item of candidates) {
           const li = el('li');
           li.append(viewLink(item.label + (item.title ? ' · ' + item.title : '') + ' · ' + KIND[item.kind],
-            scopeHref({ ...plan, episode: item.media_version_id, kind: item.kind }, '#fix'), { cls: 'lu-btn lu-quiet' }));
+            scopeHref({ ...plan, episode: item.media_version_id, kind: item.kind }, '#fix'), { cls: 'lu-btn lu-quiet', plan }));
           list.append(li);
         }
         details.append(list);
@@ -629,7 +633,7 @@
     return 'Plex’s current timing is unavailable. Keeping Plex unchanged won’t remove any existing skip.';
   }
 
-  async function loadRoute() {
+  async function loadRoute(openPlan) {
     const route = ++state.route;
     teardownClips();
     state.review = null;
@@ -663,7 +667,9 @@
     showView(manual ? 'review' : 'season');
     renderReviewWait('Loading ' + scope.show + ', Season ' + scope.season + '…', manual ? scope : null);
     try {
-      const plan = await api(seasonUrl(scope.show, scope.season));
+      // Going from the season straight into one of its skips needs no second library/Plex read.
+      const plan = manual && openPlan?.show === scope.show && openPlan.season === scope.season
+        ? openPlan : await api(seasonUrl(scope.show, scope.season));
       if (state.route !== route) return;
       renderNotice(plan.sending);
       const items = scope.episode
@@ -712,61 +718,7 @@
   function teardownClips() {
     const rv = state.review;
     if (!rv) return;
-    if (rv.jump) { rv.jump.reset(); rv.jump = null; }
     if (rv.clips) { rv.clips.start.destroy(); rv.clips.end.destroy(); rv.clips = null; }
-  }
-
-  function jumpPreview(rv, item, stage, clips) {
-    const toolbar = el('div', 'ap-jump-tools');
-    const play = button('Play the jump', { icon: 'play-fill' });
-    const caption = el('p', 'lu-cap lu-muted', 'Watch what plays before and after the skip.');
-    const status = el('p', 'ap-jump-status lu-muted'); status.setAttribute('role', 'status');
-    const video = el('video', 'ap-jump-video');
-    video.controls = true; video.playsInline = true; video.preload = 'none'; video.hidden = true;
-    video.setAttribute('aria-label', 'Skip preview');
-    toolbar.append(play, caption);
-    stage.append(toolbar, status, video);
-    let attempt = 0;
-    function reset(text = '') {
-      ++attempt;
-      const loaded = video.hasAttribute('src');
-      if (loaded) {
-        video.pause(); video.removeAttribute('src'); video.load();
-      }
-      video.hidden = true;
-      clips.hidden = false;
-      play.querySelector('span').textContent = 'Play the jump';
-      play.querySelector('.bi').className = 'bi bi-play-fill';
-      status.textContent = text;
-    }
-    function toggle() {
-      if (video.hasAttribute('src')) { reset(); return; }
-      const start = rv.clips.start.edge, end = rv.clips.end.edge;
-      if (start === 0 && end >= item.duration_ms) { reset('Jump preview unavailable: there’s no footage outside this skip.'); return; }
-      const mine = ++attempt;
-      for (const clip of Object.values(rv.clips)) clip.pause();
-      const params = new URLSearchParams({ start_ms: start, end_ms: end });
-      video.src = API + '/media/' + encodeURIComponent(item.media_version_id) + '/jump-preview?' + params;
-      status.textContent = 'Preparing preview…';
-      play.querySelector('span').textContent = 'Close preview';
-      play.querySelector('.bi').className = 'bi bi-x-lg';
-      video.play().catch(error => {
-        if (mine !== attempt) return;
-        if (error.name === 'NotAllowedError') { video.hidden = false; status.textContent = 'Use the video’s Play button.'; }
-        else reset('Jump preview unavailable. You can still check the timings below.');
-      });
-    }
-    play.addEventListener('click', toggle);
-    video.addEventListener('playing', () => {
-      if (!video.hasAttribute('src')) return;
-      video.hidden = false;
-      clips.hidden = !rv.adjusting;
-      status.textContent = '';
-    });
-    video.addEventListener('error', () => {
-      if (video.hasAttribute('src')) reset('Jump preview unavailable. You can still check the timings below.');
-    });
-    return { reset, toggle };
   }
 
   function renderReview() {
@@ -793,9 +745,9 @@
     const fill = el('i'); fill.style.width = (rv.index / total) * 100 + '%'; bar.append(fill);
 
     const help = el('div', 'lu-panel ap-keys'); help.id = 'apKeys'; help.hidden = true;
-    for (const [key, what] of [['S', 'Approve skip'], ['K', 'Keep Plex unchanged'], ['A', 'Adjust timings'], ['Space', 'Play the jump or the selected edge while editing'],
-      ['1 2', 'Pick the start or end'], ['← →', 'Move that edge by 1 second'], ['C', 'Snap the edge to a cut'],
-      ['U', 'Undo the last choice'], ['Esc', 'Back to season']]) {
+    for (const [key, what] of [['S', 'Approve skip'], ['K', 'Keep Plex unchanged'], ['A', 'Open full timeline'], ['Space', 'Play the selected edge'],
+      ['1 2', 'Pick the start or end'], ['← →', 'Move by 0.5 s (Shift: 2 s)'], ['C', 'Snap forward to the next cut'],
+      ['M', 'Approve all matching skips (when offered)'], ['U', 'Undo the last choice'], ['Esc', 'Back to season']]) {
       help.append(el('kbd', 'lu-kbd', key), el('span', 'lu-muted', what));
     }
 
@@ -809,31 +761,33 @@
     badges.append(el('span', 'lu-badge lu-acc', KIND[item.kind]));
     const sure = el('span', 'lu-badge ' + mark.tone); sure.append(icon(mark.mark), mark.text);
     badges.append(sure);
-    if (item.how_sure && item.source !== 'Reprise') badges.append(el('span', 'lu-cap lu-muted', item.source));
+    if (item.source && item.source !== 'Reprise') badges.append(el('span', 'lu-cap lu-muted', item.source));
     head.append(heading, badges);
     card.append(head);
-    if (item.reason) {
-      const why = el('details', 'ap-reason');
-      why.append(el('summary', null, 'Why this skip?'), el('p', 'lu-muted', item.reason));
-      card.append(why);
-    }
+    const batch = matching(rv);
+    if (batch) card.append(batchPanel(item, batch));
 
-    const jump = el('div', 'ap-jump');
-    card.append(jump);
     const clips = el('div', 'ap-clips');
     const boxes = {};
-    for (const [side, title] of [['start', 'Skip starts'], ['end', 'Skip ends']]) {
+    for (const [side, title] of [['start', 'Skip starts here'], ['end', endOf(item) === item.duration_ms ? 'Episode ends here' : 'Playback resumes here']]) {
       const box = el('div', 'ap-edge'); box.dataset.side = side;
       box.append(el('span', 'lu-h ap-edge-title', title));
       boxes[side] = el('div'); box.append(boxes[side]);
       box.addEventListener('focusin', () => pick(side));
       box.addEventListener('pointerdown', () => pick(side));
-      box.addEventListener('click', event => {
-        if (event.target.closest('.lu-clip-play')) rv.jump.reset();
-      }, { capture: true });
       clips.append(box);
     }
     card.append(clips);
+    const controls = el('div', 'ap-boundary-controls');
+    const switcher = el('div', 'lu-seg'); switcher.setAttribute('role', 'group'); switcher.setAttribute('aria-label', 'Choose a timing to move');
+    for (const side of ['start', 'end']) {
+      const control = el('button', null, 'Move ' + side); control.type = 'button'; control.dataset.edge = side;
+      control.addEventListener('click', () => pick(side)); switcher.append(control);
+    }
+    controls.append(switcher); card.append(controls);
+    if (item.reason) card.append(el('p', 'ap-reason lu-muted', item.reason));
+    if (item.agreement?.length) card.append(el('p', 'lu-cap lu-muted', 'Agree: ' + item.agreement.join(', ')));
+    if (item.dissent?.length) card.append(el('p', 'lu-cap lu-muted', 'Different timing: ' + item.dissent.join(', ')));
     const note = el('p', 'lu-cap lu-muted ap-plex');
     note.append(icon('info-circle'), plexNote(item));
     card.append(note);
@@ -856,18 +810,25 @@
     reviewEl.replaceChildren(top, bar, help, card, tray);
 
     const make = (side, edge, originalMs, label) => Clip.create(boxes[side], {
-      mediaId: item.media_version_id, durationMs: item.duration_ms, edgeMs: edge, originalMs, label,
-      onChange: () => { rv.jump.reset(); pick(side); fit(); paintTimes(); },
+      side, mediaId: item.media_version_id, durationMs: item.duration_ms, edgeMs: edge, originalMs, label,
+      controls, onChange: () => { fit(); paintTimes(); },
     });
     rv.clips = { start: make('start', startOf(item), item.start_ms, 'Skip starts'), end: make('end', endOf(item), item.end_ms, 'Skip ends') };
-    rv.jump = jumpPreview(rv, item, jump, clips);
     fit();
     pick(rv.active);
     paintTimes();
     if (rv.adjusting) for (const clip of Object.values(rv.clips)) clip.edit(true);
     heading.focus({ preventScroll: true });
     const next = rv.items[rv.index + 1];
-    if (next) { Clip.prefetch(next.media_version_id, startOf(next)); Clip.prefetch(next.media_version_id, endOf(next)); }
+    if (next) {
+      Clip.prefetch(next.media_version_id, startOf(next)); Clip.prefetch(next.media_version_id, endOf(next));
+      // After this skip's own videos had a head start, have the server make the next skip's ready.
+      clearTimeout(rv.warmTimer);
+      rv.warmTimer = setTimeout(() => {
+        if (state.review !== rv || rv.items[rv.index + 1] !== next) return;
+        Clip.warm(next.media_version_id, startOf(next)); Clip.warm(next.media_version_id, endOf(next));
+      }, 2500);
+    }
   }
 
   /* The start can't pass the end, nor the end the start: each clip learns the other's limit. */
@@ -883,6 +844,10 @@
     if (!rv) return;
     rv.active = side;
     for (const box of reviewEl.querySelectorAll('.ap-edge')) box.classList.toggle('is-active', box.dataset.side === side);
+    for (const side of ['start', 'end']) {
+      rv.clips[side].select(side === rv.active);
+      reviewEl.querySelector('[data-edge="' + side + '"]').setAttribute('aria-pressed', String(side === rv.active));
+    }
   }
   function paintTimes() {
     const rv = state.review, node = $('apTimes');
@@ -891,12 +856,12 @@
     node.replaceChildren();
     const one = (ms, moved) => el('span', moved ? 'lu-acc' : null, fmt(ms));
     node.append(one(start, start !== item.start_ms), ' → ', one(end, end !== item.end_ms), ' · ' + length(end - start));
+    reviewEl.querySelector('[data-side="end"] .ap-edge-title').textContent = end === item.duration_ms ? 'Episode ends here' : 'Playback resumes here';
   }
 
   function setAdjusting(on) {
     const rv = state.review;
     if (!rv || rv.busy || !rv.clips) return;
-    rv.jump.reset();
     rv.adjusting = on;
     for (const clip of Object.values(rv.clips)) clip.edit(on);
     if (!on) for (const clip of Object.values(rv.clips)) clip.pause();
@@ -938,6 +903,91 @@
       toast(error.message, { tone: 'bad' });
     } finally {
       if (state.review === rv) { rv.busy = false; reviewEl.classList.remove('is-busy'); }
+    }
+  }
+
+  /* The rest of the season follows the pattern once two skips of this kind were approved exactly as suggested and
+   * every remaining one has the same source and the same length (to 1.5 s). One changed or kept skip ends the offer. */
+  function matching(rv) {
+    const item = rv.items[rv.index], len = i => i.end_ms - i.start_ms;
+    const done = rv.history.filter(h => h.item.kind === item.kind);
+    const clean = done.filter(h => h.decision === 'skip' && h.item.edit.start_ms === h.item.start_ms && h.item.edit.end_ms === h.item.end_ms);
+    if (clean.length < 2 || clean.length !== done.length) return null;
+    const lengths = clean.map(h => len(h.item)).sort((a, b) => a - b), usual = lengths[lengths.length >> 1];
+    const fits = i => i.kind === item.kind && i.source === item.source && !i.dissent?.length && Math.abs(len(i) - usual) <= 1500;
+    if (!clean.every(h => fits(h.item))) return null;
+    const rest = rv.items.slice(rv.index).filter(fits);
+    return rest.length > 1 && rest.includes(item) ? { rest, usual, approved: clean.length } : null;
+  }
+
+  function batchPanel(item, batch) {
+    const kind = KIND[item.kind].toLowerCase(), many = kind === 'credits' ? 'credits skips' : kind + 's';
+    const panel = el('section', 'ap-batch');
+    panel.append(el('h3', 'lu-h', plural(batch.rest.length, 'more ' + kind + ' skip') + ' match the ' + batch.approved + ' you approved'));
+    panel.append(el('p', 'lu-cap lu-muted', 'Same source and same length (' + fmt(batch.usual) + ').'));
+    const list = el('ul', 'ap-batch-list');
+    for (const other of batch.rest) {
+      const row = el('li');
+      row.append(el('span', 'lu-cap', other.label));
+      for (const at of [other.start_ms, other.end_ms]) {
+        const img = el('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
+        img.src = Clip.frameUrl(other.media_version_id, at);
+        img.addEventListener('error', () => img.classList.add('is-missing'), { once: true });
+        row.append(img);
+      }
+      row.append(el('span', 'lu-cap lu-muted lu-num', fmt(other.start_ms, true) + ' to ' + fmt(other.end_ms, true)));
+      list.append(row);
+    }
+    const approve = el('button', 'lu-btn', 'Approve all ' + batch.rest.length + ' matching ' + many);
+    approve.type = 'button'; approve.dataset.act = 'batch';
+    approve.addEventListener('click', () => approveMatching(batch.rest));
+    const sheet = el('details', 'ap-batch-sheet');
+    sheet.append(el('summary', null, 'Compare them at a glance'),
+      el('p', 'lu-cap lu-muted', 'Left: where the skip starts. Right: where playback resumes.'), list);
+    panel.append(approve, sheet);
+    return panel;
+  }
+
+  /* Approve each matching skip as suggested: the same request, revision check and Undo as one-by-one, nothing sent to Plex. */
+  async function approveMatching(rest) {
+    const rv = state.review;
+    if (!rv || rv.busy) return;
+    const picked = new Set(rest), later = rv.items.slice(rv.index).filter(i => !picked.has(i));
+    rv.items.splice(rv.index, rv.items.length - rv.index, ...rest, ...later);
+    rv.busy = true;
+    reviewEl.classList.add('is-busy');
+    let done = 0, problem = null;
+    try {
+      for (const item of rest) {
+        const answer = await api('/approvals/decide', {
+          media_version_id: item.media_version_id, expected_revision: rv.revs.get(item.media_version_id), kind: item.kind,
+          decision: 'skip', start_ms: item.start_ms, end_ms: item.end_ms,
+        });
+        if (state.review !== rv) return;
+        rv.revs.set(item.media_version_id, answer.revision);
+        item.edit = { start_ms: item.start_ms, end_ms: item.end_ms };
+        rv.history.push({ index: rv.index, item, decision: 'skip', undo: answer.undo });
+        rv.index += 1; done += 1;
+      }
+    } catch (error) {
+      problem = error;
+    } finally {
+      if (state.review === rv) { rv.busy = false; reviewEl.classList.remove('is-busy'); }
+    }
+    if (state.review !== rv) return;
+    rv.active = 'start';
+    const undo = () => { if (state.review === rv) undoMany(done); };
+    if (!problem) toast(plural(done, 'skip') + ' approved. Nothing sent to Plex.', { undo, ms: 12000 });
+    else toast((done ? plural(done, 'skip') + ' approved, then it stopped. ' : '') + problem.message, { tone: 'bad', undo: done ? undo : null });
+    if (problem?.status === 409) loadRoute(); else renderReview();
+  }
+
+  async function undoMany(count) {
+    const rv = state.review;
+    for (let i = 0; i < count && state.review === rv && rv.history.length; i += 1) {
+      const before = rv.history.length;
+      await undoLast();
+      if (state.review !== rv || rv.history.length === before) return;
     }
   }
 
@@ -1034,20 +1084,20 @@
     } else if (key === 's' || key === 'k') {
       if (event.repeat) return;   // a held key must never approve several in a row
       decide(key === 's' ? 'skip' : 'keep');
+    } else if (key === 'm') {
+      if (event.repeat) return;
+      reviewEl.querySelector('[data-act="batch"]')?.click();
     } else if (key === 'a') {
       if (event.repeat) return;
       setAdjusting(!rv.adjusting);
     } else if (key === ' ') {
       if (from.closest && from.closest('button, a, summary')) return;
-      if (rv.adjusting && rv.clips) {
-        rv.jump.reset();
-        rv.clips[rv.active].toggle();
-      } else rv.jump?.toggle();
+      rv.clips?.[rv.active].toggle();
     } else if (key === '1' || key === '2') {
       pick(key === '1' ? 'start' : 'end');
-    } else if ((key === 'ArrowLeft' || key === 'ArrowRight') && rv.adjusting && rv.clips) {
-      rv.clips[rv.active].nudge((key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 100 : 1000));
-    } else if (key === 'c' && rv.adjusting && rv.clips) {
+    } else if ((key === 'ArrowLeft' || key === 'ArrowRight') && rv.clips) {
+      rv.clips[rv.active].nudge((key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 2000 : 500));
+    } else if (key === 'c' && rv.clips) {
       rv.clips[rv.active].snap();
     } else if (key === '?') {
       const toggle = reviewEl.querySelector('[data-act="keys"]');

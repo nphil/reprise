@@ -13,6 +13,7 @@ import io
 import itertools
 import json
 import re
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Page, Route
@@ -21,6 +22,7 @@ from ._mocks import _fulfill_json
 
 DURATION = 1_320_000
 TOLERANCE_MS = 1500
+_CLIP = Path(__file__).resolve().parents[2] / "media_preview_generator/gpu/assets/test_video.mp4"
 
 EPISODES = {  # media id -> (show, season, episode number, title)
     "v201": ("Community", 2, 1, "Anthropology 101"),
@@ -145,7 +147,8 @@ class ApprovalsApi:
         self.plex = {"status": "read", "message": None}
         self._ids = itertools.count(1)
         page.route(
-            re.compile(r".*/api/reprise/(approvals|media/[^/?]+/(frame|strip|cuts|stream))(/|\?|$)"), self._handle
+            re.compile(r".*/api/reprise/(approvals|media/[^/?]+/(frame|strip|cuts|stream|boundary))(/|\?|$)"),
+            self._handle,
         )
 
     # -- what the tests look at ---------------------------------------------------------------------------------
@@ -212,6 +215,8 @@ class ApprovalsApi:
         if what == "cuts":
             low, high = int(query.get("start_ms", 0)), int(query.get("end_ms", DURATION))
             return 200, "application/json", json.dumps({"cuts": [t for t in self.cuts if low <= t <= high]}).encode()
+        if what == "boundary":
+            return 200, "video/mp4", _CLIP.read_bytes()
         return 404, "application/json", b'{"error": "Not found"}'
 
     # -- the queue ----------------------------------------------------------------------------------------------

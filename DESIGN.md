@@ -16,7 +16,7 @@ The inherited upstream pages keep their layouts. `reprise-shell.css`, loaded las
 
 ### The primary flow
 
-Start with episodes grouped by season. Open an actionable season for review, or select an episode to inspect and correct it. Only an open episode requests its picture. During review, play the actual jump, adjust either edge, or leave Plex unchanged. The exact-skip editor also previews unsaved times, including when no suggestion is waiting. Analysis, approval and publication remain separate; a link or a preview never writes to Plex.
+Start with episodes grouped by season. Open an actionable season for review, or select an episode to inspect and correct it. Review compares the two edges of one skip; each plays independently. The Library’s exact-skip editor also previews unsaved times, including when no suggestion is waiting. Analysis, approval and publication remain separate; a link or a preview never writes to Plex.
 
 ### The Setup guide
 
@@ -44,7 +44,7 @@ Whatever one click did lands in a tray with **Undo**. Undo (`POST /api/reprise/a
 
 **Phone alerts.** `reprise/nudges.py` (`Notifier`, run by the automatic work after the senders) sends one ntfy message per season with an "Approve & send N" button, and one batched "Reprise sent ... automatically" message with "Undo". At most 3 an hour, quiet hours 22:00-08:00, and a season is told about again only when something new waits. A button's address carries an HMAC token (the webhook secret, one action, a server-stored list of episodes, a single-use nonce, 6 hours) and needs no sign-in or CSRF token: approving touches only the listed episodes that are still sure, so rotating the webhook secret ends every outstanding button.
 
-Review shows one skip at a time. **Play the jump** requests an actual short video on demand, using the current edges. The timing controls show where playback leaves and resumes. **Approve skip** records the decision; **Keep Plex unchanged** does not delete a Plex marker. Adjust offers one-second nudges, finer keyboard steps, and **Snap to cut**. Decisions carry the revision the owner saw: if it changed, the server refuses the outdated choice. Every decision has Undo. On phones the same actions stay within reach without changing their meaning.
+Review shows one skip at a time. **Skip starts here** and **Playback resumes here** each show and play both sides of that moment. An end at the file boundary says **Episode ends here**. The reason and available agreement or disagreement are visible without a disclosure. One shared toolbar follows **Move start** or **Move end**: ±0.5 s, ±2 s, the next scene cut and Reset. **Adjust timings** reveals nearby pictures and an episode-wide seek control. **Approve skip** records the decision; **Keep Plex unchanged** rejects the suggestion, not an existing Plex marker. Both advance and have Undo. Stale revisions are refused. After two unchanged approvals of one kind, the card offers the season’s other skips with the same source and length (to 1.5 s) together, behind an optional at-a-glance sheet of their two pictures; one changed or kept skip ends the offer, and Undo takes all of them back.
 
 ### Themes
 
@@ -52,7 +52,7 @@ Review shows one skip at a time. **Play the jump** requests an actual short vide
 
 ### The picture clip
 
-`reprise-clip.js` (`RepriseClip`) is one reusable piece for "look at this moment": a still of the time, a play button for a few seconds around it, a strip of pictures with a draggable marker, nudge buttons and Snap to cut. It reads `GET /api/reprise/media/<id>/frame`, `/strip` (one JPEG of several frames, so a strip is one request) and `/cuts`, and plays `/stream`, falling back to a short preview when the file will not play in the browser. Pictures are cut by FFmpeg (`reprise/frames.py`), a couple at a time at low priority, and kept in a small cache folder. The Library review does not use it yet; it was made for this screen and should be the one component any other "pick a time" screen reuses.
+`reprise-clip.js` presents a still immediately and loads a short H.264/AAC window behind it (not with Save-Data), so Play starts at once; the next skip’s windows are requested while the current one is open. Seeking inside a loaded window stays in the browser. The two players share one set of editing controls; only one plays sound. Window starts line up on a four-second grid so adjacent edits reuse the same small files. An analysis queues its proposed boundaries on one low-priority worker, which waits during processing pauses and writes only to Reprise's own bounded caches. Older analyses and evicted windows remain reviewable on demand.
 
 ## Library behavior
 

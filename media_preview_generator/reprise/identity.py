@@ -8,9 +8,11 @@ cache and the array a new inode, all without touching the content. A real replac
 the size or the modification time, and those still start a new generation.
 """
 
+import contextlib
 import hashlib
 import json
 import os
+import threading
 
 from .models import MediaVersion
 
@@ -45,6 +47,33 @@ def media_version(path: str, duration_ms: int, stream_signature: str, *, digest:
     )
 
 
+_look = threading.local()
+
+
+@contextlib.contextmanager
+def one_look():
+    """Within the block this thread examines each file once.
+
+    A season's review asks about the same few files hundreds of times (every result re-checks its references), and each
+    look is several system calls. While an analysis runs in the same process every one of them waits its turn again, so
+    a 2 s read took 25 s. The block is one read of a few seconds; nothing is remembered after it.
+    """
+    _look.seen = {}
+    try:
+        yield
+    finally:
+        _look.seen = None
+
+
+def _once(key, look):
+    seen = getattr(_look, "seen", None)
+    if seen is None:
+        return look()
+    if key not in seen:
+        seen[key] = look()
+    return seen[key]
+
+
 def currency(version: MediaVersion) -> str | None:
     """None while the file at the recorded path is the file that was read; otherwise why not.
 
@@ -52,6 +81,10 @@ def currency(version: MediaVersion) -> str | None:
     ``"unreachable"``: the path can't be read right now (storage not mounted, an I/O error, permissions).
     ``"moved"``: the path now resolves somewhere else. ``"changed"``: the size or modification time differs.
     """
+    return _once((version.canonical_path, version.size_bytes, version.mtime_ns), lambda: _currency(version))
+
+
+def _currency(version):
     try:
         st = os.stat(version.canonical_path)
     except (FileNotFoundError, NotADirectoryError):
@@ -72,6 +105,10 @@ def is_current(version: MediaVersion) -> bool:
 def same_file(left: MediaVersion, right: MediaVersion) -> bool:
     """Whether two current versions are one file on disk right now (a hard link, or the same path twice): the live
     device and inode, compared at the same moment, since the recorded ones may predate a reboot or a mover pass."""
+    return _once((left.canonical_path, right.canonical_path), lambda: _same_file(left, right))
+
+
+def _same_file(left, right):
     try:
         return os.path.samefile(left.canonical_path, right.canonical_path)
     except OSError:

@@ -21,7 +21,7 @@ from loguru import logger
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
 from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
-from . import artwork, chapters, consensus, jump_preview, patterns, recovery, scan_cache
+from . import artwork, boundary, chapters, consensus, jump_preview, patterns, recovery, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .identity import currency, media_version
 from .models import (
@@ -479,6 +479,10 @@ class RepriseService:
         self._show_ids = {}
         self._resume_stop = threading.Event()
         self._frames = None  # the reader of stills and cuts for the approval screen, made on first use
+        self._boundary_cache = None
+        self._warm_lock = threading.Lock()
+        self._warm_queue = collections.deque(maxlen=256)
+        self._warming = False
 
     def set_writes_enabled(self, enabled):
         if type(enabled) is not bool or self.publisher is None:
@@ -1123,6 +1127,54 @@ class RepriseService:
         except BaseException:
             os.close(fd)
             raise
+
+    def boundary_video(self, media_version_id, start):
+        file, version = self.open_stream(media_version_id)
+        with file:
+            with self._warm_lock:
+                if self._boundary_cache is None:
+                    directory = os.path.join(self.job_manager.config_dir, "reprise-boundaries")
+                    self._boundary_cache = boundary.BoundaryCache(directory)
+            return self._boundary_cache.open(file, version, start, ffmpeg_binary())
+
+    def _warm_after_analysis(self, media_id):
+        """Preview work is expendable, independent of a finished result, and serial across episodes."""
+        with self._warm_lock:
+            if media_id not in self._warm_queue:
+                self._warm_queue.append(media_id)
+            if not self._warming:
+                self._warming = True
+                threading.Thread(target=self._warm_reviews, name="review-previews", daemon=True).start()
+
+    def _warm_reviews(self):
+        from .approvals import _decisions
+
+        while True:
+            with self._warm_lock:
+                if not self._warm_queue or is_shutting_down():
+                    self._warming = False
+                    return
+                mid = self._warm_queue.popleft()
+            try:
+                with boundary.background():
+                    frames, version = self.picture_source(mid)
+                    items = _decisions(mid, {}, self.store.get_result(mid), version.duration_ms)
+                    for edge in dict.fromkeys(item[k] for item in items for k in ("start_ms", "end_ms")):
+                        start = boundary.origin(edge)
+                        for part in ("picture", "strip", "video"):
+                            while self._processing_paused() and not is_shutting_down():
+                                time.sleep(2)
+                            if is_shutting_down():
+                                break
+                            if part == "picture":
+                                frames.still(version, edge, 480)
+                            elif part == "strip":
+                                count = min(6, (version.duration_ms - start + 1999) // 2000)
+                                frames.strip(version, start, 2000, count, 120)
+                            else:
+                                self.boundary_video(mid, start).close()
+            except Exception:
+                logger.exception("Could not warm the review previews for {}", mid)
 
     def jump_preview(self, media_version_id, start_ms, end_ms):
         """Render the skip on demand, using the same authorized file handle as playback."""
@@ -2605,6 +2657,8 @@ class RepriseService:
                         recorded_failure = True
                         self.job_manager.cancel_job(job_id)
                         return
+                    if getattr(self, "autopilot", None) is not None:
+                        self._warm_after_analysis(mid)
             except Exception:
                 if is_shutting_down():
                     stop_here(aid, mid)

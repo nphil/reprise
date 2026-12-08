@@ -4,6 +4,7 @@ import json
 import shutil
 import struct
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from flask import Flask
@@ -40,7 +41,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr("media_preview_generator.web.auth.session_epoch", lambda: "jump-preview-test")
     markers = MarkerStore(str(tmp_path / "markers.db"))
     store = RepriseStore(markers)
-    service = reprise_service.RepriseService(store, registry, None)
+    service = reprise_service.RepriseService(store, registry, SimpleNamespace(config_dir=str(tmp_path)))
     flask_app = Flask(__name__)
     flask_app.secret_key = "throwaway"
     flask_app.register_blueprint(create_reprise_blueprint(service))
@@ -221,3 +222,62 @@ def test_busy_and_timed_out_encodes_fail_without_holding_a_slot(app, tmp_path, m
     monkeypatch.setattr(jump_preview.subprocess, "run", timeout)
     for _ in range(3):
         assert owner.get(url).status_code == 404
+
+
+def test_seekable_boundary_reuses_bytes_and_rejects_replaced_media(app, make_video, monkeypatch):
+    from media_preview_generator.reprise.boundary import BoundaryCache
+
+    owner, register = app
+    path, streams, ffmpeg = make_video()
+    url = register(path, streams).replace("jump-preview", "boundary") + "?start_ms=4000"
+    assert owner.application.test_client().get(url).status_code == 401
+    clip = owner.get(url)
+    assert clip.status_code == 200
+    frames = _frames(ffmpeg, clip.data)
+    assert min(frames) >= 31 and max(frames) == 47  # starts at four seconds of the source, not its previous keyframe
+    pcm = _run(ffmpeg, "-v", "error", "-i", "pipe:0", "-vn", "-f", "s16le", "pipe:1", data=clip.data)
+    assert max(abs(sample) for (sample,) in struct.iter_unpack("<h", pcm)) > 1500  # default audio, not the silent track
+    monkeypatch.setattr(BoundaryCache, "_encode", lambda *a: pytest.fail("a seek must not re-encode the file"))
+    piece = owner.get(url, headers={"Range": "bytes=20-39"})
+    assert piece.status_code == 206 and piece.data == clip.data[20:40]
+    path.write_bytes(b"replacement")
+    assert owner.get(url).status_code == 404
+
+
+def test_boundary_budget_evicts_the_least_recently_reviewed(tmp_path):
+    import os
+
+    from media_preview_generator.reprise.boundary import BoundaryCache
+
+    cache = BoundaryCache(tmp_path, budget=12)
+    for i, stamp in enumerate((100, 103, 102)):
+        path = tmp_path / f"{i}.mp4"
+        path.write_bytes(b"123456")
+        os.utime(path, (stamp, stamp))
+    cache._prune()
+    assert {p.name for p in tmp_path.iterdir()} == {"1.mp4", "2.mp4"}
+
+
+def test_only_previews_made_ahead_of_time_run_at_low_priority():
+    from media_preview_generator.reprise import boundary
+
+    assert boundary.polite() == []  # a person is waiting for this one
+    with boundary.background():
+        assert boundary.polite()[1:] == ["-n", "19"]
+    assert boundary.polite() == []
+
+
+def test_one_look_remembers_a_file_only_inside_its_block(tmp_path):
+    from types import SimpleNamespace
+
+    from media_preview_generator.reprise import identity
+
+    path = tmp_path / "episode.mkv"
+    path.write_bytes(b"12345")
+    info = path.stat()
+    version = SimpleNamespace(canonical_path=str(path), size_bytes=info.st_size, mtime_ns=info.st_mtime_ns)
+    with identity.one_look():
+        assert identity.is_current(version)
+        path.unlink()
+        assert identity.is_current(version)  # the same read never looks twice
+    assert identity.currency(version) == "missing"  # the next read looks again

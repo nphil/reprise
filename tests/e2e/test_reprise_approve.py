@@ -313,13 +313,13 @@ def test_review_one_by_one_with_the_keyboard(authed_page: Page, app_url: str, er
     expect(page.locator("#apTimes")).to_have_text("20:40 → 22:00 · 1 min 20 s")
     expect(page.locator(".ap-choose")).to_contain_text("Credits skip")
 
-    # A opens the nudge controls; the arrow keys move the picked time by a second
-    page.keyboard.press("a")
-    expect(choose(page, "Adjust timings")).to_have_attribute("aria-pressed", "true")
-    expect(page.get_by_role("button", name="Skip starts: 1 second later")).to_be_visible()
+    # Nudge twice without opening the full timeline.
+    expect(page.get_by_role("button", name="Skip starts: 0.5 seconds later")).to_be_visible()
+    expect(choose(page, "Adjust timings")).to_have_attribute("aria-pressed", "false")
+    page.get_by_role("button", name="Skip starts: 0.5 seconds later").click()
     page.keyboard.press("ArrowRight")
     expect(page.locator("#apTimes")).to_have_text("20:41 → 22:00 · 1 min 19 s")
-    expect(card.locator(".lu-clip").first).to_contain_text("20:41 · was 20:40")
+    expect(card.locator(".ap-edge-editor:visible")).to_contain_text("20:41 · was 20:40")
 
     page.keyboard.press("s")
     expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
@@ -365,6 +365,8 @@ def test_review_buttons_decide_and_the_back_button_leaves(authed_page: Page, app
     choose(page, "Keep Plex unchanged").click()
     expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
     assert [(p["kind"], p["decision"]) for p in api.posts("/approvals/decide")] == [("credits", "keep")]
+    # Opening the review from the season it was read for asks the server nothing more.
+    assert len([1 for _m, path, _q, _b in api.calls if path == "/approvals/season"]) == 1
 
     credits = next(s for s in api.spans if s["mid"] == "v203" and s["kind"] == "credits")
     assert credits["plex"] == (1_250_000, 1_320_000)
@@ -384,7 +386,7 @@ def test_undo_brings_back_the_choice_you_made(authed_page: Page, app_url: str) -
     api = open_page(page, app_url)
     start_review(page)
 
-    page.keyboard.press("a")
+    page.get_by_role("button", name="Skip starts: 0.5 seconds later").click()
     page.keyboard.press("ArrowRight")
     page.keyboard.press("s")
     expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
@@ -421,16 +423,16 @@ def test_a_held_key_decides_only_once(authed_page: Page, app_url: str) -> None:
 @pytest.mark.e2e
 def test_snapping_to_a_cut_moves_the_picked_time(authed_page: Page, app_url: str) -> None:
     page = authed_page
-    open_page(page, app_url)
+    open_page(page, app_url, cuts=[33_000, 35_000, 36_000])
     start_review(page)
-    choose(page, "Keep Plex unchanged").click()  # on to the intro: 0:02 to 0:34, cuts at 0:31, 0:32 and 0:33
+    choose(page, "Keep Plex unchanged").click()
     expect(page.locator("#apTimes")).to_have_text("0:02 → 0:34 · 32 s")
 
     page.keyboard.press("a")
     page.keyboard.press("2")  # the end
     page.keyboard.press("c")
-    expect(page.locator("#apTimes")).to_have_text("0:02 → 0:33 · 31 s")
-    expect(page.locator(".lu-strip[data-state='ready']").first).to_be_visible()
+    expect(page.locator("#apTimes")).to_have_text("0:02 → 0:35 · 33 s")
+    expect(page.locator(".ap-edge-editor:visible .lu-strip[data-state='ready']")).to_be_visible()
 
 
 @pytest.mark.e2e
@@ -483,7 +485,8 @@ def test_direct_fix_opens_the_exact_episode_and_kind_in_edit_mode(authed_page: P
     expect(page.get_by_role("heading", name="S02E01 · Anthropology 101")).to_be_visible()
     expect(page.locator(".ap-top")).to_contain_text("Skip 1 of 1")
     expect(choose(page, "Adjust timings")).to_have_attribute("aria-pressed", "true")
-    page.get_by_role("button", name="Skip ends: 1 second earlier").click()
+    page.get_by_role("button", name="Move end", exact=True).click()
+    page.get_by_role("button", name="Skip ends: 2 seconds earlier").click()
     choose(page, "Approve skip").click()
     expect(page.get_by_role("heading", name="Episode review complete")).to_be_visible()
     assert api.posts("/approvals/decide") == [
@@ -493,12 +496,12 @@ def test_direct_fix_opens_the_exact_episode_and_kind_in_edit_mode(authed_page: P
             "decision": "skip",
             "expected_revision": 1,
             "start_ms": 0,
-            "end_ms": 31_000,
+            "end_ms": 30_000,
         }
     ]
     assert api.posts("/approvals/send") == []
     page.get_by_role("button", name="Undo the last choice").click()
-    expect(page.locator("#apTimes")).to_have_text("0:00 → 0:31 · 31 s")
+    expect(page.locator("#apTimes")).to_have_text("0:00 → 0:30 · 30 s")
     expect(choose(page, "Adjust timings")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("link", name="Back to season").click()
     expect(page).to_have_url(re.compile(r"\?show=Community&season=2$"))
@@ -518,7 +521,7 @@ def test_direct_fix_without_a_pending_skip_links_to_the_exact_library_episode(au
 
 
 @pytest.mark.e2e
-def test_jump_playback_requests_the_edited_edges_on_demand(authed_page: Page, app_url: str) -> None:
+def test_boundary_playback_and_local_nudging_without_opening_adjust(authed_page: Page, app_url: str) -> None:
     page = authed_page
     ApprovalsApi(page)
     clip = Path(__file__).resolve().parents[2] / "media_preview_generator/gpu/assets/test_video.mp4"
@@ -528,36 +531,36 @@ def test_jump_playback_requests_the_edited_edges_on_demand(authed_page: Page, ap
         requests.append(route.request.url)
         route.fulfill(path=clip, content_type="video/mp4")
 
-    page.route(re.compile(r"/jump-preview\?"), preview)
-    page.goto(f"{app_url}/reprise/approve?show=Community&season=2&episode_id=v203&kind=intro#fix")
-    expect(page.get_by_role("button", name="Play the jump")).to_be_visible()
-    video = page.locator(".ap-jump-video")
-    expect(video).to_be_hidden()
-    assert requests == []
-    page.get_by_role("button", name="Skip ends: 1 second earlier").click()
-    page.get_by_role("button", name="Play the jump").click()
+    page.route(re.compile(r"/boundary\?"), preview)
+    page.goto(f"{app_url}/reprise/approve?show=Community&season=2&episode_id=v203&kind=intro")
+    expect(page.get_by_text("Playback resumes here")).to_be_visible()
+    video = page.locator('[data-side="start"] video')
+    expect(video).to_be_visible()  # both edges load their short video without being asked
+    page.get_by_role("button", name="Play around skip starts").click()
     expect(video).to_be_visible()
-    expect(video).to_have_js_property("controls", True)
-    assert "/media/v203/jump-preview?start_ms=2000&end_ms=33000" in requests[0]
-    page.get_by_role("button", name="Skip ends: 1 second later").click()
-    expect(video).to_be_hidden()
-    expect(page.get_by_role("button", name="Play the jump")).to_be_visible()
+    expect(video).to_have_js_property("muted", False)
+    page.get_by_role("button", name="Skip starts: 0.5 seconds earlier").click()
+    expect(page.locator("#apTimes")).to_contain_text("0:01.5 → 0:34")
+    expect(video).to_have_js_property("paused", True)
+    expect(video).to_be_visible()
+    assert set(url.split("?")[1] for url in requests) == {"start_ms=0", "start_ms=28000"}
+    expect(choose(page, "Adjust timings")).to_have_attribute("aria-pressed", "false")
 
 
 @pytest.mark.e2e
-def test_jump_preview_failure_does_not_claim_playback(authed_page: Page, app_url: str) -> None:
+def test_boundary_preview_failure_leaves_the_other_edge_and_actions_available(authed_page: Page, app_url: str) -> None:
     page = authed_page
     ApprovalsApi(page)
     page.route(
-        re.compile(r"/jump-preview\?"), lambda route: route.fulfill(status=503, body="Video temporarily unavailable")
+        re.compile(r"/boundary\?"), lambda route: route.fulfill(status=503, body="Video temporarily unavailable")
     )
     page.goto(f"{app_url}/reprise/approve?show=Community&season=2&episode_id=v203&kind=intro")
-    page.get_by_role("button", name="Play the jump").click()
-    expect(page.locator(".ap-jump-status")).to_have_text(
-        "Jump preview unavailable. You can still check the timings below."
-    )
-    expect(page.locator(".ap-jump-video")).to_be_hidden()
-    expect(choose(page, "Adjust timings")).to_be_visible()
+    page.get_by_role("button", name="Play around skip ends").click()
+    end = page.locator('[data-side="end"]')
+    expect(end.get_by_text("Video unavailable. Check the picture or tap Play to retry.")).to_be_visible()
+    expect(page.locator('[data-side="end"] video')).to_be_hidden()
+    expect(page.get_by_role("button", name="Play around skip starts")).to_be_visible()
+    expect(choose(page, "Approve skip")).to_be_enabled()
 
 
 @pytest.mark.e2e
@@ -578,6 +581,63 @@ def test_recent_changes_link_focuses_activity_and_keeps_undo_reachable(authed_pa
 
 
 @pytest.mark.e2e
+def test_matching_skips_are_offered_together_after_two_approvals_and_undone_together(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    why = "The chapter list marks this as the intro."
+    spans = [
+        span(f"v20{n}", "intro", "needs", 1_000 * n, 1_000 * n + 32_000, "medium", "chapters", why) for n in range(1, 5)
+    ]
+    api = open_page(page, app_url, spans=spans)
+    open_season(page)
+    page.get_by_role("link", name="Review 4 skips", exact=True).click()
+    expect(page.locator(".ap-card")).to_be_visible()
+
+    page.keyboard.press("s")
+    expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 4")
+    expect(page.locator(".ap-batch")).to_have_count(0)  # one approval is not a pattern yet
+    page.keyboard.press("s")
+    expect(page.locator(".ap-top")).to_contain_text("Skip 3 of 4")
+    batch = page.locator(".ap-batch")
+    expect(batch).to_contain_text("2 more intro skips match the 2 you approved")
+    expect(batch.locator("img")).to_have_count(4)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
+
+    batch.get_by_role("button", name="Approve all 2 matching intros").click()
+    toasts = page.locator("#apToasts")
+    expect(toasts).to_contain_text("2 skips approved. Nothing sent to Plex.")
+    decided = api.posts("/approvals/decide")
+    assert [(p["media_version_id"], p["decision"], p["end_ms"] - p["start_ms"]) for p in decided] == [
+        (f"v20{n}", "skip", 32_000) for n in range(1, 5)
+    ]
+    assert api.posts("/approvals/send") == []
+
+    toasts.get_by_role("button", name="Undo").click()
+    expect(page.locator(".ap-top")).to_contain_text("Skip 3 of 4")
+    assert [p["decision"] for p in api.posts("/approvals/decide")[4:]] == ["restore", "restore"]
+    assert errors == []
+
+
+@pytest.mark.e2e
+def test_a_moved_skip_ends_the_offer_to_approve_the_rest_together(authed_page: Page, app_url: str) -> None:
+    page = authed_page
+    spans = [
+        span(f"v20{n}", "intro", "needs", 1_000 * n, 1_000 * n + 32_000, "medium", "chapters") for n in range(1, 5)
+    ]
+    open_page(page, app_url, spans=spans)
+    open_season(page)
+    page.get_by_role("link", name="Review 4 skips", exact=True).click()
+    page.get_by_role("button", name="Skip starts: 0.5 seconds later").click()
+    page.keyboard.press("s")
+    expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 4")
+    page.keyboard.press("s")
+    expect(page.locator(".ap-top")).to_contain_text("Skip 3 of 4")
+    expect(page.locator(".ap-batch")).to_have_count(0)
+
+
+@pytest.mark.e2e
 def test_the_phone_layout_does_not_scroll_sideways(authed_page: Page, app_url: str) -> None:
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 844})
@@ -590,7 +650,7 @@ def test_the_phone_layout_does_not_scroll_sideways(authed_page: Page, app_url: s
     assert overflow() <= 0
     start_review(page)
     page.keyboard.press("a")
-    expect(page.get_by_role("button", name="Skip starts: 1 second later")).to_be_visible()
+    expect(page.get_by_role("button", name="Skip starts: 0.5 seconds later")).to_be_visible()
     assert overflow() <= 0
     # The three choices stay reachable at phone width.
     for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings"):

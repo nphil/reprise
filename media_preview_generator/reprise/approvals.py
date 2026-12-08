@@ -33,6 +33,7 @@ from ..markers.publishers import plex_db
 from . import plexbackup
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
 from .consensus import SOURCE_NAME as CROSS_CHECK
+from .identity import one_look
 from .localvision import display_names
 from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
 from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
@@ -109,6 +110,14 @@ def _rank(r, sure_ids, grade, medium):
     return 3 if grade is None else 4  # chapter marks and online databases, then a Low guess
 
 
+def _brief(text, limit=240):
+    """The reason as whole sentences: one cut mid-word reads as a fault on the review card."""
+    if len(text) <= limit:
+        return text
+    end = text.rfind(". ", 0, limit)
+    return text[: end + 1] if end > 0 else text[: limit - 1].rstrip() + "…"
+
+
 def _decisions(version_id, meta, result, duration_ms):
     """The decisions one analysis leaves for the owner, one per kind: ``[item]``. See the module docstring."""
     if not _current(result):
@@ -120,6 +129,7 @@ def _decisions(version_id, meta, result, duration_ms):
     owned = {r.kind for r in result.ranges if is_owner_span(r) and r.review_status == "approved"}
     grades = _grades(result.evidence)
     why = {e.id: e.reason for e in result.evidence if e.reason}
+    checks = {e.id: e.metrics["consensus"] for e in result.evidence if e.metrics.get("consensus")}
     by_kind = defaultdict(list)
     for r in result.ranges:
         if (
@@ -139,6 +149,7 @@ def _decisions(version_id, meta, result, duration_ms):
             candidates, key=lambda r: (_rank(r, sure_ids, _grade(r, grades), MEDIUM), r.start_ms - r.end_ms, r.id)
         )
         grade = _grade(best, grades)
+        check = next((checks[e] for e in best.evidence_ids if e in checks), {})
         items.append(
             {
                 "media_version_id": version_id,
@@ -155,7 +166,9 @@ def _decisions(version_id, meta, result, duration_ms):
                     CROSS_CHECK_DISPLAY if name == CROSS_CHECK else display_names((name,)) for name in best.suggested_by
                 )
                 or "Reprise",
-                "reason": (best.reason or next((why[e] for e in best.evidence_ids if e in why), ""))[:240],
+                "reason": _brief(best.reason or next((why[e] for e in best.evidence_ids if e in why), "")),
+                "agreement": [display_names((s["name"],)) for s in check.get("signals", ())],
+                "dissent": [display_names((s["name"],)) for s in check.get("dissent", ())],
                 "range_ids": [r.id for r in candidates],
                 "revision": result.result_revision,
             }
@@ -271,12 +284,13 @@ def _prune(service, groups, rows):
     return view
 
 
-def _scan(service, show=None, season=None, *, plex=True):
+def _scan(service, show=None, season=None, *, plex=True, rows=None):
     """Everything waiting, grouped: ``{(show, season): {"sure": [...], "needs": [...], "ready": [...], "already": [...]}}``.
     Only the episodes that hold a proposed or an approved skip are read, then Plex is asked once (in batches) what it
     serves for them and what it already has is taken out (see ``_prune``); ``plex=False`` leaves that out."""
     store, publisher = service.store, service.publisher
-    rows = _tv_rows(service)
+    if rows is None:
+        rows = _tv_rows(service)
 
     def wanted(version_id):
         meta = (rows.get(version_id) or {}).get("metadata")
@@ -291,20 +305,21 @@ def _scan(service, show=None, season=None, *, plex=True):
     approved = {v for v in store.versions_with_skips("approved") if wanted(v)}
     settled = publisher.settled_states(sorted(approved)) if publisher is not None and approved else {}
     queued = {q["media_version_id"] for q in publisher.queued_sends()} if publisher is not None and approved else set()
-    for version_id in sorted(proposed | approved):
-        meta = rows[version_id]["metadata"]
-        version = store.get_media(version_id)
-        result = store.get_result(version_id)
-        if version is None or result is None:
-            continue
-        key = (str(meta["show_title"]), meta.get("season"))
-        if version_id in proposed:
-            for item in _decisions(version_id, meta, result, version.duration_ms):
-                groups[key][item["bucket"]].append(item)
-        if version_id in approved:
-            ready = _ready(service, version_id, meta, result, version.duration_ms, settled)
-            if ready:
-                groups[key]["ready"].append({**ready, "queued": version_id in queued})
+    with one_look():
+        for version_id in sorted(proposed | approved):
+            meta = rows[version_id]["metadata"]
+            version = store.get_media(version_id)
+            result = store.get_result(version_id)
+            if version is None or result is None:
+                continue
+            key = (str(meta["show_title"]), meta.get("season"))
+            if version_id in proposed:
+                for item in _decisions(version_id, meta, result, version.duration_ms):
+                    groups[key][item["bucket"]].append(item)
+            if version_id in approved:
+                ready = _ready(service, version_id, meta, result, version.duration_ms, settled)
+                if ready:
+                    groups[key]["ready"].append({**ready, "queued": version_id in queued})
     for group in groups.values():
         group[SURE].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
         group[NEEDS].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
@@ -475,7 +490,7 @@ def season_plan(service, show, season):
     rows = _tv_rows(service)
     titles = sorted({str(r["metadata"]["show_title"]) for r in rows.values()})
     title = _pick_show(titles, show)
-    groups = _scan(service, title, season)
+    groups = _scan(service, title, season, rows=rows)
     group = groups.get((title, season)) or _empty()
     versions = {}
     for bucket in (SURE, NEEDS, "ready"):
