@@ -530,15 +530,18 @@ class RepriseStore:
         """Every active binding's version id, server and Plex metadata in one pass, for Library filtering.
 
         Unlike ``list_media`` it never reads the media-version or identity documents, so filtering the whole
-        catalogue costs one query and one metadata parse per row instead of three document parses."""
+        catalogue costs one query and one metadata parse per row instead of three document parses. SQLite hands the
+        whole list over as one row: each row fetched lets another thread run, and while an analysis runs in this
+        process every such turn cost about a millisecond (6,000 episodes: 6 s and more before a page could answer)."""
         with self.marker_store._reading() as c:
-            rows = c.execute(
-                "SELECT version_id,server_id,metadata FROM reprise_bindings WHERE active=1 AND (? IS NULL OR server_id=?) ORDER BY rowid",
+            packed = c.execute(
+                "SELECT json_group_array(json_array(rowid,version_id,server_id,metadata)) FROM reprise_bindings "
+                "WHERE active=1 AND (? IS NULL OR server_id=?)",
                 (server_id, server_id),
-            ).fetchall()
+            ).fetchone()[0]
         return [
-            {"version_id": r["version_id"], "server_id": r["server_id"], "metadata": json.loads(r["metadata"])}
-            for r in rows
+            {"version_id": version_id, "server_id": server, "metadata": json.loads(metadata)}
+            for _, version_id, server, metadata in sorted(json.loads(packed), key=lambda row: row[0])
         ]
 
     def media_file_count(self):
@@ -550,12 +553,22 @@ class RepriseStore:
         """The ids of the media versions that hold at least one skip in this review status ("proposed", "approved"...),
         from one pass over the ranges: the approval queue looks only at these instead of every episode."""
         with self.marker_store._reading() as c:
-            rows = c.execute(
-                "SELECT DISTINCT version_id FROM reprise_ranges "
+            packed = c.execute(
+                "SELECT json_group_array(DISTINCT version_id) FROM reprise_ranges "
                 "WHERE json_extract(data,'$.action')='skip' AND json_extract(data,'$.review_status')=?",
                 (review_status,),
-            ).fetchall()
-        return {r["version_id"] for r in rows}
+            ).fetchone()[0]
+        return set(json.loads(packed))
+
+    @staticmethod
+    def _documents(c, table, media_version_id):
+        """One version's documents in id order, fetched as one row (see ``catalogue``). Each document travels as the
+        text that was stored, so it is parsed exactly as before."""
+        packed = c.execute(
+            f"SELECT json_group_array(json_array(id,data)) FROM {table} WHERE version_id=?",  # noqa: S608
+            (media_version_id,),
+        ).fetchone()[0]
+        return [json.loads(data) for _, data in sorted(json.loads(packed), key=lambda row: row[0])]
 
     def list_media(self, server_id=None, cursor=None, limit=50):
         if type(limit) is not int or not 1 <= limit <= 500:
@@ -582,16 +595,8 @@ class RepriseStore:
         r = c.execute("SELECT * FROM reprise_decision_results WHERE version_id=?", (media_version_id,)).fetchone()
         if not r:
             return None
-        evidence = tuple(
-            Evidence(**json.loads(x["data"]))
-            for x in c.execute(
-                "SELECT data FROM reprise_evidence_windows WHERE version_id=? ORDER BY id", (media_version_id,)
-            )
-        )
-        ranges = tuple(
-            _range(json.loads(x["data"]))
-            for x in c.execute("SELECT data FROM reprise_ranges WHERE version_id=? ORDER BY id", (media_version_id,))
-        )
+        evidence = tuple(Evidence(**data) for data in self._documents(c, "reprise_evidence_windows", media_version_id))
+        ranges = tuple(_range(data) for data in self._documents(c, "reprise_ranges", media_version_id))
         v = c.execute("SELECT data FROM reprise_media_versions WHERE id=?", (media_version_id,)).fetchone()
         freshness = (
             "current"
