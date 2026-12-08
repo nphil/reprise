@@ -169,3 +169,23 @@ def test_the_comparison_cannot_back_a_span_on_a_few_seconds():
 
 def test_the_sure_threshold_is_three_signals_of_which_two_are_not_the_comparison():
     assert consensus.SURE_SIGNALS == 3 and consensus.SURE_SOURCES == 2
+
+
+# My Hero Academia season 3 episode 22: the comparison confirmed the ending in pieces from 22:03 to 23:18, yet the model
+# alone put it on the last 5 seconds of the file (23:46 to 23:51), and that was sent to Plex by itself.
+MHA_S3E22_PIECES = [(1323160, 1326914), (1341679, 1347601), (1351105, 1381677), (1385723, 1397985)]
+
+
+def test_a_model_ending_that_lies_where_the_comparison_confirmed_nothing_while_it_confirmed_the_ending_elsewhere_is_disputed():
+    assert consensus.disputed(1425956, 1431143, MHA_S3E22_PIECES, [])
+
+
+def test_a_model_ending_the_other_sources_put_somewhere_else_is_disputed_even_without_comparison_pieces():
+    assert consensus.disputed(1425956, 1431143, [], [(1316028, 1398028)])
+
+
+def test_the_real_apothecary_endings_are_not_disputed_by_the_pieces_or_the_cross_checked_span_inside_them():
+    for name, end in S3_DURATION.items():
+        assert not consensus.disputed(1335022, end, S3_FRAGMENTS[name], []), name
+    # episode 9's cross-check chose 22:16.45 where the model said 22:15.0: within the tolerance, so still the same span
+    assert not consensus.disputed(1335022, 1440085, S3_FRAGMENTS["e09"], [(1336450, 1440085)])

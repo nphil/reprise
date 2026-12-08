@@ -434,13 +434,22 @@ def confident_picks(ranges, evidence):
     """The proposed skips the owner may approve, and the automatic sender may send, without a second look: those only
     the local vision model suggested and rated high confidence (its own evidence says so), and those the cross-check
     rated sure (several independent sources agree, see ``consensus``), for a kind the owner has set no exact skip for:
-    what 'approve the confident ones' would approve."""
+    what 'approve the confident ones' would approve. A model pick the other sources contradict (``consensus.disputed``:
+    the comparison confirmed the ending elsewhere, or the sources agree on another span) is not confident."""
     from .consensus import SOURCE_NAME as CROSS_CHECK
+    from .consensus import disputed
     from .localvision import HIGH, SOURCE_NAME
 
     owned = {r.kind for r in ranges if is_owner_span(r) and r.review_status == "approved"}
     rated = {e.id: (e.metrics.get("local_model") or {}).get("confidence") for e in evidence}
     sure = {e.id for e in evidence if (e.metrics.get("consensus") or {}).get("sure") is True}
+    confirmed: dict[str, list[tuple[int, int]]] = {}
+    agreed: dict[str, list[tuple[int, int]]] = {}
+    for r in ranges:
+        if r.origin == "detector" and r.action == "skip":
+            confirmed.setdefault(r.kind, []).append((r.start_ms, r.end_ms))
+        elif r.action == "skip" and r.review_status == "proposed" and tuple(r.suggested_by) == (CROSS_CHECK,):
+            agreed.setdefault(r.kind, []).append((r.start_ms, r.end_ms))
     return [
         r
         for r in ranges
@@ -449,7 +458,11 @@ def confident_picks(ranges, evidence):
         and r.origin in SUGGESTION_ORIGINS
         and r.kind not in owned
         and (
-            (tuple(r.suggested_by) == (SOURCE_NAME,) and any(rated.get(i) == HIGH for i in r.evidence_ids))
+            (
+                tuple(r.suggested_by) == (SOURCE_NAME,)
+                and any(rated.get(i) == HIGH for i in r.evidence_ids)
+                and not disputed(r.start_ms, r.end_ms, confirmed.get(r.kind, ()), agreed.get(r.kind, ()))
+            )
             or (tuple(r.suggested_by) == (CROSS_CHECK,) and any(i in sure for i in r.evidence_ids))
         )
     ]

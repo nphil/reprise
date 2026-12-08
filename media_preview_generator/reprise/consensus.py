@@ -216,6 +216,19 @@ def same_span(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
     return abs(a_start - b_start) <= SAME_MS and abs(a_end - b_end) <= SAME_MS
 
 
+def disputed(
+    start_ms: int, end_ms: int, confirmed: Sequence[tuple[int, int]], spans: Sequence[tuple[int, int]]
+) -> bool:
+    """Whether what the other sources found speaks against a span only the model suggested: a span several of them
+    agree on (``spans``, see :func:`decide`) that is not this one at both ends, or a stretch the comparison confirmed
+    beyond it (the conflict :func:`decide` looks for). The model's word alone does not outweigh either, so such a span
+    is never sent by itself."""
+    if any(abs(a - start_ms) > TOLERANCE_MS or abs(b - end_ms) > TOLERANCE_MS for a, b in spans):
+        return True
+    lo, hi = start_ms - TOLERANCE_MS, end_ms + TOLERANCE_MS
+    return any(a < lo or b > hi for a, b in _merged(confirmed))
+
+
 def drafted(kind: str, ranges, evidence) -> tuple[list[Source], list[tuple[int, int]], list[tuple[int, int]]]:
     """What a draft's own ranges say about ``kind``, as ``(the model's opinions, confirmed stretches, unconfirmed
     stretches)``: the model's suggestions rated high or medium (also the one an earlier cross-check took into itself), the skips the comparison confirmed (a hole filled

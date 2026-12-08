@@ -191,6 +191,59 @@ def test_the_model_alone_is_still_held_back_by_what_the_comparison_kept(lab):
     ]
 
 
+def model_only(lab, ep, pieces, span):
+    """Store an analysis of ``ep``: the comparison's confirmed ``pieces`` and the model's High credits at ``span``."""
+    parts = [confirmed(ep, "credits", start, end) for start, end in pieces]
+    draft = AnalysisDraft(tuple(e for found, _ in parts for e in found), tuple(r for _, r in parts), "complete", ())
+    draft = with_local_model(draft, lab.store.get_media(ep.vid), {"credits": verdict("credits", *span, "high")})
+    run = lab.store.begin_analysis(ep.vid, "job", "signature")
+    lab.store.finish_analysis(run, list(draft.evidence), list(draft.ranges), ep.vid, [])
+    return lab.store.get_result(ep.vid)
+
+
+def test_a_model_ending_far_from_what_the_comparison_confirmed_is_never_sent_by_itself(lab):
+    ep = lab.episode(1)
+    # the comparison confirmed the ending from 40 s to 70 s; the model alone says it is the last 5 seconds of the file
+    result = model_only(lab, ep, [(40_000, 50_000), (56_000, 70_000)], (DURATION - 5_000, DURATION))
+
+    assert confident_picks(result.ranges, result.evidence) == []
+    assert lab.local.sweep(T0) == 0
+    assert owner_spans(lab, ep) == [] and _marker_times(lab.plex, "credits") == []
+    assert lab.publisher.list_changes(ep.vid) == []
+
+
+def test_a_model_ending_that_covers_what_the_comparison_confirmed_is_still_sent_by_itself(lab):
+    ep = lab.episode(1)
+    result = model_only(lab, ep, [(40_000, 50_000), (56_000, 70_000)], (38_000, 72_000))
+
+    assert len(confident_picks(result.ranges, result.evidence)) == 1
+    assert lab.local.sweep(T0) == 1
+    assert [(s.kind, s.start_ms, s.end_ms) for s in owner_spans(lab, ep)] == [("credits", 38_000, 72_000)]
+
+
+def test_a_model_ending_the_sources_disagree_with_waits_for_the_owner_while_theirs_is_offered(lab):
+    ep = lab.episode(1)
+    draft = AnalysisDraft((), (), "complete", ())
+    media_version = lab.store.get_media(ep.vid)
+    draft = with_local_model(draft, media_version, {"credits": verdict("credits", 20_000, 30_000, "high")})
+    # the chapters and an online database agree on the whole ending from 80 s: two signals, a suggestion, not a sure one
+    vision, confirmed_pieces, unconfirmed = consensus.drafted("credits", draft.ranges, draft.evidence)
+    pick = consensus.decide(
+        "credits", DURATION, [*sources(online=True), *vision], confirmed=confirmed_pieces, unconfirmed=unconfirmed
+    )
+    assert (pick.start_ms, pick.end_ms, pick.sure) == (ENDING, DURATION, False)
+    draft = with_cross_check(draft, media_version, {"credits": pick}, ("credits",))
+    run = lab.store.begin_analysis(ep.vid, "job", "signature")
+    lab.store.finish_analysis(run, list(draft.evidence), list(draft.ranges), ep.vid, [])
+    result = lab.store.get_result(ep.vid)
+
+    assert confident_picks(result.ranges, result.evidence) == []
+    assert lab.local.sweep(T0) == 0
+    assert owner_spans(lab, ep) == []
+    offered = [r for r in credits_skips(lab, ep) if r.suggested_by == (consensus.SOURCE_NAME,)]
+    assert [(r.start_ms, r.end_ms) for r in offered] == [(ENDING, DURATION)]
+
+
 def test_the_detector_sender_leaves_a_kind_with_a_sure_cross_check_to_the_local_sender(lab):
     ep = lab.episode(1)
     analyse_cross(lab, ep)
