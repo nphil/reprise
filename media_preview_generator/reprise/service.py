@@ -473,6 +473,7 @@ class RepriseService:
         self.store, self.registry, self.job_manager = store, registry, job_manager
         self.publisher = None
         self.learner = None  # what Reprise learned from the owner's answers (``learning.Learner``), set by the app
+        self.selfreliance = None  # the newer abilities, watching or acting (``examine.SelfReliance``), set by the app
         self.autopilot = None  # Reprise's own automatic work (``autopilot.Autopilot``), set by the app at start
         self._enqueue_lock = threading.Lock()
         self._refresh_locks = {}
@@ -2156,6 +2157,10 @@ class RepriseService:
             for kind in learner.paused(show):
                 if kind in picks and picks[kind].sure:
                     picks[kind] = replace(picks[kind], sure=False, notes=(*picks[kind].notes, consensus.PAUSED_NOTE))
+        if self.selfreliance is not None:
+            picks = self.selfreliance.apply(
+                version.id, picks, duration
+            )  # the newer abilities that are on (see ``shadow``)
         return picks, kinds, stories
 
     def _cross_checked(self, draft, version, bindings, ffmpeg_path, online_windows, known=()):
@@ -2174,6 +2179,18 @@ class RepriseService:
         except Exception as exc:
             logger.warning("The cross-check failed: {}", type(exc).__name__)
             return draft, False
+
+    def recheck_episode(self, media_version_id):
+        """Do the cross-check of one analysed episode again, from the answers already stored (nothing is looked up or
+        sent): the way an ability that has just turned on gets its findings into the suggestions."""
+        from types import SimpleNamespace
+
+        from ..gpu.ffmpeg_capabilities import ffmpeg_binary
+        from . import learning
+
+        return self._cross_check_episode(
+            media_version_id, learning.offline_lookups(self.store), SimpleNamespace(id="", priority=0), ffmpeg_binary()
+        )
 
     def _cross_check_episode(self, media_version_id, lookups, job, ffmpeg_path):
         """Look again, with today's cross-check rules, at an episode whose analysis is complete and current, without

@@ -952,3 +952,75 @@ def test_the_figure_is_not_shown_before_the_first_check_or_when_it_cannot_be_rea
     expect(page.locator("#apQueue")).not_to_have_attribute("aria-busy", "true")
     expect(page.locator("#apAccuracy")).to_be_hidden()
     assert errors == []
+
+
+def _ability(name: str, title: str, status: str, text: str, **more) -> dict:
+    return {
+        "name": name,
+        "title": title,
+        "does": "checks the edges against the picture and the sound",
+        "uses_model": True,
+        "acts": True,
+        "status": status,
+        "text": text,
+        "needed": 30,
+        "checked": 12,
+        "agreed": 12,
+        "close": 0,
+        "wrong": 0,
+        "waiting": 0,
+        "promote_at": None,
+        **more,
+    }
+
+
+@pytest.mark.e2e
+def test_each_new_ability_says_where_it_stands_and_can_be_kept_off_or_turned_on(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    listed = [
+        _ability("boundary_refine", "Edge check", "watching", "Watching only: 12 checked, 12 agreed, 0 wrong."),
+        _ability(
+            "post_credits_story", "Story after the credits", "ready", "Ready: turns on by itself tomorrow.", checked=31
+        ),
+        _ability("text_veto", "Credit-text check", "on", "On: 40 checked."),
+        _ability("escalate", "Ask me instead", "turned_off", "Turned itself off after a wrong answer."),
+        _ability(
+            "replace_own",
+            "Replace my own earlier send",
+            "watching",
+            "Watching only, and it cannot act yet.",
+            acts=False,
+        ),
+    ]
+    posted: list[dict] = []
+
+    def answer(route) -> None:
+        if route.request.method == "POST":
+            posted.append(route.request.post_data_json)
+            listed[0] = {**listed[0], "status": "kept_off", "text": "Kept off. It only watches."}
+            route.fulfill(json={"ok": True, "abilities": listed})
+        else:
+            route.fulfill(json={"score": None, "abilities": listed})
+
+    page.route("**/api/reprise/accuracy", answer)
+    page.route("**/api/reprise/abilities", answer)
+    open_page(page, app_url)
+
+    block = page.locator("#apAccuracy")
+    expect(block).to_be_visible()
+    rows = block.locator(".ap-ability")
+    expect(rows).to_have_count(5)
+    expect(rows.nth(0)).to_contain_text("Edge check · Watching 12/30")
+    expect(rows.nth(1)).to_contain_text("Story after the credits · Ready")
+    expect(rows.nth(2)).to_contain_text("Credit-text check · On")
+    expect(rows.nth(3)).to_contain_text("Turned itself off")
+    expect(rows.nth(1).get_by_role("button", name="Keep it off")).to_be_visible()
+    expect(rows.nth(0).get_by_role("button", name="Turn it on")).to_be_visible()
+    expect(rows.nth(4).get_by_role("button")).to_have_count(0)  # a watch-only ability has no switch
+
+    rows.nth(0).get_by_role("button", name="Turn it on").click()
+    expect(rows.nth(0)).to_contain_text("Kept off")
+    assert posted == [{"name": "boundary_refine", "on": True}]
+    assert errors == []

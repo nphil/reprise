@@ -299,6 +299,31 @@ class FfmpegSource:
         )
         return done.stdout
 
+    def audio(self, path: str, start_ms: int, end_ms: int) -> bytes:
+        """The sound of the stretch as raw signed 16-bit mono samples at 8 kHz (what ``signals`` reads)."""
+        done = self._run(
+            [
+                "-ss",
+                f"{max(0, start_ms) / 1000:.3f}",
+                "-t",
+                f"{(end_ms - start_ms) / 1000:.3f}",
+                "-i",
+                path,
+                "-vn",
+                "-sn",
+                "-dn",
+                "-ac",
+                "1",
+                "-ar",
+                "8000",
+                "-f",
+                "s16le",
+                "-",
+            ],
+            120,
+        )
+        return done.stdout
+
     def still(self, path: str, at_ms: int) -> bytes:
         done = self._run(
             [

@@ -354,6 +354,12 @@ You get one alert per problem, never one per file, and a plain "fixed" message w
 - Low disk space where `/config` lives (alert under 2 GB free, fixed at 3 GB).
 - An automatic change whose result Reprise cannot tell.
 
+### Checks that only watch until they have earned it
+
+Reprise also checks its own work against the picture and the sound of the file: where the pictures cut or fade to black, where text appears or goes, where a song starts or ends. Where these disagree it asks the local vision model (see [Detection evidence and limits](#detection-evidence-and-limits)) a short question about three to five frames. It never loads the model itself, asks about at most 16 frames an episode, works on one episode at a time at low priority, and not while Plex is playing. There are six checks: the **edge check** (confirms or moves a skip's start and end), **story after the credits** (an ending with story over it is not final), the **credit-text check** (drops a credits start where no frame shows credit text), the **nightly self-audit** (suggests a correction to something you approved, never changes it), **replace my own earlier send** (watching only for now) and **ask me instead** (what it cannot decide goes to Review).
+
+Each check starts by **watching only**: it writes down what it would have done next to what Reprise did, and changes nothing in Plex or in your approvals. **How often Reprise was right** on the **To approve** page shows where each one stands: *Watching N/30*, *Ready*, *On*, *Kept off* or *Turned itself off*. After at least 30 episodes over at least 7 days in which the check agreed with what you decided and was never wrong, Reprise sends **one** phone alert with a **Keep it off** button and turns the check on by itself a day later. You never have to remember to switch anything on; the same panel has **Turn it on** and **Keep it off** if you want to decide sooner. A check that is on and then produces a send you correct or undo goes back to watching by itself and tells you once.
+
 ## Troubleshooting
 
 Find the words you see in the first column. Where a row says **Edit**, it means Settings, Connections, then **Edit** on your Plex server.

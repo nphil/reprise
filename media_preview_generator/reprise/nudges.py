@@ -59,6 +59,8 @@ _CLOCK_TIME = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 
 ACTION_APPROVE = "approve"
 ACTION_UNDO = "undo"
+ACTION_KEEP_OFF = "keep_off"  # "Keep it off" on the message that says a new ability is about to turn itself on
+KEEP_OFF_TTL_S = 26 * 3600  # the button works until a little after the ability would have turned on
 
 _STOPPED = "Phone alerts are not available right now."
 _SOMETHING_WRONG = "Reprise could not do that. Open the To approve page to see where things stand."
@@ -184,6 +186,7 @@ class Notifier:
         self._due = 0
         self._warned = False
         self._run_lock = threading.Lock()
+        self._handlers = {}
         with service.store.transaction() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS reprise_notify_tokens (
                 nonce TEXT PRIMARY KEY, action TEXT NOT NULL, params TEXT NOT NULL, expires INTEGER NOT NULL,
@@ -288,10 +291,10 @@ class Notifier:
 
     # ── buttons: issue and redeem ────────────────────────────────────────────────────────────────────────────────
 
-    def issue(self, action, params, now):
+    def issue(self, action, params, now, ttl=TOKEN_TTL_S):
         """A fresh token for ``action`` with ``params``. The parameters stay in the database, the token carries only
         their digest, so a long list of episodes does not make a long address."""
-        token, payload = sign(self._secret(), action, {"d": _digest(action, params)}, now=now)
+        token, payload = sign(self._secret(), action, {"d": _digest(action, params)}, now=now, ttl=ttl)
         with self.service.store.transaction() as conn:
             conn.execute("DELETE FROM reprise_notify_tokens WHERE expires<=?", (int(now),))
             conn.execute(
@@ -327,6 +330,8 @@ class Notifier:
                 return self._approve(params)
             if action == ACTION_UNDO:
                 return self._undo(params)
+            if action in self._handlers:
+                return self._handlers[action](params)
             return 400, {"ok": False, "message": "That link is not one Reprise made."}
         except TokenError as refused:
             return refused.status, {"ok": False, "message": refused.message}
@@ -379,6 +384,39 @@ class Notifier:
             text += f" {_plural(len(failed), 'episode', 'episodes')} couldn't be put back. {failed[0]['reason']}"
         body = {"ok": bool(restored), "message": text, "restored": len(restored), "failed": len(failed)}
         return (200 if restored else 409), body
+
+    def on(self, action, handler):
+        """Let another part of Reprise run the button ``action``: ``handler(params)`` returns ``(http status, body)``
+        like ``act`` does."""
+        self._handlers[action] = handler
+
+    def heads_up(self, title, message, *, button=None, now=None):
+        """Send one message of Reprise's own (not about what is waiting) with, if given, one button
+        ``(action, params, label)`` that works until ``KEEP_OFF_TTL_S`` from now, and an *Open* button. Returns True when
+        the owner has been told, or cannot be told by phone and sees it in the app instead (alerts off, or no token
+        file); False when it should be tried again later (quiet hours, or the phone service refused it)."""
+        now = int(self._clock() if now is None else now)
+        if not self.enabled() or not self.alerts.has_token():
+            return True
+        if self.quiet_now(now):
+            return False
+        base = public_url()
+        page = f"{base}{APPROVE_PAGE}"
+        actions = []
+        if button:
+            action, params, label = button
+            link = f"{base}{ACT_PATH}{self.issue(action, params, now, ttl=KEEP_OFF_TTL_S)}"
+            actions.append(f"http, {_action_label(label)}, {link}, method=POST, clear=true")
+        actions.append(f"view, Open, {page}")
+        failure = self.alerts.notify(title, message, tag="mag", actions="; ".join(actions), click=page)
+        if failure is not None:
+            return False
+        with self.service.store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO reprise_notify_log(at,kind,key,title) VALUES (?,?,?,?)",
+                (now, "heads_up", title[:60], title),
+            )
+        return True
 
     # ── what to tell the phone ───────────────────────────────────────────────────────────────────────────────────
 

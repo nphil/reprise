@@ -24,12 +24,13 @@ import time
 from loguru import logger
 
 from ..shutdown import is_shutting_down
-from . import autosend, consensus, recovery
+from . import autosend, consensus, creditveto, recovery
 from .alerts import Alerts
 from .autosend import AutoSender, LocalModelSender, QueuedSender, label_of
 from .autostate import AutopilotState, Concerns
+from .examine import SelfReliance
 from .learning import Learner
-from .nudges import Notifier
+from .nudges import ACTION_KEEP_OFF, Notifier
 from .playback import (
     MAX_RESUME_MINUTES,
     POLL_MODES,
@@ -45,6 +46,7 @@ from .playback import (
     SETTING_RESUME_MINUTES as SETTING_PAUSE_MINUTES,
 )
 from .service import AUTOPILOT_BACKFILL_SOURCE, AUTOPILOT_SOURCES
+from .shadow import PROMOTE_AFTER_S, Shadow
 
 SETTING_AUTO_SEND = "reprise_auto_send"
 SETTING_BACKFILL = "reprise_backfill"
@@ -234,6 +236,19 @@ class Autopilot:
         self.learner = service.learner = Learner(
             service, self.state, clock=clock, hold=lambda: self.playback.send_hold()
         )
+        self.shadow = Shadow(service, clock=clock)
+        self.selfreliance = service.selfreliance = SelfReliance(
+            service,
+            self.state,
+            self.shadow,
+            clock=clock,
+            hold=lambda: self.playback.send_hold(),
+            paused=self._processing_paused,
+            tell=self._tell_ready,
+            warn=self._warn_off,
+        )
+        self.notifier.on(ACTION_KEEP_OFF, self._keep_off)
+        creditveto.install(self.selfreliance.text_start)
         self._nudges = {}
         self._nudge_lock = threading.Lock()
         self._note_lock = threading.Lock()
@@ -263,6 +278,49 @@ class Autopilot:
         found["pause_resume_minutes"] = self.playback.resume_minutes()
         found["analyse_first_shows"] = self.analyse_first()
         return found
+
+    # ── the newer abilities (``shadow``): each watches until its record says it may act ─────────────────────────
+
+    def abilities(self):
+        """The state of each newer ability for the owner: see ``Shadow.panel``."""
+        return self.shadow.panel(self._clock())
+
+    def set_ability(self, name, on):
+        """The owner turns an ability on (it acts from now on) or off (it only watches). False for an unknown name."""
+        return self.shadow.turn_on(name, self._clock()) if on else self.shadow.keep_off(name, self._clock())
+
+    def _processing_paused(self):
+        settings = getattr(self.service.registry, "settings", None)
+        return bool(getattr(settings, "processing_paused", False))
+
+    def _tell_ready(self, spec, figures):
+        """The one message that says an ability has earned the right to act and will turn itself on in a day."""
+        hours = PROMOTE_AFTER_S // 3600
+        return self.notifier.heads_up(
+            f"{spec.title} is ready",
+            f"{spec.title} is ready: checked {figures['checked']} episodes, all matched you. "
+            f"Turning it on in {hours} hours unless you say no. It {spec.does}.",
+            button=(ACTION_KEEP_OFF, {"name": spec.name}, "Keep it off"),
+            now=self._clock(),
+        )
+
+    def _warn_off(self, spec, why):
+        """The one alert that an ability dropped back to watching by itself."""
+        self.concerns.raise_problem(
+            f"ability-{spec.name}",
+            f"{spec.title} turned itself off",
+            f"{spec.title} turned itself off because {why}. It only watches again, and will tell you before it turns on again.",
+        )
+
+    def _keep_off(self, params):
+        """The *Keep it off* button on the phone message."""
+        name = params.get("name") if isinstance(params, dict) else None
+        if not self.shadow.keep_off(name, self._clock()):
+            return 400, {"ok": False, "message": "That is not something Reprise can keep off."}
+        return 200, {
+            "ok": True,
+            "message": "Kept off. It only watches, and you can turn it on from the To approve page.",
+        }
 
     def analyse_first(self):
         """The show keys the owner chose to analyse first."""
@@ -371,6 +429,7 @@ class Autopilot:
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)
             self._step("learning from what you confirmed", self.learner.run, now)
+            self._step("checking skips against the picture and the sound", self.selfreliance.run, now)
         finally:
             self._tick_lock.release()
 

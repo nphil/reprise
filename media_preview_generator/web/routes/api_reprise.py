@@ -318,7 +318,20 @@ def create_reprise_blueprint(service):
     def accuracy():
         """How often Reprise's rules were right on the episodes the owner confirmed (``score`` is None before the first
         night's check): overall and per show, the worst misses, and which shows' automatic sends are held back."""
-        return jsonify(_json({"score": service.accuracy()}))
+        autopilot = getattr(service, "autopilot", None)
+        return jsonify(_json({"score": service.accuracy(), "abilities": autopilot.abilities() if autopilot else []}))
+
+    @bp.post("/api/reprise/abilities")
+    @owner
+    def set_ability():
+        """Turn one of Reprise's newer abilities on (it acts from now on) or off (it only watches)."""
+        data = _body({"name", "on"}, {"name", "on"})
+        autopilot = getattr(service, "autopilot", None)
+        if autopilot is None or not isinstance(data["name"], str) or type(data["on"]) is not bool:
+            return jsonify(error="Choose an ability and on or off."), 400
+        if not autopilot.set_ability(data["name"], data["on"]):
+            return jsonify(error="Reprise has no such ability."), 400
+        return jsonify(abilities=autopilot.abilities())
 
     @bp.post("/api/reprise/approve-local-model")
     @owner

@@ -926,3 +926,36 @@ def test_in_the_real_app_a_button_works_with_no_sign_in_and_csrf_on_and_a_new_se
     assert settings_without_sign_in.status_code == 401
     assert patch_without_csrf.status_code in (400, 401)
     assert ACTION_APPROVE == "approve"
+
+
+# ── a message of Reprise's own, with a Keep it off button ───────────────────────────────────────────────────────
+
+
+def test_a_heads_up_carries_a_keep_it_off_button_that_works_once_and_a_day_later_too(env):
+    pressed = []
+    env.notifier.on(
+        nudges.ACTION_KEEP_OFF, lambda params: pressed.append(params) or (200, {"ok": True, "message": "Kept off."})
+    )
+    assert env.notifier.heads_up(
+        "Edge check is ready", "checked 30 episodes", button=(nudges.ACTION_KEEP_OFF, {"name": "x"}, "Keep it off")
+    )
+    (call,) = env.post.calls
+    assert call["headers"]["Title"] == "Edge check is ready"
+    labels = [b[1] for b in buttons(call)]
+    assert labels == ["Keep it off", "Open"]
+    token = token_of(call)
+    env.clock.now += 25 * 3600  # still inside the day it is offered for
+    assert env.notifier.act(token) == (200, {"ok": True, "message": "Kept off."})
+    assert pressed == [{"name": "x"}]
+    status, body = env.notifier.act(token)  # a second press does nothing
+    assert status != 200 and body["ok"] is False and len(pressed) == 1
+
+
+def test_a_heads_up_waits_for_the_morning_and_counts_as_told_when_the_phone_cannot_be_used(env):
+    env.clock.now = at(23)
+    assert env.notifier.heads_up("t", "m") is False and env.post.calls == []  # quiet hours: try again later
+    env.clock.now = at(12)
+    env.settings.values["reprise_notify"] = False
+    assert (
+        env.notifier.heads_up("t", "m") is True and env.post.calls == []
+    )  # phone messages off: it is in the app instead
