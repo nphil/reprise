@@ -1,0 +1,90 @@
+"""What a credits set must look like before it is written to Plex, or when it is read back from it.
+
+A player decides what to do at the end of an episode from the credits markers alone: a *final* one (reaching the end of
+the file) is skipped by itself to the next episode, any other one is only a button, and a button cannot be pressed in
+a small player. So a set that splits one ending into pieces, leaves a non-final piece at the very end, or runs a final
+marker over story is one the player gets wrong. :func:`problems` names each of those; the publisher refuses to write a
+set that has one, and the same check run over what Plex holds now lists the episodes that need a look."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import NamedTuple
+
+from . import chapters
+
+NEAR_END_MS = 30_000  # a credits marker that stops short of the file's end by less than this is a button at the end
+SHORT_FILE_MS = 180_000  # in a file this short 30 s is no "end of the file": the near-end rule does not apply
+STORY_OVERLAP_MS = 2000  # a credits marker over this much of a story chapter cuts story
+TOUCH_MS = 1500  # a chapter's end this close to a marker's end is where the marker stops
+
+SPLIT, PREVIEW_ONLY, NEAR_END, OVER_STORY = "split", "preview_only", "near_end", "over_story"
+
+
+class Problem(NamedTuple):
+    code: str
+    sentence: str
+
+
+def _clock(ms: int) -> str:
+    seconds = max(0, ms) // 1000
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def problems(
+    spans: Sequence[tuple[int, int]],
+    duration_ms: int,
+    marks: Sequence[tuple[str, int, int]] = (),
+) -> list[Problem]:
+    """The reasons this set of credits spans (``(start_ms, end_ms)`` each, as Plex would hold them) would leave a player
+    in an ambiguous state, in plain words; empty when it is fine. ``marks`` are the file's chapters (empty when it has
+    none): they say whether only a preview follows the ending and where story is."""
+    ordered = sorted(spans)
+    joined: list[list[int]] = []
+    for start, end in ordered:  # pieces that touch exactly are one marker
+        if joined and start == joined[-1][1]:
+            joined[-1][1] = end
+        else:
+            joined.append([start, end])
+    mark = chapters.layout(marks, duration_ms).get("credits") if marks and duration_ms else None
+    story = chapters.story_after(marks) if marks else []
+    found: list[Problem] = []
+    if len(joined) > 1:
+        shown = ", ".join(f"{_clock(a)} to {_clock(b)}" for a, b in joined)
+        found.append(
+            Problem(
+                SPLIT,
+                f"The credits would be in {len(joined)} separate pieces ({shown}), which a player cannot follow. "
+                "They must be one stretch.",
+            )
+        )
+        if mark is not None and mark.follows in ("preview", "nothing"):
+            found.append(
+                Problem(
+                    PREVIEW_ONLY,
+                    "There is more than one credits stretch although only a preview follows the ending. "
+                    "It must be one stretch that runs to the end of the file.",
+                )
+            )
+    for start, end in joined:
+        if (
+            duration_ms >= SHORT_FILE_MS
+            and duration_ms - NEAR_END_MS <= end < duration_ms
+            and not any(a >= end - TOUCH_MS for a, _ in story)
+        ):
+            found.append(
+                Problem(
+                    NEAR_END,
+                    f"The credits stop at {_clock(end)}, {(duration_ms - end) / 1000:.0f} s before the end of the file "
+                    "with no story after them, so nothing would skip them by itself. They must run to the end.",
+                )
+            )
+        if any(min(end, b) - max(start, a) > STORY_OVERLAP_MS for a, b in story):
+            found.append(
+                Problem(
+                    OVER_STORY,
+                    f"The credits skip from {_clock(start)} to {_clock(end)} would also skip story that the file's "
+                    "chapters show after the ending.",
+                )
+            )
+    return found

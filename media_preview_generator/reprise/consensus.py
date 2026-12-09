@@ -37,7 +37,7 @@ from .models import SUGGESTION_ORIGINS, CandidateWindow, Lesson
 SOURCE_NAME = "Cross-check"  # as a suggestion's ``suggested_by``
 DISPLAY_NAME = "Cross-checked"  # what the owner reads in its place
 SOURCE_REASON = "several sources that agree"  # the same, in the sentence "Suggested by ..."
-LOGIC = "cross-check-2"  # changes whenever the rules below do: episodes are looked at again with the new ones
+LOGIC = "cross-check-3"  # changes whenever the rules below do: episodes are looked at again with the new ones
 
 CHAPTER, ONLINE, VISION, PLEX = "chapter", "online", "vision", "plex"
 RANK = {CHAPTER: 0, ONLINE: 1, VISION: 2, PLEX: 3}  # whose edges a span takes when several agree
@@ -428,16 +428,43 @@ def opinions(
     sources, mark = [], layout.get(kind)
     if mark is not None:
         sources.append(Source(CHAPTER, chapters.SOURCE_NAME, mark.start_ms, mark.stop_ms))
+    vision, confirmed, unconfirmed = drafted(kind, ranges, evidence)
+    pieces = []
     for window in plex:
         end = min(window.end_ms, duration_ms)
         if window.kind == kind and 0 <= window.start_ms < end:
-            sources.append(Source(PLEX, "Plex", window.start_ms, end))
+            pieces.append((window.start_ms, end))
+    if kind == "credits":
+        pieces = _one_ending(pieces, mark, confirmed)
+    sources.extend(Source(PLEX, "Plex", start, end) for start, end in pieces)
     for window in online:
         names = [name for name in window.sources if name != chapters.SOURCE_NAME]
         if window.kind == kind and names and not window.dissent:
             sources.append(Source(ONLINE, ", ".join(names), window.start_ms, window.end_ms))
-    vision, confirmed, unconfirmed = drafted(kind, ranges, evidence)
     return Opinions([*sources, *vision], mark, confirmed, unconfirmed)
+
+
+def _one_ending(pieces: Sequence[tuple[int, int]], mark: chapters.Mark | None, confirmed: Sequence[tuple[int, int]]):
+    """Plex's credits as one piece per ending. A detector often marks an ending in fragments (the song, then the cast
+    list, then the last seconds); those are one ending, not several opinions. Pieces are joined when the file's chapters
+    show them inside one ending that only a preview (or nothing) follows, or when the comparison with other episodes
+    confirmed the whole hole between two of them. A piece outside the ending's chapter, or a hole nothing vouches for,
+    is left alone: story may lie in it."""
+    ordered = sorted(pieces)
+    if len(ordered) < 2:
+        return ordered
+    inside = mark is not None and mark.follows in ("preview", "nothing")
+    runs = merged(confirmed)
+    joined = [ordered[0]]
+    for start, end in ordered[1:]:
+        first, last = joined[-1]
+        chaptered = inside and mark is not None and first >= mark.start_ms - TOLERANCE_MS and start >= first
+        vouched = any(a <= last + TOLERANCE_MS and b >= start - TOLERANCE_MS for a, b in runs)
+        if start <= last or chaptered or vouched:
+            joined[-1] = (first, max(last, end))
+        else:
+            joined.append((start, end))
+    return joined
 
 
 def picks(

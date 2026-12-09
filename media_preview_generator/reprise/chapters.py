@@ -155,6 +155,22 @@ def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[s
     return found
 
 
+STORY_MIN_MS = 5000  # what follows an ending counts as story only from this long (a closing shot is not)
+
+
+def story_after(chapters: Sequence[tuple[str, int, int]]) -> list[tuple[int, int]]:
+    """The chapters that carry story after the last ending chapter (an epilogue, a Part C, a scene after the credits):
+    every one that is neither a preview nor a closing shot shorter than :data:`STORY_MIN_MS`. Empty without an ending."""
+    last = max((i for i, (title, _, _) in enumerate(chapters) if _key(title) in _CREDITS), default=None)
+    if last is None:
+        return []
+    return [
+        (start, end)
+        for title, start, end in chapters[last + 1 :]
+        if not _AFTER_CREDITS.match(_key(title)) and end - start >= STORY_MIN_MS
+    ]
+
+
 def spans(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[str, tuple[int, int, int]]:
     """``{kind: (start_ms, end_ms, chapter_ms)}`` the chapters propose for a file of this length (see ``layout``)."""
     return {kind: (m.start_ms, m.stop_ms, m.chapter_ms) for kind, m in layout(chapters, duration_ms).items()}

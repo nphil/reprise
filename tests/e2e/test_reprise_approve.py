@@ -848,7 +848,7 @@ def test_keeping_my_approval_leaves_it_alone_and_a_moved_correction_sends_the_mo
 def _score(**changes) -> dict:
     found = {
         "at": 1_700_000_000,
-        "logic": "cross-check-2",
+        "logic": "cross-check-3",
         "episodes": 12,
         "overall": {
             "answers": 20,

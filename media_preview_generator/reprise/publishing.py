@@ -24,9 +24,10 @@ from loguru import logger
 from ..markers.models import Marker, MarkerType
 from ..markers.publishers import plex_db
 from ..markers.publishers.base import Capability
+from . import chapters, credits_rules
 from .admission import stable_metadata
 from .identity import is_current
-from .models import PlaybackIdentity
+from .models import PlaybackIdentity, PublicationRefused
 from .review import plex_projection
 from .store import RevisionConflict
 
@@ -517,8 +518,25 @@ class ReprisePublisher:
             canonical.append({"version": asdict(version), "result": asdict(result), "bindings": matches})
         if not selected_found:
             raise PublicationConflict("The selected exact playback identity is not current")
+        self._check_credits(wanted, self.store.get_media(media_version_id))
         # Stable JSON shape avoids tuple/list differences after durable reload.
         return json.loads(_json(canonical)), wanted
+
+    @staticmethod
+    def _check_credits(projection, version):
+        """Refuse a credits set that would leave the player not knowing what to do (see ``credits_rules``): the
+        approval is taken back to the owner's list with the reason instead of reaching Plex. Only the credits that
+        are being written are looked at: they replace every credits marker Plex holds for the episode."""
+        spans = [(start, end) for kind, start, end in projection or () if kind == "credits"]
+        if not spans or version is None:
+            return
+        from ..gpu.ffmpeg_capabilities import ffmpeg_binary
+        from .media import paired_ffprobe
+
+        marks = chapters.read(paired_ffprobe(ffmpeg_binary()), version.canonical_path)
+        found = credits_rules.problems(spans, version.duration_ms, marks)
+        if found:
+            raise PublicationRefused(" ".join(p.sentence for p in found))
 
     @staticmethod
     def _plan(conn, before, projection):
