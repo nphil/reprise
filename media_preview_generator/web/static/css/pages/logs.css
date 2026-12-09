@@ -9,6 +9,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     flex-direction: column;
     gap: 14px;
     height: var(--log-page-h, calc(100vh - 56px)); /* script sets --log-page-h to whatever is left under the page header */
+    height: var(--log-page-h, calc(100dvh - 56px));
     min-height: 420px;
     padding: 24px 0 16px;
     overflow: hidden;

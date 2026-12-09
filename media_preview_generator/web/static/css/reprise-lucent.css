@@ -26,7 +26,7 @@
 .lu-row { display: flex; align-items: center; gap: var(--lu-space-3); min-width: 0; }
 .lu-row.lu-wrap { flex-wrap: wrap; }
 .lu-col { display: flex; flex-direction: column; min-width: 0; }
-.lu-grow { flex: 1 1 0; min-width: 0; }
+.lu-grow { flex: 1 1 10rem; min-width: min(10rem, 100%); }
 .lu-end { margin-left: auto; }
 .lu-ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lu-measure { max-width: 68ch; }
@@ -154,7 +154,7 @@
 /* ── 5. Surfaces ────────────────────────────────────────────────────────────────────────────────────────────── */
 /* A panel is flat: one border, no shadow. Only layers that float (tray, popover, toast) carry a shadow. */
 .lu-panel { background: var(--lu-material-overlay); border: 1px solid var(--lu-material-edge); border-radius: var(--lu-radius-card); }
-.lu-panel > .lu-panel-head { display: flex; align-items: center; gap: var(--lu-space-3); padding: var(--lu-space-4) var(--lu-space-5); }
+.lu-panel > .lu-panel-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lu-space-3); padding: var(--lu-space-4) var(--lu-space-5); }
 .lu-well { background: var(--lu-material-well); border-radius: var(--lu-radius-row); box-shadow: var(--lu-neumorphic-inset); }
 .lu-divide > * + * { border-top: 1px solid var(--lu-material-edge); }
 .lu-gt {

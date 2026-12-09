@@ -39,6 +39,7 @@
 
 /* ── What was just done (a floating tray with its Undo) ────────────────────────────────────────────────────── */
 .ap-sent { max-height: min(46dvh, 420px); overflow: auto; }
+@media (max-width: 600px) { .ap-sent { max-height: min(34dvh, 300px); } }
 .ap[data-view="review"] .ap-sent, .ap[data-view="review"] .ap-accuracy { display: none; }
 .ap-accuracy { margin-top: var(--lu-space-5); }
 .ap-accuracy-body { display: grid; gap: var(--lu-space-2); padding: 0 var(--lu-space-5) var(--lu-space-4); }

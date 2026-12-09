@@ -770,6 +770,7 @@ html[data-bs-theme="dark"] .nav-pills .nav-link:hover {
 
 body {
     min-height: 100vh;
+    min-height: 100dvh;
 }
 
 /* The navbar flips with the page theme. Dark mode keeps the deep Plex
@@ -1015,6 +1016,7 @@ a:focus-visible > .sponsor-cup {
     width: 28rem;
     max-width: 95vw;
     max-height: 70vh;
+    max-height: 70dvh;
     overflow-y: auto;
     border-radius: var(--radius);
     box-shadow: var(--shadow-2);
@@ -1576,6 +1578,7 @@ html[data-bs-theme="light"] .log-level-critical { color: #b02a37; }
     #logsContent,
     #fileResultsTable + div {
         max-height: 60vh !important;
+        max-height: 60dvh !important;
     }
     /* Modal footer with the operator-action buttons (Retry now / Cancel
        chain / Open BIF) + Copy / Download / Refresh / Close needs to

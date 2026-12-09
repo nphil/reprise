@@ -1450,6 +1450,7 @@ html[data-bs-theme="light"] .insp-centre {
 .insp-dialog {
     width: min(800px, calc(100vw - 32px));
     max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
     box-sizing: border-box;
     padding: 20px 24px 24px;
     background: var(--insp-card);
