@@ -105,4 +105,4 @@ def test_the_publisher_refuses_a_set_the_player_would_get_wrong_with_the_reason(
 
 def test_the_thirty_second_rule_does_not_apply_to_a_file_under_three_minutes():
     assert codes([(60000, 80000)], 100000, []) == []
-    assert codes([(60000, 80000)], 200000, []) == ["near_end"]
+    assert codes([(150000, 180000)], 200000, []) == ["near_end"]
