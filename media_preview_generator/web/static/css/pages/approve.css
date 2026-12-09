@@ -38,8 +38,9 @@
 .ap .lu-gt.lu-big .bi { font-size: 30px; }
 
 /* ── What was just done (a floating tray with its Undo) ────────────────────────────────────────────────────── */
-.ap-sent { max-height: min(46dvh, 420px); overflow: auto; }
-@media (max-width: 600px) { .ap-sent { max-height: min(34dvh, 300px); } }
+.ap-sent { max-height: min(46dvh, 420px); overflow: auto; scroll-margin-bottom: calc(var(--rp-dock-clearance, 0px) + var(--lu-space-4)); }
+/* On a phone the tray sits in the page after the list, not over it: nothing on screen is hidden when the page opens. */
+@media (max-width: 600px) { .ap-sent { position: static; max-height: none; overflow: visible; margin-bottom: var(--lu-space-4); } }
 .ap[data-view="review"] .ap-sent, .ap[data-view="review"] .ap-accuracy { display: none; }
 .ap-accuracy { margin-top: var(--lu-space-5); }
 .ap-accuracy-body { display: grid; gap: var(--lu-space-2); padding: 0 var(--lu-space-5) var(--lu-space-4); }
@@ -132,6 +133,8 @@
   .ap-buttons [data-act="skip"] { grid-column: 1 / -1; }
   .ap-buttons .lu-kbd { display: none; }
   .ap .lu-toasts { bottom: calc(var(--rp-dock-clearance, 0px) + 12rem); }
+  /* One skip at a time: the Review title only costs room the clips need (it stays for screen readers). */
+  .ap[data-view="review"] .lu-head { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ap-sent-row { flex-wrap: wrap; }
   .ap-sent-row > .lu-col { flex: 1 1 9rem; }
   .ap-sent-actions { margin-inline-start: calc(var(--h-btn) + var(--lu-space-3)); }

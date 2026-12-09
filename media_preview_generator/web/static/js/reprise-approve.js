@@ -380,6 +380,7 @@
   function remember(result, season) {
     state.sent.unshift({ result, label: result.show + ' · ' + (season.label || 'Season ' + result.season), undone: null, busy: false });
     renderSent();
+    sentEl.scrollIntoView({ block: 'nearest' });   // on a phone the tray sits at the end of the page: bring the new result (and its Undo) into view
   }
 
   function sentView(entry) {

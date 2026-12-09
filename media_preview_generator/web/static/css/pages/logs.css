@@ -168,7 +168,7 @@ main.page-shell:has(.log-page) { padding-block: 0 !important; }
     .log-seg-label { display: none; }
     .log-toolbar .form-select { min-height: 40px; }
     /* Time, level and source flow along the first line and wrap when they do not fit, so no source name is cut off. */
-    #logContainer .log-line { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, .04); }
+    #logContainer .log-line { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 4px 52px 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, .04); }   /* the right edge is left clear for the floating scroll buttons */
     .log-line .log-mod { min-width: 0; }
     .log-line .log-msg { flex: 1 1 100%; }
     .log-line .log-detail { flex: 1 1 100%; }
