@@ -20,9 +20,9 @@ from dataclasses import dataclass, replace
 
 from loguru import logger
 
-from . import consensus, creditveto, localvision, postcredits, refine, replay, shadow, truthcases
+from . import consensus, creditveto, localvision, postcredits, publishing, refine, replay, shadow, truthcases
 from .eyes import Eyes
-from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, TEXT_VETO
+from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, TEXT_VETO
 
 LOGIC = "self-reliance-1"
 PASS_GAP_S = 60  # an episode is looked at at most this often
@@ -125,12 +125,41 @@ def audit_findings(case: replay.Case, eyes: Eyes) -> list[Finding]:
     return found
 
 
-def findings(case: replay.Case, answers: dict[str, replay.Answer], eyes: Eyes) -> list[Finding]:
-    """Everything the abilities would say about one episode: its answers (``decide_case``) are checked, and the
-    owner's approved skips, if it has any, are audited."""
+def replace_finding(kind: str, own: tuple[int, int], checked: list[Finding]) -> Finding | None:
+    """Whether Reprise's own earlier send for ``kind`` (``own``) should be replaced by the answer now: only when that
+    answer is strictly longer (more than ``replay.NEAR_MS``), takes in the whole of the earlier one (within a second)
+    and the edge check stands behind it (no dispute, every edge settled)."""
+    decided = next((f for f in checked if f.name == BOUNDARY and f.claim), None)
+    if decided is None or any(f.name == ESCALATE for f in checked):
+        return None
+    start, end = decided.would["span"]
+    if (
+        (end - start) - (own[1] - own[0]) <= replay.NEAR_MS
+        or start > own[0] + replay.EXACT_MS
+        or end < own[1] - replay.EXACT_MS
+    ):
+        return None
+    would = {"span": [start, end], "replaces": list(own), "basis": decided.would["basis"]}
+    return Finding(REPLACE, kind, would, {"span": list(own), "how": "sent"}, True)
+
+
+def findings(
+    case: replay.Case,
+    answers: dict[str, replay.Answer],
+    eyes: Eyes,
+    own: dict[str, tuple[int, int]] | None = None,
+) -> list[Finding]:
+    """Everything the abilities would say about one episode: its answers (``decide_case``) are checked, the owner's
+    approved skips, if it has any, are audited, and where Reprise's own earlier send (``own``) is shorter than the
+    answer now, it says so."""
     found: list[Finding] = []
     for kind, answer in answers.items():
-        found += edge_findings(kind, answer.span(), answer.how, case.duration_ms, eyes)
+        edges = edge_findings(kind, answer.span(), answer.how, case.duration_ms, eyes)
+        found += edges
+        if own and kind in own and answer.sure:
+            replacement = replace_finding(kind, own[kind], edges)
+            if replacement is not None:
+                found.append(replacement)
         story = story_finding(kind, answer.span(), answer.how, case.chapters, case.duration_ms, eyes)
         if story is not None:
             found.append(story)
@@ -279,7 +308,7 @@ class SelfReliance:
             eyes = self._make_eyes(version.canonical_path, cfg if loaded else replace(cfg, enabled=False))
             learner = getattr(service, "learner", None)
             answers = replay.decide_case(case, learner.lessons(case.show) if learner else ())
-            found = findings(case, answers, eyes)
+            found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR))
         except Exception as exc:
             logger.warning("An episode could not be looked at: {}", type(exc).__name__)
             self.record.mark_examined(version_id, LOGIC, now, now + RETRY_S)
