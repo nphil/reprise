@@ -65,6 +65,55 @@ class _Offline:
         raise RuntimeError("no calls are made when looking back")
 
 
+def build_case(service, version_id, *, need_truth=True):
+    """The case of one episode: what Reprise knows of it before anything is written (chapters, Plex's own markers, the
+    online databases' stored answers, the draft, the picture's cuts at every time an edge may fall) and, when the owner
+    has an answer, that answer. None when the file cannot be read now, has no episode, or (with ``need_truth``) has no
+    answer from the owner."""
+    from ..gpu.ffmpeg_capabilities import ffmpeg_binary
+    from .media import paired_ffprobe
+
+    store = service.store
+    version, bindings = store.get_media(version_id), service._bindings(version_id)
+    if not version or not bindings:
+        return None
+    identity, server_id, meta = bindings[0]
+    marks = chapters.read(paired_ffprobe(ffmpeg_binary()), version.canonical_path)
+    with store.marker_store._reading() as conn:
+        plex = truthcases.plex_before_any_write(conn, version_id, meta)
+    windows = service._database_windows(
+        offline_lookups(store),
+        version,
+        [(identity, server_id, {**meta, "candidates": plex})],
+        [],
+        SimpleNamespace(id="", priority=0),
+    ).get(version_id, ())
+    with store.marker_store._reading() as conn:
+        case = truthcases.make_case(
+            conn,
+            version_id,
+            chapter_marks=marks,
+            online=truthcases.online_dicts(windows),
+            show=patterns.show_of(server_id, meta),
+            need_truth=need_truth,
+        )
+    if case is None:
+        return None
+    case.extra["title"] = str(meta.get("show_title") or "")
+    reader = service._cut_reader(version)
+    if reader is not None:
+        case.cuts = truthcases.cuts_from(reader, case)
+    return case
+
+
+def offline_lookups(store):
+    """Online lookups that only read the answers already stored: a look back at an episode must neither call a
+    database nor leave a failed lookup behind."""
+    return online.OnlineLookups(
+        _StoredAnswers(store), clients={source: _Offline() for source in Source}, clock=lambda: _EPOCH
+    )
+
+
 class Learner:
     """What Reprise has learned from the owner, read by the rules and kept up to date in the background."""
 
@@ -179,41 +228,12 @@ class Learner:
 
     def _case(self, version_id, now):
         """Keep the case of one episode. Returns 1 when kept, 0 when the file cannot be read now."""
-        from ..gpu.ffmpeg_capabilities import ffmpeg_binary
-        from .media import paired_ffprobe
-
-        service, store = self.service, self.service.store
-        version, bindings = store.get_media(version_id), service._bindings(version_id)
-        if not version or not bindings:
-            return 0
-        identity, server_id, meta = bindings[0]
-        marks = chapters.read(paired_ffprobe(ffmpeg_binary()), version.canonical_path)
-        with store.marker_store._reading() as conn:
-            plex = truthcases.plex_before_any_write(conn, version_id, meta)
-        windows = service._database_windows(
-            online.OnlineLookups(
-                _StoredAnswers(store), clients={source: _Offline() for source in Source}, clock=lambda: _EPOCH
-            ),
-            version,
-            [(identity, server_id, {**meta, "candidates": plex})],
-            [],
-            SimpleNamespace(id="", priority=0),
-        ).get(version_id, ())
-        with store.marker_store._reading() as conn:
-            case = truthcases.make_case(
-                conn,
-                version_id,
-                chapter_marks=marks,
-                online=truthcases.online_dicts(windows),
-                show=patterns.show_of(server_id, meta),
-            )
+        case = build_case(self.service, version_id)
         if case is None:
             return 0
-        case.extra["title"] = str(meta.get("show_title") or "")
-        reader = service._cut_reader(version)
-        if reader is not None:
-            case.cuts = truthcases.cuts_from(reader, case)
-        store.save_truth_case(version_id, case.show, case.truth, now, json.dumps(case.to_json(), separators=(",", ":")))
+        self.service.store.save_truth_case(
+            version_id, case.show, case.truth, now, json.dumps(case.to_json(), separators=(",", ":"))
+        )
         return 1
 
     def score(self, now=None):

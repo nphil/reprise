@@ -990,6 +990,11 @@ def detect_credits_text(
     origin = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
     end_ms = None if result.end_s is None else int(round(result.end_s * 1000))
     found = Candidate(MarkerType.CREDITS, int(round(result.start_s * 1000)), end_ms, Source.CREDITS_TEXT, origin=origin)
+    from ...reprise import creditveto
+
+    if creditveto.review(rec.canonical_path, found.start_ms, cast(int, rec.duration_ms)):
+        logger.info("The local model sees no credit text after {}'s start: it is not taken", name)
+        return DetectorAnswer((), _basis(chapter_ms))
     return DetectorAnswer((found,), _basis(chapter_ms))
 
 

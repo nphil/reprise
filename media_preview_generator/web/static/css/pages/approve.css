@@ -48,6 +48,10 @@
 .ap-accuracy-line { margin: 0; }
 .ap-accuracy-line b { font-size: 1.5em; font-weight: 700; margin-right: var(--lu-space-1); }
 .ap-accuracy ul { margin: 0; padding-left: 1.2em; }
+.ap-accuracy .ap-abilities { list-style: none; padding: 0; display: grid; gap: var(--lu-space-3); }
+.ap-ability { display: flex; align-items: flex-start; gap: var(--lu-space-3); min-width: 0; }
+.ap-ability + .ap-ability { padding-top: var(--lu-space-3); border-top: 1px solid var(--lu-material-edge); }
+.ap-ability .lu-btn { flex: none; }
 .ap-sent-row { display: flex; align-items: flex-start; gap: var(--lu-space-3); min-width: 0; }
 .ap-sent-row + .ap-sent-row { padding-top: var(--lu-space-3); border-top: 1px solid var(--lu-material-edge); }
 .ap-sent-row > .lu-col { padding-top: 2px; }

@@ -874,6 +874,24 @@ class RepriseStore:
             for r in rows
         ]
 
+    def version_id_at(self, path):
+        """The id of the file at this path in the library, or None."""
+        with self.marker_store._reading() as c:
+            row = c.execute(
+                "SELECT id FROM reprise_media_versions WHERE json_extract(data,'$.canonical_path')=? LIMIT 1", (path,)
+            ).fetchone()
+        return row["id"] if row else None
+
+    def analysed_ids(self):
+        """The files in the library with a complete, current-method analysis, in the order they were first seen."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT b.version_id FROM reprise_bindings b JOIN reprise_decision_results r ON r.version_id=b.version_id "
+                "WHERE b.active=1 AND r.status='complete' AND r.policy_version=? GROUP BY b.version_id ORDER BY MIN(b.rowid)",
+                (POLICY_VERSION,),
+            ).fetchall()
+        return [r["version_id"] for r in rows]
+
     # ── what the owner confirmed, kept as cases to learn from and to score the rules against (see ``learning``) ─────
 
     def truth_cases(self):

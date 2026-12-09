@@ -10,7 +10,7 @@
   const fmt = Clip.fmt;
   const queueEl = $('apQueue'), reviewEl = $('apReview'), noticeEl = $('apNotice'), subEl = $('apSub'), sentEl = $('apSent'), accuracyEl = $('apAccuracy'), titleEl = $('apTitle');
 
-  const state = { sent: [], review: null, route: 0, sending: false };
+  const state = { sent: [], review: null, route: 0, sending: false, score: null };
 
   /* ── small helpers ────────────────────────────────────────────────────────────────────────────────────────── */
   const el = (tag, cls, text) => {
@@ -595,13 +595,7 @@
     const where = miss.title + ' S' + String(miss.season).padStart(2, '0') + 'E' + String(miss.episode).padStart(2, '0');
     return where + ' · ' + (KIND[miss.kind] || miss.kind) + ' · ' + [...parts, what].filter(Boolean).join(', ');
   }
-  function renderAccuracy(score) {
-    const all = score && score.overall;
-    accuracyEl.hidden = !all || !all.answers;
-    if (accuracyEl.hidden) { accuracyEl.replaceChildren(); return; }
-    const head = el('div', 'lu-panel-head');
-    head.append(el('h2', 'lu-title lu-grow', 'How often Reprise was right'),
-      el('span', 'lu-cap lu-muted', 'Checked ' + new Date(score.at * 1000).toLocaleDateString() + ' against ' + plural(score.episodes, 'episode') + ' you confirmed'));
+  function scoreRows(score, all) {
     const line = el('p', 'ap-accuracy-line');
     line.append(el('b', null, Math.round(100 * all.right / all.answers) + '%'),
       ' of the skips you confirmed were found by Reprise to within a second (' + all.right + ' of ' + all.answers + ').');
@@ -625,14 +619,66 @@
       more.append(list);
       rows.push(more);
     }
+    return rows;
+  }
+
+  /* The newer abilities: each one only watches until its record on your own episodes says it may act, then tells you
+     and turns itself on a day later. These rows say where each one stands and let you keep one off or turn one on. */
+  const ABILITY_TONE = { watching: 'lu-inf', ready: 'lu-warn', on: 'lu-pos', kept_off: 'lu-muted', turned_off: 'lu-warn' };
+  const ABILITY_NAME = { watching: 'Watching', ready: 'Ready', on: 'On', kept_off: 'Kept off', turned_off: 'Turned itself off' };
+  function abilityRows(abilities) {
+    const list = el('ul', 'ap-abilities');
+    for (const item of abilities) {
+      const row = el('li', 'ap-ability');
+      row.dataset.ability = item.name;
+      const words = el('div', 'lu-col lu-grow');
+      const label = item.status === 'watching' && item.acts !== false
+        ? 'Watching ' + Math.min(item.checked, item.needed) + '/' + item.needed : ABILITY_NAME[item.status] || item.status;
+      const head = el('b', null, item.title + ' · ');
+      head.append(el('span', ABILITY_TONE[item.status] || '', label));
+      words.append(head, el('span', 'lu-cap lu-muted', 'It ' + item.does + '.'), el('span', 'lu-cap lu-muted', item.text));
+      row.append(words);
+      if (item.acts !== false) {
+        const on = item.status === 'on' || item.status === 'ready';
+        const control = button(on ? 'Keep it off' : 'Turn it on', { cls: 'lu-quiet', act: on ? 'ability-off' : 'ability-on' });
+        control.dataset.ability = item.name;
+        row.append(control);
+      }
+      list.append(row);
+    }
+    return list;
+  }
+
+  function renderAccuracy(score, abilities) {
+    const all = score && score.overall;
+    const scored = Boolean(all && all.answers), listed = Boolean(abilities && abilities.length);
+    accuracyEl.hidden = !scored && !listed;
+    if (accuracyEl.hidden) { accuracyEl.replaceChildren(); return; }
+    const head = el('div', 'lu-panel-head');
+    head.append(el('h2', 'lu-title lu-grow', 'How often Reprise was right'));
+    if (scored) head.append(el('span', 'lu-cap lu-muted', 'Checked ' + new Date(score.at * 1000).toLocaleDateString() + ' against ' + plural(score.episodes, 'episode') + ' you confirmed'));
+    const rows = scored ? scoreRows(score, all) : [];
+    if (listed) {
+      rows.push(el('p', 'lu-muted', 'Newer checks. Each one only watches until it has matched your own answers on enough episodes, then it tells you and turns itself on a day later.'), abilityRows(abilities));
+    }
     const body = el('div', 'ap-accuracy-body');
     body.append(...rows);
     accuracyEl.replaceChildren(head, body);
   }
   async function loadAccuracy() {
-    try { renderAccuracy((await api('/accuracy')).score); }
+    try { const data = await api('/accuracy'); state.score = data.score; renderAccuracy(data.score, data.abilities); }
     catch (_) { accuracyEl.hidden = true; }   // a figure that cannot be read is simply not shown
   }
+  accuracyEl.addEventListener('click', event => {
+    const control = event.target.closest('button[data-act^="ability-"]');
+    if (!control) return;
+    act(control, async () => {
+      const on = control.dataset.act === 'ability-on';
+      const data = await api('/abilities', { name: control.dataset.ability, on });
+      toast(on ? 'Turned on.' : 'Kept off. It only watches.');
+      renderAccuracy(state.score, data.abilities);
+    });
+  });
 
   /* ═══ The review: one by one ═══════════════════════════════════════════════════════════════════════════════════ */
   const startOf = item => (item.edit ? item.edit.start_ms : item.start_ms);

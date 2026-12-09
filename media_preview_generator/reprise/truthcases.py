@@ -196,14 +196,16 @@ def make_case(
     online: Sequence[dict],
     cuts: Sequence[Sequence] = (),
     show: str | None = None,
+    need_truth: bool = True,
 ) -> Case | None:
-    """The case of one episode, or None when it has no binding to a show's episode or no answer from the owner."""
+    """The case of one episode, or None when it has no binding to a show's episode or (unless ``need_truth`` is off, for
+    an episode looked at before the owner has said anything) no answer from the owner."""
     version = conn.execute("SELECT data FROM reprise_media_versions WHERE id=?", (version_id,)).fetchone()
     binding = conn.execute(
         "SELECT metadata FROM reprise_bindings WHERE version_id=? AND active=1 ORDER BY rowid LIMIT 1", (version_id,)
     ).fetchone()
     truth = truth_of(conn, version_id)
-    if version is None or binding is None or not truth:
+    if version is None or binding is None or (need_truth and not truth):
         return None
     meta = json.loads(binding["metadata"])
     season, episode = meta.get("season"), meta.get("episode")

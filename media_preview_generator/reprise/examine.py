@@ -1,0 +1,347 @@
+"""Looking at an episode's frames and sound with the newer abilities, in the background and at low priority.
+
+For one episode this works out what each ability would do (``findings``) and writes it down in the ``shadow`` record next
+to what Reprise did. An ability that is **on** then also acts on it: the next time the cross-check runs for the episode
+(``apply``) its picks carry the result, so nothing here ever reaches Plex except through the same senders, checks and
+undo as every other suggestion.
+
+The pass runs one episode at a time, after the other automatic work, only when no one is watching Plex and processing
+is not paused (quiet hours included), reading a few seconds around each edge and asking the local model for no more than
+``Eyes.budget`` frames. Episodes the owner has an answer for come first, because their record settles at once.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+
+from loguru import logger
+
+from . import consensus, creditveto, localvision, postcredits, refine, replay, shadow, truthcases
+from .eyes import Eyes
+from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, TEXT_VETO
+
+LOGIC = "self-reliance-1"
+PASS_GAP_S = 60  # an episode is looked at at most this often
+RESOLVE_EVERY_S = 600  # the record is compared with the owner's answers at most this often
+START_FLOOR_MS = 1500  # a skip that starts this close to the file's start has no start to check
+AUDIT_MIN_MS = replay.NEAR_MS  # the picture must put an approved edge further than this away to suggest a change
+RETRY_S = 12 * 3600  # an episode that needed the model while it was not loaded is looked at again after this
+NOTE_BOUNDARY = "Checked against the picture and the sound."
+NOTE_STORY = "The story carries on after the credits, so the skip stops where it starts."
+NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
+
+
+@dataclass(frozen=True)
+class Finding:
+    name: str
+    kind: str
+    would: dict
+    actual: dict | None
+    claim: bool
+
+
+def _final(duration_ms: int, end_ms: int) -> bool:
+    return end_ms >= duration_ms - consensus.END_SNAP_MS
+
+
+def edge_findings(kind: str, span: list[int], how: str, duration_ms: int, eyes: Eyes) -> list[Finding]:
+    """The edge check of one answer (``span`` is what Reprise would send or suggest) and, where it cannot settle an
+    edge, the escalation that sends it to Review."""
+    start, end = span
+    ref_s = refine.refine_edge(eyes, "start", start, duration_ms) if start > START_FLOOR_MS else None
+    ref_e = refine.refine_edge(eyes, "end", end, duration_ms) if not _final(duration_ms, end) else None
+    checked = [r for r in (ref_s, ref_e) if r is not None]
+    if not checked:
+        return []
+    actual = {"span": list(span), "how": how}
+    found = []
+    claim = all(r.claims for r in checked)
+    new = [ref_s.at_ms if ref_s else start, ref_e.at_ms if ref_e else end]
+    would = {
+        "span": new,
+        "moved": new != list(span),
+        "basis": sorted({b for r in checked for b in r.basis}),
+        "asked": sum(r.asked for r in checked),
+    }
+    if claim or any(r.status == refine.DISPUTED for r in checked):
+        found.append(Finding(BOUNDARY, kind, would, actual, claim))
+    disputed = [r for r in checked if r.status == refine.DISPUTED]
+    if disputed:
+        clips = sorted({t for r in disputed for t in r.candidates})
+        found.append(
+            Finding(ESCALATE, kind, {"escalate": "edges", "span": list(span), "clips": clips[:6]}, actual, True)
+        )
+    return found
+
+
+def story_finding(
+    kind: str, span: list[int], how: str, marks: list[list], duration_ms: int, eyes: Eyes
+) -> Finding | None:
+    """Whether story follows the credits of an answer that runs to the very end of the file."""
+    if kind != "credits" or not _final(duration_ms, span[1]):
+        return None
+    story = postcredits.detect([(str(t), int(a), int(b)) for t, a, b in marks], span[0], duration_ms, eyes)
+    actual = {"span": list(span), "how": how}
+    if story is None:
+        return Finding(POST_CREDITS, kind, {"final": True}, actual, True)
+    end = story.from_ms
+    moved = refine.refine_edge(eyes, "end", end, duration_ms)
+    if moved.claims and abs(moved.at_ms - end) <= refine.MOVE_MS:
+        end = moved.at_ms
+    return Finding(
+        POST_CREDITS,
+        kind,
+        {"final": False, "end_ms": end, "basis": list(story.basis), "asked": story.asked},
+        actual,
+        True,
+    )
+
+
+def audit_findings(case: replay.Case, eyes: Eyes) -> list[Finding]:
+    """For each skip the owner approved: whether the picture and the sound agree with it, or put an edge further away
+    than ``AUDIT_MIN_MS`` (then a correction is suggested; the approval itself is never touched)."""
+    found = []
+    for kind, span in case.truth.items():
+        if not span:
+            continue
+        start, end = span
+        ref_s = refine.refine_edge(eyes, "start", start, case.duration_ms) if start > START_FLOOR_MS else None
+        ref_e = refine.refine_edge(eyes, "end", end, case.duration_ms) if not _final(case.duration_ms, end) else None
+        checked = [r for r in (ref_s, ref_e) if r is not None]
+        if not checked or not all(r.claims for r in checked):
+            continue
+        new = [ref_s.at_ms if ref_s else start, ref_e.at_ms if ref_e else end]
+        differs = any(abs(a - b) > AUDIT_MIN_MS for a, b in zip(new, span, strict=True))
+        would = {
+            "span": new if differs else list(span),
+            "differs": differs,
+            "basis": sorted({b for r in checked for b in r.basis}),
+        }
+        found.append(Finding(AUDIT, kind, would, {"span": list(span), "how": "approved"}, True))
+    return found
+
+
+def findings(case: replay.Case, answers: dict[str, replay.Answer], eyes: Eyes) -> list[Finding]:
+    """Everything the abilities would say about one episode: its answers (``decide_case``) are checked, and the
+    owner's approved skips, if it has any, are audited."""
+    found: list[Finding] = []
+    for kind, answer in answers.items():
+        found += edge_findings(kind, answer.span(), answer.how, case.duration_ms, eyes)
+        story = story_finding(kind, answer.span(), answer.how, case.chapters, case.duration_ms, eyes)
+        if story is not None:
+            found.append(story)
+    found += audit_findings(case, eyes) if case.truth else []
+    return found
+
+
+# ── acting on what was found ────────────────────────────────────────────────────────────────────────────────────
+
+
+def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration_ms: int) -> tuple[dict, list[dict]]:
+    """The cross-check's ``picks`` changed by the abilities that are on, from the rows written down for this episode.
+    A row only counts while the pick is still the span it was written for (within a second): when the rules or the
+    sources moved it since, the row is stale and ignored. Every change is a plain note on the pick. Returns the new
+    picks and the rows that changed something."""
+    out, used = dict(picks), []
+    for row in rows:
+        base = picks.get(row["kind"])
+        if base is None or not row["claim"] and row["name"] != ESCALATE or not acting(row["name"]):
+            continue
+        was = (row["actual"] or {}).get("span")
+        if was is None or abs(was[0] - base.start_ms) > replay.EXACT_MS or abs(was[1] - base.end_ms) > replay.EXACT_MS:
+            continue
+        pick, would = out[row["kind"]], row["would"]
+        if row["name"] == BOUNDARY and would.get("moved"):
+            out[row["kind"]] = replace(
+                pick, start_ms=would["span"][0], end_ms=would["span"][1], notes=(*pick.notes, NOTE_BOUNDARY)
+            )
+        elif row["name"] == POST_CREDITS and would.get("final") is False and pick.final:
+            out[row["kind"]] = replace(
+                pick, end_ms=would["end_ms"], final=False, sure=False, notes=(*pick.notes, NOTE_STORY)
+            )
+        elif row["name"] == ESCALATE:
+            out[row["kind"]] = replace(pick, sure=False, notes=(*pick.notes, NOTE_DISPUTED))
+        else:
+            continue
+        used.append(row)
+    return out, used
+
+
+# ── the background pass ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+class SelfReliance:
+    """Runs the abilities over the library one episode at a time and keeps their record (see ``shadow``)."""
+
+    def __init__(
+        self,
+        service,
+        state,
+        record: shadow.Shadow,
+        *,
+        clock=time.time,
+        hold=lambda: None,
+        paused=lambda: False,
+        tell=lambda spec, figures: True,
+        warn=lambda spec, why: None,
+        make_eyes: Callable[[str, localvision.Config], Eyes] | None = None,
+    ) -> None:
+        self.service, self.state, self.record, self._clock = service, state, record, clock
+        self._hold, self._paused, self._tell, self._warn = hold, paused, tell, warn
+        self._make_eyes = make_eyes or self._eyes
+        self._lock = threading.Lock()
+        self.last: dict = {}
+
+    # what the cross-check reads
+
+    def apply(self, version_id: str, picks: dict, duration_ms: int) -> dict:
+        """``picks`` changed by the abilities that are on (see ``apply``); unchanged while none is."""
+        if not any(self.record.acting(name) for name in shadow.CAPABILITIES):
+            return picks
+        out, used = apply(picks, self.record.rows_of(version_id), self.record.acting, duration_ms)
+        for row in used:
+            self.record.mark_acted(row["name"], version_id, row["kind"])
+        return out
+
+    # the pass
+
+    def _eyes(self, path: str, cfg: localvision.Config) -> Eyes:
+        from ..gpu.ffmpeg_capabilities import ffmpeg_binary
+
+        return Eyes(path, localvision.FfmpegSource(ffmpeg_binary()), cfg)
+
+    def run(self, now: float | None = None) -> None:
+        """One pass, called every minute by the scheduler: settle the record, then look at one more episode."""
+        now = self._clock() if now is None else now
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if now - self.state.get("self_reliance_resolve", 0) >= RESOLVE_EVERY_S:
+                self.state.put("self_reliance_resolve", now)
+                self.settle(now)
+            if self._hold() or self._paused() or now - self.state.get("self_reliance_pass", 0) < PASS_GAP_S:
+                return
+            self.state.put("self_reliance_pass", now)
+            version_id = self._next(now)
+            if version_id is not None:
+                self.look(version_id, now)
+        finally:
+            self._lock.release()
+
+    def settle(self, now: float) -> None:
+        """Compare the record with what the owner has since decided, then let the abilities turn on or off."""
+        store = self.service.store
+        waiting = {
+            r["version_id"]
+            for r in self.record._query(
+                "SELECT DISTINCT version_id FROM reprise_shadow WHERE state=? AND claim=1", shadow.PENDING
+            )
+        }
+        if waiting:
+            with store.marker_store._reading() as conn:
+                truths = {v: truthcases.truth_of(conn, v) for v in waiting}
+            durations = {v: m.duration_ms for v in waiting if (m := store.get_media(v)) is not None}
+            self.record.resolve(truths, durations)
+        self.record.forget_old()
+        self.record.maintain(now, self._tell, self._warn)
+
+    def _next(self, now: float) -> str | None:
+        """The next episode to look at: those with an answer from the owner first, then the rest in the order they
+        were analysed."""
+        done = self.record.done(LOGIC, now)
+        store = self.service.store
+        with store.marker_store._reading() as conn:
+            owned = truthcases.versions_with_truth(conn)
+        ordered = [v for v in owned if v not in done]
+        if ordered:
+            return ordered[0]
+        return next((v for v in store.analysed_ids() if v not in done), None)
+
+    def look(self, version_id: str, now: float) -> bool:
+        """Work out what each ability would do for one episode and write it down; the ones that are on then also act
+        (the episode's cross-check is done again). Returns whether it was looked at."""
+        from .learning import build_case
+
+        service, store = self.service, self.service.store
+        version = store.get_media(version_id)
+        began = time.monotonic()
+        try:
+            case = build_case(service, version_id, need_truth=False)
+            if case is None or version is None:
+                self.record.mark_examined(version_id, LOGIC, now)
+                return False
+            cfg = localvision.config()
+            loaded = cfg.enabled and localvision.model_ready(cfg)
+            eyes = self._make_eyes(version.canonical_path, cfg if loaded else replace(cfg, enabled=False))
+            learner = getattr(service, "learner", None)
+            answers = replay.decide_case(case, learner.lessons(case.show) if learner else ())
+            found = findings(case, answers, eyes)
+        except Exception as exc:
+            logger.warning("An episode could not be looked at: {}", type(exc).__name__)
+            self.record.mark_examined(version_id, LOGIC, now, now + RETRY_S)
+            return False
+        asked = eyes.frames
+        for f in found:
+            self.record.record(f.name, version_id, f.kind, LOGIC, f.would, f.actual, claim=f.claim)
+        for f in (x for x in found if x.name == AUDIT and x.would.get("differs") and self.record.acting(AUDIT)):
+            self._suggest(version_id, case, f, now)
+        self.record.mark_examined(version_id, LOGIC, now, None if loaded else now + RETRY_S)
+        self.last = {"version_id": version_id, "frames": asked, "seconds": round(time.monotonic() - began, 1)}
+        if any(self.record.acting(f.name) and f.name != AUDIT for f in found):
+            self._second_look(version_id)
+        return True
+
+    def _suggest(self, version_id: str, case: replay.Case, f: Finding, now: float) -> None:
+        approved = case.truth[f.kind]
+        new = f.would["span"]
+        gaps = [abs(new[0] - approved[0]), abs(new[1] - approved[1])]
+        edge = "start" if gaps[0] >= gaps[1] else "end"
+        reason = (
+            f"The picture and the sound put the {edge} of this {f.kind} about {max(gaps) / 1000:.0f} s "
+            "from where you approved it."
+        )
+        self.service.store.add_correction(
+            version_id, f.kind, new[0], new[1], tuple(approved), "Picture and sound check", reason, now
+        )
+
+    def _second_look(self, version_id: str) -> None:
+        """Do the episode's cross-check again so the picks carry what the abilities that are on found. Nothing is sent
+        from here."""
+        redo = getattr(self.service, "recheck_episode", None)
+        if redo is not None:
+            try:
+                redo(version_id)
+            except Exception as exc:
+                logger.warning("The second look after a check failed: {}", type(exc).__name__)
+
+    def text_start(self, path: str, start_ms: int, duration_ms: int) -> bool:
+        """The credit text detector found a start at ``start_ms`` of the file at ``path``: ask the model whether the
+        frames after it show credit text, write the decision down and say whether to drop the start (only when the
+        ability is on, the model is loaded, and no frame showed credit text)."""
+        cfg = localvision.config()
+        if not (cfg.enabled and localvision.model_ready(cfg)):
+            return False
+        store = self.service.store
+        found = store.version_id_at(path)
+        if found is None:
+            return False
+        look = creditveto.check(self._make_eyes(path, cfg), start_ms, duration_ms)
+        if look is None:
+            return False
+        self.record.record(
+            TEXT_VETO,
+            found,
+            "credits",
+            creditveto.__name__,
+            {"veto": look.veto, "start_ms": start_ms, "seen": look.seen, "frames": look.frames},
+            {"span": [start_ms, duration_ms], "how": "text"},
+            claim=True,
+        )
+        return look.veto and self.record.acting(TEXT_VETO)
+
+    def figures(self) -> dict:
+        return json.loads(json.dumps(self.last))

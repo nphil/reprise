@@ -324,10 +324,31 @@ def api(store, monkeypatch):
 
 
 def test_the_page_has_no_figure_before_the_first_check_and_then_the_latest_one(api, store):
-    assert api.get("/api/reprise/accuracy").json == {"score": None}
+    assert api.get("/api/reprise/accuracy").json == {"score": None, "abilities": []}
     store.save_replay(7.0, "cross-check-x", {"overall": {"answers": 10, "right": 5}, "shows": [], "misses": []})
     answer = api.get("/api/reprise/accuracy").json["score"]
     assert answer["at"] == 7.0 and answer["overall"] == {"answers": 10, "right": 5}
+
+
+def test_the_owner_can_turn_an_ability_on_or_off_from_the_page(store, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("media_preview_generator.web.auth.is_auth_external", lambda: True)
+    service = RepriseService(store, ServerRegistry(), None)
+    calls = []
+    service.autopilot = SimpleNamespace(
+        abilities=lambda: [{"name": "a", "status": "on"}],
+        set_ability=lambda name, on: calls.append((name, on)) or name == "a",
+    )
+    app = Flask(__name__)
+    app.secret_key = "throwaway"
+    app.register_blueprint(create_reprise_blueprint(service))
+    client = app.test_client()
+    assert client.get("/api/reprise/accuracy").json["abilities"] == [{"name": "a", "status": "on"}]
+    assert client.post("/api/reprise/abilities", json={"name": "a", "on": False}).status_code == 200
+    assert client.post("/api/reprise/abilities", json={"name": "nope", "on": True}).status_code == 400
+    assert client.post("/api/reprise/abilities", json={"name": "a", "on": "yes"}).status_code == 400
+    assert calls == [("a", False), ("nope", True)]
 
 
 def test_only_the_latest_scores_are_kept(store):
