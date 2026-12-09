@@ -1,6 +1,8 @@
 """The newer abilities: what the picture and sound checks decide (with a scripted model), how a decision is judged against
 the owner's answer, and how an ability earns, loses and is told about its right to act."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -476,3 +478,45 @@ def test_the_pass_looks_at_nothing_while_plex_plays_or_processing_is_paused(lab,
     monkeypatch.setattr(reliance, "_next", lambda now: seen.append(now) or None)
     reliance.run(1_800_000_000.0)
     assert seen == [1_800_000_000.0]
+
+
+# ── replacing Reprise's own earlier send ────────────────────────────────────────────────────────────────────────
+
+
+def _decided(span, *, claim=True):
+    return examine.Finding(
+        BOUNDARY, "credits", {"span": span, "moved": False, "basis": ["picture"], "asked": 0}, None, claim
+    )
+
+
+def test_an_earlier_send_is_replaced_only_by_a_strictly_longer_answer_that_covers_it_and_the_edges_stand_behind():
+    own = (1_000_000, 1_200_000)
+    found = examine.replace_finding("credits", own, [_decided([1_000_000, 1_400_000])])
+    assert found.name == shadow.REPLACE and found.would["replaces"] == [1_000_000, 1_200_000] and found.claim
+    assert examine.replace_finding("credits", own, [_decided([1_000_000, 1_201_000])]) is None  # not longer enough
+    assert examine.replace_finding("credits", own, [_decided([1_050_000, 1_400_000])]) is None  # leaves out its start
+    assert examine.replace_finding("credits", own, [_decided([1_000_000, 1_400_000], claim=False)]) is None
+    disputed = examine.Finding(ESCALATE, "credits", {"escalate": "edges"}, None, True)
+    assert examine.replace_finding("credits", own, [_decided([1_000_000, 1_400_000]), disputed]) is None
+
+
+def _journal(store, rows, first=0):
+    with store.transaction() as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS reprise_publication_changes (id INTEGER PRIMARY KEY, media_version_id TEXT, "
+            "state TEXT, actor TEXT, updated_actor TEXT, created_at REAL, updated_at REAL, payload TEXT)"
+        )
+        for i, (state, actor, updated, projection) in enumerate(rows, first):
+            conn.execute(
+                "INSERT INTO reprise_publication_changes VALUES (?,?,?,?,?,?,?,?)",
+                (i, "v1", state, actor, updated, 1.0, 1.0, json.dumps({"projection": json.loads(projection)})),
+            )
+
+
+def test_a_send_counts_as_reprises_own_only_while_no_one_else_has_touched_the_episode(tmp_path):
+    store = Svc(tmp_path).store
+    assert store.own_sends("v1", "auto") == {}  # nothing has ever been sent
+    _journal(store, [("applied", "auto", "auto", '[["credits", 1000000, 1200000]]')])
+    assert store.own_sends("v1", "auto") == {"credits": (1_000_000, 1_200_000)}
+    _journal(store, [("applied", "owner", "owner", '[["intro", 1000, 2000]]')], first=5)
+    assert store.own_sends("v1", "auto") == {}

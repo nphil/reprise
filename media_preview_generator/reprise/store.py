@@ -917,6 +917,26 @@ class RepriseStore:
                 return []
         return [(kind, start, end) for row in rows if row[0] for kind, start, end in json.loads(row[0])]
 
+    def own_sends(self, media_version_id, actor):
+        """``{kind: (start_ms, end_ms)}`` of what ``actor`` (Reprise's own sender) has in force in Plex for this file, but
+        only while no one else has changed anything for it: one change by, or touched by, anyone else makes it ``{}``."""
+        with self.marker_store._reading() as c:
+            try:
+                rows = c.execute(
+                    "SELECT actor,updated_actor,state,json_extract(payload,'$.projection') FROM reprise_publication_changes "
+                    "WHERE media_version_id=? ORDER BY id",
+                    (media_version_id,),
+                ).fetchall()
+            except sqlite3.OperationalError:  # nothing has ever been sent: the journal does not exist yet
+                return {}
+        if any(r[2] != "abandoned" and (r[0] != actor or r[1] != actor) for r in rows):
+            return {}
+        found = {}
+        for row in rows:
+            if row[2] == "applied" and row[3]:
+                found.update({kind: (start, end) for kind, start, end in json.loads(row[3])})
+        return found
+
     def truth_stamp(self):
         """``[how many cases, when the latest was kept]``: it changes whenever the cases do."""
         with self.marker_store._reading() as c:
