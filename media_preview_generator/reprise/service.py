@@ -1376,26 +1376,67 @@ class RepriseService:
             if not any(self._valid_binding(version, *b) for b in bindings):
                 raise AnalysisRefused(CHANGED_ON_DISK)
         owner = getattr(principal, "id", None) or str(principal or "owner")
+        from ..web.jobs import PRIORITY_HIGH
+
         with self._enqueue_lock:
-            for job in self.job_manager.get_all_jobs():
+            jobs = [job for job in self.job_manager.get_all_jobs() if job.kind == "reprise"]
+            for job in jobs:
                 c = job.config or {}
-                if job.kind != "reprise" or c.get("reprise_owner") != owner:
+                if c.get("reprise_owner") != owner or c.get("source") in AUTOPILOT_SOURCES:
                     continue
                 if idempotency_key and c.get("idempotency_key") == idempotency_key:
                     if c.get("media_version_ids") != ids:
                         raise ValueError("Idempotency key was already used for different media")
-                    return self._job_json(job)
+                    return self._raise_if_pending(job)
                 if c.get("media_version_ids") == ids and job.status.value in ("pending", "running"):
-                    return self._job_json(job)
+                    return self._raise_if_pending(job)
+            # What a running owner job still has to do is not queued again; a running episode is never pre-empted.
+            covered = set()
+            for job in jobs:
+                c = job.config or {}
+                if (
+                    job.status.value == "running"
+                    and c.get("source") not in AUTOPILOT_SOURCES
+                    and c.get("media_version_ids")
+                ):
+                    covered.update(recovery.todo(c))
+            fresh = [mid for mid in ids if mid not in covered]
+            if not fresh:
+                running = next(
+                    j for j in jobs if j.status.value == "running" and set(ids) & set(recovery.todo(j.config))
+                )
+                return self._job_json(running)
+            # A waiting job (backfill, second look, an older request) must not analyse these files a second time:
+            # they leave it, and it is cancelled if nothing is left.
+            take = set(fresh)
+            for job in jobs:
+                c = job.config or {}
+                if job.status.value != "pending" or not take & set(c.get("media_version_ids") or ()):
+                    continue
+                rest = [mid for mid in c["media_version_ids"] if mid not in take]
+                if rest:
+                    self.job_manager.update_job_config_if_pending(job.id, {**c, "media_version_ids": rest})
+                else:
+                    self.job_manager.cancel_job(job.id)
             job = self.job_manager.create_job(
                 library_name="Reprise analysis",
                 kind="reprise",
-                config={"media_version_ids": ids, "reprise_owner": owner, "idempotency_key": idempotency_key},
+                priority=PRIORITY_HIGH,
+                config={"media_version_ids": fresh, "reprise_owner": owner, "idempotency_key": idempotency_key},
             )
             from ..web.routes.job_runner import _start_job_async
 
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
+
+    def _raise_if_pending(self, job):
+        """The job for files someone asks for again: while it waits it moves up to high priority (ahead of backfill,
+        second looks and new-file jobs); a running one carries on untouched."""
+        from ..web.jobs import PRIORITY_HIGH
+
+        if job.status.value == "pending" and job.priority != PRIORITY_HIGH:
+            job = self.job_manager.update_job_priority(job.id, PRIORITY_HIGH) or job
+        return self._job_json(job)
 
     def enqueue_backfill(self, media_version_ids, label, urgent=False, cross_check=False):
         """Queue the slow, background analysis of some files for Reprise's own automatic work, in the order given. It

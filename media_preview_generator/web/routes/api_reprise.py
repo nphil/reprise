@@ -651,6 +651,12 @@ def create_reprise_blueprint(service):
     def analysis():
         return _enqueue("owner")
 
+    @bp.post("/api/reprise/analyses/next")
+    @owner
+    def analysis_next():
+        """Analyse next: the same request as POST /analyses (high priority, a waiting job is raised)."""
+        return _enqueue("owner")
+
     @bp.patch("/api/reprise/media/<media_id>/review")
     @owner
     def review(media_id):

@@ -321,11 +321,11 @@
     }
 
     /* ── analysis ───────────────────────────────────────────────────────────────────────────────────────── */
-    async function analyze(ids) {
+    async function analyze(ids, next = false) {
         const usable = ids.filter(id => { const item = state.items.find(i => i.id === id) || (state.item?.id === id ? state.item : null); return !item || !needsRefresh(item); });
         if (!usable.length) return message('These files have changed since Reprise last read them. Refresh the library, then analyze them again.', true);
         try {
-            const job = await api('/api/reprise/analyses', { method: 'POST', body: { media_version_ids: usable } });
+            const job = await api(next ? '/api/reprise/analyses/next' : '/api/reprise/analyses', { method: 'POST', body: { media_version_ids: usable } });
             if (job.id) state.jobMedia.set(job.id, job.media_version_ids || usable);
             usable.forEach(id => state.selected.delete(id));
             const skipped = ids.length - usable.length;
@@ -372,7 +372,7 @@
         $('rpTimelineBlock').hidden = true; $('rpRangesBlock').hidden = true; $('rpSaveBar').hidden = true;
         $('rpEditRanges').hidden = true; if (!force) $('rpEditRanges').open = false;
         $('rpReviewHeading').textContent = episodeName(item); $('rpReviewContext').textContent = context(item);
-        $('rpAnalyzeOne').hidden = true;
+        $('rpAnalyzeOne').hidden = true; $('rpAnalyzeNext').hidden = true;
         setOutcome('running', 'Loading this episode…', 'Reading the saved results.');
         const video = $('rpVideo'); video.pause(); $('rpVideoAudio').replaceChildren(option('', 'Select audio')); $('rpVideoAudioWrap').hidden = true; clear($('rpPublication'));
         Object.assign(video.dataset, { mediaId: item.id, duration: item.duration_ms || '0', origin: '0', preview: 'false', desired: '0' });
@@ -432,6 +432,7 @@
         paintStatuses();
         const stale = staleOf(r), again = !!r && ['failed', 'cancelled', 'unsupported'].includes(r.analysis_status);
         analyzeBtn.hidden = !r || needsRefresh(r) || !!job; analyzeBtn.disabled = analyzeBtn.hidden;
+        const nextBtn = $('rpAnalyzeNext'); nextBtn.hidden = !r || needsRefresh(r) || !(!job || job.status === 'pending'); nextBtn.disabled = nextBtn.hidden;
         analyzeBtn.textContent = r?.analysis_status === 'complete' ? 'Analyze again' : again ? 'Try again' : 'Analyze';
         analyzeBtn.classList.toggle('primary', r?.analysis_status !== 'complete' || !!stale);
         if (job) {
@@ -910,6 +911,7 @@
         document.querySelectorAll('.rp-episode input[type=checkbox]').forEach(box => { box.checked = false; });
         renderSelection(); ($('rpSelectAll').hidden ? $('rpLibraryTitle') : $('rpSelectAll')).focus();
     });
+    $('rpAnalyzeNext').addEventListener('click', () => { if (state.item && (!state.dirty || confirm('Discard unsaved review changes and analyze again?'))) analyze([state.item.id], true); });
     $('rpAnalyzeOne').addEventListener('click', () => { if (state.item && (!state.dirty || confirm('Discard unsaved review changes and analyze again?'))) analyze([state.item.id]); });
     $('rpApproveConfident').addEventListener('click', approveConfident);
     $('rpSelectAll').addEventListener('click', () => {

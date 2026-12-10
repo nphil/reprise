@@ -21,7 +21,12 @@ from media_preview_generator.reprise.models import (
     PlaybackIdentity,
     ReviewRefused,
 )
-from media_preview_generator.reprise.service import CHANGED_ON_DISK, RepriseService, _mapping_fingerprint
+from media_preview_generator.reprise.service import (
+    AUTOPILOT_BACKFILL_SOURCE,
+    CHANGED_ON_DISK,
+    RepriseService,
+    _mapping_fingerprint,
+)
 from media_preview_generator.reprise.store import RepriseStore
 from media_preview_generator.reprise.verification_profile import PROFILE_FINGERPRINT, PROFILE_ID
 from media_preview_generator.servers.registry import ServerRegistry
@@ -762,3 +767,74 @@ def test_analysis_gets_every_other_episode_nearest_first_but_only_three_are_aske
     queued_analysis(service, target)
     assert seen == [[siblings[n].id for n in (2, 4, 1, 5, 6)]]
     assert asked == [[siblings[n].id for n in (2, 4, 1)]]
+
+
+@pytest.fixture
+def held(lifecycle, monkeypatch):
+    """The lifecycle service with job starts held back, so queued jobs stay pending and can be inspected."""
+    monkeypatch.setattr(job_runner, "_start_job_async", lambda *a, **k: None)
+    return lifecycle
+
+
+def _waiting_backfill(service, ids, priority):
+    return service.job_manager.create_job(
+        library_name="Reprise backfill: x",
+        kind="reprise",
+        priority=priority,
+        config={"media_version_ids": ids, "reprise_owner": "owner", "source": AUTOPILOT_BACKFILL_SOURCE},
+    )
+
+
+def test_owner_request_goes_ahead_of_backfill_and_takes_its_files_out(held):
+    from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW
+
+    service, register = held
+    a, _ = register("a", "episode-1")
+    b, _ = register("b", "episode-2")
+    old = _waiting_backfill(service, sorted([a.id, b.id]), PRIORITY_LOW)
+    mine = service.enqueue_analysis([a.id], principal="owner")
+    assert mine["id"] != old.id
+    assert service.job_manager.get_job(mine["id"]).priority == PRIORITY_HIGH
+    assert service.job_manager.get_job(old.id).config["media_version_ids"] == [b.id]
+    pending = sorted(service.job_manager.get_pending_jobs(), key=lambda j: (j.priority, j.created_at or ""))
+    assert pending[0].id == mine["id"]
+
+
+def test_rerequest_raises_the_waiting_owner_job_instead_of_returning_it_unchanged(held):
+    from media_preview_generator.web.jobs import PRIORITY_HIGH, PRIORITY_LOW
+
+    service, register = held
+    a, _ = register("a", "episode-1")
+    first = service.enqueue_analysis([a.id], principal="owner")
+    service.job_manager.update_job_priority(first["id"], PRIORITY_LOW)
+    again = service.enqueue_analysis([a.id], principal="owner")
+    assert again["id"] == first["id"]
+    assert service.job_manager.get_job(first["id"]).priority == PRIORITY_HIGH
+
+
+def test_backfill_only_job_is_cancelled_when_all_its_files_move(held):
+    from media_preview_generator.web.jobs import PRIORITY_LOW
+
+    service, register = held
+    a, _ = register("a", "episode-1")
+    old = _waiting_backfill(service, [a.id], PRIORITY_LOW)
+    service.enqueue_analysis([a.id], principal="owner")
+    assert service.job_manager.get_job(old.id).status.value == "cancelled"
+
+
+def test_running_episode_is_not_queued_again_or_interrupted(held):
+    service, register = held
+    a, _ = register("a", "episode-1")
+    b, _ = register("b", "episode-2")
+    running = service.enqueue_analysis(sorted([a.id, b.id]), principal="owner")
+    service.job_manager.start_job(running["id"])
+    before = service.job_manager.get_job(running["id"]).config
+    same_files = service.enqueue_analysis([a.id], principal="owner")
+    assert same_files["id"] == running["id"]
+    assert service.job_manager.get_job(running["id"]).status.value == "running"
+    assert service.job_manager.get_job(running["id"]).config == before
+    # Only the file the running job does not have gets a new job.
+    c, _ = register("c", "episode-3")
+    extra = service.enqueue_analysis([a.id, c.id], principal="owner")
+    assert extra["id"] != running["id"]
+    assert service.job_manager.get_job(extra["id"]).config["media_version_ids"] == [c.id]
