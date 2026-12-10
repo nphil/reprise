@@ -51,7 +51,7 @@ Four words you will meet:
 - To **mount** a folder means to share it into the container, at a path you choose. That sharing is also called a mount.
 - **Read-only** means Reprise can read the files in a folder but cannot change, move or delete them. That is the right setting for your media.
 
-An unsigned image is published on GitHub Container Registry. The examples pin the accepted image built from commit `5dfa68721e2104aab9b94b00cb1efc17bf3600c5`; they do not update automatically. There is no versioned release or `latest` tag.
+An unsigned image is published on GitHub Container Registry. The examples pin the accepted image built from commit `cfef59587e144b0eeb7912d8e667bae0b7bd5d1f`; they do not update automatically. There is no versioned release or `latest` tag.
 
 In plain words: Docker downloads Reprise as a ready-made package called an image. This one is not digitally signed. The examples name one exact build by its digest, which is a long fingerprint, so what you install is what was tested. Nothing updates behind your back: to update, you choose a newer digest yourself. [Image delivery and acceptance](#image-delivery-and-acceptance) says which build is current.
 
@@ -393,7 +393,7 @@ After **Sending to Plex can't be turned on:** the reason that follows is one of 
 
 The image workflow makes one cold candidate build, pushes it by digest, and checks the bundled source and license artifacts, FFmpeg configuration, and startup health before publishing a full source-commit tag. A tag identifies the source revision; use the immutable image digest to ensure the image deployed is exactly the one independently tested and accepted. These automated checks do not establish legal compliance or replace independent acceptance.
 
-The current image, built from source `5dfa68721e2104aab9b94b00cb1efc17bf3600c5`, is `ghcr.io/nphil/reprise@sha256:befbab4e1feb96697fba6e86e78f938dae6169d0404de5427ef81dca8c59db9a`. It passed the [image checks](https://github.com/nphil/reprise/actions/workflows/image.yml). On the reference Unraid host, the container started healthy on Plex 1.43.6 with its settings, mounts, GPU access and port unchanged. Both deployment examples pin this exact image.
+The current image, built from source `cfef59587e144b0eeb7912d8e667bae0b7bd5d1f`, is `ghcr.io/nphil/reprise@sha256:9a93cf1b032af4276005d45cc01207cccb9f2a09218e73926fc7d370157fb925`. It passed the [image checks](https://github.com/nphil/reprise/actions/workflows/image.yml). On the reference Unraid host, the container started healthy on Plex 1.43.6 with its settings, mounts, GPU access and port unchanged. Both deployment examples pin this exact image.
 
 The earlier detector candidate from source `170b633b8e6adeefadf5201106fbfce51a19e8e5` passed the independent native-engine holdout. This image changes the verification profile (audio timestamp tolerance, 3 nearest references, Plex suggestions), and that holdout has not been repeated for it.
 
