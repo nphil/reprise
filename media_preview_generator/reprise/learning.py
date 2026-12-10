@@ -27,7 +27,6 @@ from types import SimpleNamespace
 
 from loguru import logger
 
-from ..markers.models import Source
 from . import chapters, consensus, corrections, online, patterns, replay, truthcases
 from .models import Lesson
 
@@ -110,7 +109,7 @@ def offline_lookups(store):
     """Online lookups that only read the answers already stored: a look back at an episode must neither call a
     database nor leave a failed lookup behind."""
     return online.OnlineLookups(
-        _StoredAnswers(store), clients={source: _Offline() for source in Source}, clock=lambda: _EPOCH
+        _StoredAnswers(store), clients={source: _Offline() for source in online.SOURCE_ORDER}, clock=lambda: _EPOCH
     )
 
 

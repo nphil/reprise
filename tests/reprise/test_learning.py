@@ -357,3 +357,72 @@ def test_only_the_latest_scores_are_kept(store):
     assert store.latest_replay()["n"] == 34
     with store.marker_store._reading() as conn:
         assert conn.execute("SELECT COUNT(*) FROM reprise_replay_scores").fetchone()[0] == 30
+
+
+def test_a_look_back_reads_the_stored_answers_of_every_online_database_and_never_calls_one():
+    from datetime import UTC, datetime
+
+    from media_preview_generator.markers.models import MarkerType, MediaIds
+    from media_preview_generator.markers.models import Source as MarkerSource
+    from media_preview_generator.reprise import online
+    from media_preview_generator.reprise.learning import offline_lookups
+
+    class Stored:
+        """Holds an answer for whichever source is asked, as the real store does for the sources it was asked of."""
+
+        def __init__(self):
+            self.marker_store = self
+
+        def online_answer(self, source, key):
+            versions = {s.value: v for s, v in online.PARSER_VERSIONS.items()}
+            guess = online.Candidate(MarkerType.INTRO, 30_000, 90_000, MarkerSource(source))
+            return {
+                "status": "ok",
+                "candidates": online._encode([guess]),
+                "parser_version": versions.get(source, -1),
+                "fetched_at": datetime(2000, 1, 1, tzinfo=UTC),
+            }
+
+        def series_lookups_paused_until(self, *args, **kwargs):
+            return None
+
+    lookups = offline_lookups(Stored())
+    assert lookups.sources == online.SOURCE_ORDER
+    ids = MediaIds("episode", None, "tt0903747", None, 1, 1)
+    windows = lookups.windows(ids, duration_ms=40 * 60 * 1000, frame_rate=None, priority=0)
+    assert [w.kind for w in windows] == [MarkerType.INTRO]
+    assert lookups.asked.network == 0
+
+
+def test_an_episode_that_went_stale_is_skipped_by_the_preview_warmer_without_a_trace(monkeypatch):
+    from collections import deque
+    from threading import Lock
+
+    from loguru import logger
+
+    from media_preview_generator.reprise import service as service_module
+
+    class Warmer:
+        _warm_lock = Lock()
+        _warming = True
+
+        def __init__(self):
+            self._warm_queue = deque(["gone", "also-gone"])
+            self.asked = []
+
+        def picture_source(self, media_id):
+            self.asked.append(media_id)
+            raise FileNotFoundError("Media is unavailable or no longer current")
+
+    monkeypatch.setattr(service_module, "is_shutting_down", lambda: False)
+    lines = []
+    sink = logger.add(lambda m: lines.append(m.record), level="DEBUG")
+    try:
+        warmer = Warmer()
+        service_module.RepriseService._warm_reviews(warmer)
+    finally:
+        logger.remove(sink)
+    assert warmer.asked == ["gone", "also-gone"]  # each tried once, none put back
+    assert not warmer._warm_queue
+    assert [r["level"].name for r in lines] == ["DEBUG", "DEBUG"]
+    assert all(r["exception"] is None for r in lines)

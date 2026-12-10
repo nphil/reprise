@@ -1190,6 +1190,9 @@ class RepriseService:
                                     ).close()
                                 else:
                                     self.boundary_video(mid, start).close()
+            except FileNotFoundError as exc:
+                # Gone, replaced or outside the libraries since it was queued: nothing to warm, and not asked again.
+                logger.debug("Review previews skipped for {}: {}", mid, exc)
             except Exception:
                 logger.exception("Could not warm the review previews for {}", mid)
 
