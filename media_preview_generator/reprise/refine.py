@@ -112,6 +112,6 @@ def _dispute(eyes: Eyes, role: str, at_ms: int, duration_ms: int, moments: list[
         chosen = passing[0]
         if abs(chosen - at_ms) <= SAME_MS:
             return Refinement(at_ms, at_ms, CONFIRMED, ("model",), asked)
-        if abs(chosen - at_ms) <= MOVE_MS:
-            return Refinement(chosen, at_ms, MOVED, ("model",), asked)
+        # A move the model alone chose is never taken: it is a question for the owner (the options say where). In the
+        # replay over the owner's answers the one such move took an edge away from the owner's answer.
     return Refinement(at_ms, at_ms, DISPUTED, (), asked, tuple(options))

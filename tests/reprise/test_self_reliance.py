@@ -124,14 +124,16 @@ def test_a_move_further_than_the_cross_checks_tolerance_is_never_made(pictures):
     assert one.at_ms == 91_500 and one.status != refine.MOVED
 
 
-def test_two_different_moments_are_settled_by_the_model_or_left_to_the_owner(pictures):
+def test_two_different_moments_are_left_to_the_owner_even_when_the_model_picks_one(pictures):
     pictures([signals.Event(88_000, "cut"), signals.Event(92_500, "cut")])
     sound = [signals.Event(88_050, "to_music"), signals.Event(92_550, "to_music")]
     story, credits = ("story", False), ("credits", True)
     # for an end: credits before the moment and story after it
     answers = {t: credits for t in (91_000, 92_000)} | {t: story for t in (93_000, 94_000)}
     one = refine.refine_edge(Scripted(sound=sound, scenes=answers), "end", 90_000, DUR)
-    assert (one.status, one.at_ms, one.basis) == (refine.MOVED, 92_500, ("model",))  # exactly one moment holds up
+    # exactly one moment holds up to the model, and still the edge stays where it was: the owner decides
+    assert (one.status, one.at_ms, one.basis) == (refine.DISPUTED, 90_000, ())
+    assert 92_500 in one.candidates and not one.claims
     every_frame_story = Scripted(sound=sound, scenes={"default": story})
     one = refine.refine_edge(every_frame_story, "end", 90_000, DUR)
     assert one.status == refine.DISPUTED and set(one.candidates) >= {88_000, 90_000, 92_500}
@@ -160,6 +162,19 @@ def test_story_after_credits_needs_two_kinds_of_evidence_and_the_picture_can_vet
     assert postcredits.detect([("Credits", 1_300_000, 1_400_000)], 1_300_000, DUR, Scripted(scenes=story)) is None
 
 
+def test_story_found_by_sound_alone_must_come_out_of_the_credits(monkeypatch):
+    # Talk over frames that were already story is the story, not the story returning; talk right after credits is.
+    monkeypatch.setattr(postcredits, "sound_candidate", lambda eyes, start, dur: 1_341_000)
+    after = {1_341_000 + d: ("story", False) for d in postcredits.LOOK_MS}
+    already = Scripted(scenes={**after, 1_341_000 - postcredits.BEFORE_MS: ("story", False)})
+    assert postcredits.detect([], 1_300_000, DUR, already) is None
+    out_of_credits = Scripted(scenes={**after, 1_341_000 - postcredits.BEFORE_MS: ("credits", True)})
+    found = postcredits.detect([], 1_300_000, DUR, out_of_credits)
+    assert found is not None and found.basis == ("sound", "picture")
+    # a chapter that starts before the credits do is not story after them
+    assert postcredits.chapter_candidate([("Credits", 0, 50_000), ("Opening", 47_006, 90_000)], 1_300_000) is None
+
+
 # ── the credit text check ───────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -168,6 +183,8 @@ def test_credit_text_is_vetoed_only_when_no_frame_after_the_start_shows_credits(
     assert creditveto.check(wrong, 1_000_000, DUR) == creditveto.Look(True, 5, 0)
     right = Scripted(scenes={1_000_500: ("story", False), 1_002_500: ("credits", True), "default": ("story", False)})
     assert creditveto.check(right, 1_000_000, DUR).veto is False
+    over_story = Scripted(scenes={"default": ("story", True)})  # credits rolling over a still of the story
+    assert creditveto.check(over_story, 1_000_000, DUR) == creditveto.Look(False, 5, 5)
     unreadable = Scripted(scenes={"default": None})
     assert creditveto.check(unreadable, 1_000_000, DUR) is None
     assert creditveto.check(Scripted(scenes={"default": ("story", False)}), DUR - 1_000, DUR) is None
