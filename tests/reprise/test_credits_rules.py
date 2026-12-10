@@ -106,3 +106,33 @@ def test_the_publisher_refuses_a_set_the_player_would_get_wrong_with_the_reason(
 def test_the_thirty_second_rule_does_not_apply_to_a_file_under_three_minutes():
     assert codes([(60000, 80000)], 100000, []) == []
     assert codes([(150000, 180000)], 200000, []) == ["near_end"]
+
+
+def test_an_ending_the_owner_confirmed_may_stop_near_the_end_of_a_file_without_chapters_but_not_otherwise():
+    spans = [(1295211, 1319235)]  # President Curtis: closing shot after the credits, 24 s before the end
+    assert codes(spans, 1343000, []) == ["near_end"]  # automatic: the rule holds
+    owner = credits_rules.problems(spans, 1343000, [], owner_confirmed=True)
+    assert owner == []
+    # the owner's word does not excuse a file whose chapters show story, a split ending, or a stop over story
+    assert [
+        p.code for p in credits_rules.problems([(1320000, 1440000)], OPM_END, OPM_CHAPTERS, owner_confirmed=True)
+    ] == ["near_end"]
+    assert [
+        p.code
+        for p in credits_rules.problems([(1323854, 1363854), (1443854, OPM_END)], OPM_END, [], owner_confirmed=True)
+    ] == ["split"]
+
+
+def test_the_publisher_lets_the_owners_own_near_end_credits_through_and_still_refuses_an_automatic_one(monkeypatch):
+    monkeypatch.setattr(chapters, "read", lambda ffprobe, path: [])
+    monkeypatch.setattr("media_preview_generator.reprise.media.paired_ffprobe", lambda ffmpeg: "ffprobe")
+    monkeypatch.setattr("media_preview_generator.gpu.ffmpeg_capabilities.ffmpeg_binary", lambda: "ffmpeg")
+
+    class Version:
+        canonical_path = "/x.mkv"
+        duration_ms = 1343000
+
+    near = [("credits", 1295211, 1319235)]
+    with pytest.raises(PublicationRefused, match="before the end of the file"):
+        ReprisePublisher._check_credits(near, Version())
+    ReprisePublisher._check_credits(near, Version(), owner_confirmed=True)
