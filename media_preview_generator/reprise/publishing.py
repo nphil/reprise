@@ -428,7 +428,7 @@ class ReprisePublisher:
             "tagging_sequence": sequence,
         }
 
-    def _canonical(self, snapshot, identity, media_version_id, expected_revision):
+    def _canonical(self, snapshot, identity, media_version_id, expected_revision, actor=AUTO_ACTOR):
         media = [m for m in snapshot["media_items"] if _live(m)]
         metadata = {m["id"]: m for m in snapshot["metadata_items"]}
         if not media or any(not _live(m) for m in metadata.values()):
@@ -518,12 +518,12 @@ class ReprisePublisher:
             canonical.append({"version": asdict(version), "result": asdict(result), "bindings": matches})
         if not selected_found:
             raise PublicationConflict("The selected exact playback identity is not current")
-        self._check_credits(wanted, self.store.get_media(media_version_id))
+        self._check_credits(wanted, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR)
         # Stable JSON shape avoids tuple/list differences after durable reload.
         return json.loads(_json(canonical)), wanted
 
     @staticmethod
-    def _check_credits(projection, version):
+    def _check_credits(projection, version, owner_confirmed=False):
         """Refuse a credits set that would leave the player not knowing what to do (see ``credits_rules``): the
         approval is taken back to the owner's list with the reason instead of reaching Plex. Only the credits that
         are being written are looked at: they replace every credits marker Plex holds for the episode."""
@@ -534,7 +534,7 @@ class ReprisePublisher:
         from .media import paired_ffprobe
 
         marks = chapters.read(paired_ffprobe(ffmpeg_binary()), version.canonical_path)
-        found = credits_rules.problems(spans, version.duration_ms, marks)
+        found = credits_rules.problems(spans, version.duration_ms, marks, owner_confirmed=owner_confirmed)
         if found:
             raise PublicationRefused(" ".join(p.sentence for p in found))
 
@@ -675,7 +675,7 @@ class ReprisePublisher:
             with db._database(read_only=True, deadline=time.monotonic() + 10) as conn:
                 conn.execute("BEGIN")
                 before = self._snapshot(conn, identity)
-                canonical, projection = self._canonical(before, identity, media_version_id, expected_revision)
+                canonical, projection = self._canonical(before, identity, media_version_id, expected_revision, actor)
                 after = self._plan(conn, before, projection)
                 db_identity = list(db.trust_key()[1])
             payload = dict(
@@ -1009,7 +1009,7 @@ class ReprisePublisher:
                             )
                         if not undo:
                             canonical, projection = self._canonical(
-                                current, identity, row["media_version_id"], payload["revision"]
+                                current, identity, row["media_version_id"], payload["revision"], row["actor"]
                             )
                             if (
                                 canonical != payload["canonical"]

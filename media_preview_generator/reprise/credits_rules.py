@@ -35,10 +35,15 @@ def problems(
     spans: Sequence[tuple[int, int]],
     duration_ms: int,
     marks: Sequence[tuple[str, int, int]] = (),
+    *,
+    owner_confirmed: bool = False,
 ) -> list[Problem]:
     """The reasons this set of credits spans (``(start_ms, end_ms)`` each, as Plex would hold them) would leave a player
     in an ambiguous state, in plain words; empty when it is fine. ``marks`` are the file's chapters (empty when it has
-    none): they say whether only a preview follows the ending and where story is."""
+    none): they say whether only a preview follows the ending and where story is. ``owner_confirmed``: the owner
+    approved these very spans. Then a credits stretch that stops short of the end of a file *without chapters* is let
+    through (a few files really end on a closing shot over which nothing skips by itself, and nothing in the file says
+    so); an automatic send never gets this."""
     ordered = sorted(spans)
     joined: list[list[int]] = []
     for start, end in ordered:  # pieces that touch exactly are one marker
@@ -68,7 +73,8 @@ def problems(
             )
     for start, end in joined:
         if (
-            duration_ms >= SHORT_FILE_MS
+            not (owner_confirmed and not marks)
+            and duration_ms >= SHORT_FILE_MS
             and duration_ms - NEAR_END_MS <= end < duration_ms
             and not any(a >= end - TOUCH_MS for a, _ in story)
         ):

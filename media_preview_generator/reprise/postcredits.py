@@ -65,7 +65,8 @@ def picture_shows_story(eyes: Eyes, moment_ms: int, duration_ms: int) -> bool | 
         scenes = eyes.scenes(times)
     except OutOfBudget:
         return None
-    return sum(1 for s in scenes if s and s[0] == refine.STORY and not s[1]) >= MIN_STORY_FRAMES
+    # Words on the picture do not matter here: the scene label already says story, and subtitles are words too.
+    return sum(1 for s in scenes if s and s[0] == refine.STORY) >= MIN_STORY_FRAMES
 
 
 def detect(marks: Sequence[tuple[str, int, int]], credits_start_ms: int, duration_ms: int, eyes: Eyes) -> Story | None:
