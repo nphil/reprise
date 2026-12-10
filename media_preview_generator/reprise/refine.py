@@ -86,7 +86,12 @@ def refine_edge(eyes: Eyes, role: str, at_ms: int, duration_ms: int) -> Refineme
                 best = both[0]
                 gap = abs(best.at_ms - at_ms)
                 if gap <= SAME_MS and not busy:
-                    return Refinement(at_ms, at_ms, CONFIRMED, ("picture", "sound"), eyes.frames - before)
+                    # A start is also looked at by the model: a cut and a change of music a little before the real
+                    # start of the credits are common (a scene ends, a title card follows).
+                    if role == "end" or _ask(eyes, role, at_ms, duration_ms):
+                        basis = ("picture", "sound") if role == "end" else ("picture", "sound", "model")
+                        return Refinement(at_ms, at_ms, CONFIRMED, basis, eyes.frames - before)
+                    return _dispute(eyes, role, at_ms, duration_ms, [m.at_ms for m in both], before)
                 if gap <= MOVE_MS and ((gap <= SPLIT_MS and not busy) or _ask(eyes, role, best.at_ms, duration_ms)):
                     if gap <= SAME_MS:
                         return Refinement(at_ms, at_ms, CONFIRMED, ("picture", "sound", "model"), eyes.frames - before)
