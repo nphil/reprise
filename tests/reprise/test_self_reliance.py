@@ -426,10 +426,34 @@ def test_findings_check_each_answers_edges_but_not_the_start_of_the_file_or_a_fi
     (found,) = examine.edge_findings("intro", answer.span(), answer.how, DUR, eyes)
     assert found.name == BOUNDARY and found.claim and found.would["moved"] is False
     pictures([signals.Event(1_300_000, "cut")])
+    start = {1_300_000 + d: ("story", False) for d in refine.ASK_BEFORE_MS}
+    start |= {1_300_000 + d: ("credits", True) for d in refine.ASK_AFTER_MS}
     (credits,) = examine.edge_findings(
-        "credits", [1_300_000, DUR], "sent", DUR, Scripted(sound=[signals.Event(1_300_100, "to_music")])
+        "credits", [1_300_000, DUR], "sent", DUR, Scripted(sound=[signals.Event(1_300_100, "to_music")], scenes=start)
     )
     assert credits.claim and credits.would["span"] == [1_300_000, DUR]  # a final end has no edge to check
+
+
+def test_a_start_the_cut_and_the_music_show_is_not_confirmed_when_the_model_sees_story_still_playing(pictures):
+    pictures([signals.Event(1_300_000, "cut")])
+    story_still = Scripted(sound=[signals.Event(1_300_100, "to_music")], scenes={"default": ("story", False)})
+    one = refine.refine_edge(story_still, "start", 1_300_050, DUR)
+    assert not one.claims and story_still.frames > 0
+    no_model = Scripted(sound=[signals.Event(1_300_100, "to_music")], budget=0)
+    assert refine.refine_edge(no_model, "start", 1_300_050, DUR).status == refine.UNRESOLVED
+
+
+def test_an_ending_with_story_chapter_after_it_has_no_end_edge_to_confirm(pictures):
+    marks = [["Credits", 1_300_000, 1_340_000], ["Scene 5", 1_340_000, 1_400_000]]
+    pictures([signals.Event(1_340_000, "cut")])
+    sound = [signals.Event(1_340_050, "to_music")]
+    start = {1_300_000 + d: ("story", False) for d in refine.ASK_BEFORE_MS}
+    start |= {1_300_000 + d: ("credits", True) for d in refine.ASK_AFTER_MS}
+    kept = examine.edge_findings(
+        "credits", [1_300_000, 1_340_000], "sent", DUR, Scripted(sound=sound, scenes=start), marks
+    )
+    assert [f.would["span"] for f in kept] == [[1_300_000, 1_340_000]] and kept[0].would["moved"] is False
+    assert examine._story_follows("credits", 1_340_000, marks) and not examine._story_follows("intro", 1_340_000, marks)
 
 
 def test_an_edge_in_dispute_is_a_finding_for_review_with_the_moments_to_show(pictures):

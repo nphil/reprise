@@ -15,12 +15,24 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
 from loguru import logger
 
-from . import consensus, creditveto, localvision, postcredits, publishing, refine, replay, shadow, truthcases
+from . import (
+    chapters,
+    consensus,
+    credits_rules,
+    creditveto,
+    localvision,
+    postcredits,
+    publishing,
+    refine,
+    replay,
+    shadow,
+    truthcases,
+)
 from .eyes import Eyes
 from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, TEXT_VETO
 
@@ -48,12 +60,26 @@ def _final(duration_ms: int, end_ms: int) -> bool:
     return end_ms >= duration_ms - consensus.END_SNAP_MS
 
 
-def edge_findings(kind: str, span: list[int], how: str, duration_ms: int, eyes: Eyes) -> list[Finding]:
+def _story_follows(kind: str, end_ms: int, marks: Sequence[Sequence]) -> bool:
+    """Whether the file's chapters put story right after this end of the credits. Where the credits stop is then the
+    owner's call (the ending may be skipped over the story, or not), not something the picture can say is right."""
+    if kind != "credits" or not marks:
+        return False
+    return any(
+        a >= end_ms - credits_rules.TOUCH_MS
+        for a, _ in chapters.story_after([(str(t), int(a), int(b)) for t, a, b in marks])
+    )
+
+
+def edge_findings(
+    kind: str, span: list[int], how: str, duration_ms: int, eyes: Eyes, marks: Sequence[Sequence] = ()
+) -> list[Finding]:
     """The edge check of one answer (``span`` is what Reprise would send or suggest) and, where it cannot settle an
     edge, the escalation that sends it to Review."""
     start, end = span
     ref_s = refine.refine_edge(eyes, "start", start, duration_ms) if start > START_FLOOR_MS else None
-    ref_e = refine.refine_edge(eyes, "end", end, duration_ms) if not _final(duration_ms, end) else None
+    leave_end = _final(duration_ms, end) or _story_follows(kind, end, marks)
+    ref_e = refine.refine_edge(eyes, "end", end, duration_ms) if not leave_end else None
     checked = [r for r in (ref_s, ref_e) if r is not None]
     if not checked:
         return []
@@ -154,7 +180,7 @@ def findings(
     answer now, it says so."""
     found: list[Finding] = []
     for kind, answer in answers.items():
-        edges = edge_findings(kind, answer.span(), answer.how, case.duration_ms, eyes)
+        edges = edge_findings(kind, answer.span(), answer.how, case.duration_ms, eyes, case.chapters)
         found += edges
         if own and kind in own and answer.sure:
             replacement = replace_finding(kind, own[kind], edges)
