@@ -42,7 +42,9 @@ def check(eyes: Eyes, start_ms: int, duration_ms: int) -> Look | None:
     read = [s for s in scenes if s is not None]
     if len(read) < MIN_READ:
         return None
-    seen = sum(1 for s in read if s[0] == CREDITS)
+    # A frame counts when the model calls it credits or sees words laid over the picture: credits that roll over a
+    # still of the story are read as story, but they have words on them, and the frames of a false start have none.
+    seen = sum(1 for s in read if s[0] == CREDITS or s[1])
     return Look(seen == 0, len(read), seen)
 
 
