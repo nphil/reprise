@@ -237,8 +237,8 @@ def decide_case(case: Case, lessons: Sequence[Lesson] = ()) -> dict[str, Answer]
     deferred = frozenset(
         r.kind for r in confident_picks(result.ranges, result.evidence) if r.suggested_by == (consensus.SOURCE_NAME,)
     ) & frozenset(KINDS)
-    runs, _ = sure_runs(result, set(), [], deferred)
-    local, _ = local_runs(result, KINDS, set())
+    runs, _ = sure_runs(result, set(), [], deferred, duration_ms=duration)
+    local, _ = local_runs(result, KINDS, set(), duration)
     answers: dict[str, Answer] = {}
     for kind in kinds:
         if kind in local:

@@ -104,6 +104,10 @@ OFF_FOR_GOOD = "off_for_good"  # it dropped back to watching twice; only the own
 MIN_CHECKED = 30  # episodes checked against the owner's answers before an ability may turn on
 MIN_DAYS = 7  # ... over at least this many days
 MIN_EXACT = 0.8  # ... and this share of what it claimed was within a second of the owner's
+
+# Rules an ability's record was voided for, once each: a change that makes what it recorded so far worthless (it stood
+# behind answers the owner kept) starts its record afresh the first time the new rules run. ``{ability: rules}``.
+RESETS = {BOUNDARY: "edge-check-2"}
 PROMOTE_AFTER_S = 24 * 3600  # between the message and the turning on
 MAX_ROLLBACKS = 2  # after this many drops back to watching it stays there until the owner turns it on
 
@@ -232,6 +236,24 @@ class Shadow:
                     "INSERT OR IGNORE INTO reprise_capability(name,state,since,changed_at) VALUES (?,?,?,?)",
                     (name, WATCHING, now, now),
                 )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS reprise_capability_reset ("
+                "name TEXT NOT NULL, rules TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (name, rules))"
+            )
+            for name, rules in RESETS.items():
+                if conn.execute(
+                    "SELECT 1 FROM reprise_capability_reset WHERE name=? AND rules=?", (name, rules)
+                ).fetchone():
+                    continue
+                conn.execute("INSERT INTO reprise_capability_reset VALUES (?,?,?)", (name, rules, now))
+                if conn.execute("SELECT 1 FROM reprise_shadow WHERE name=?", (name,)).fetchone():
+                    # A fresh record, and an ability that was on or about to be on has to earn it again.
+                    conn.execute(
+                        "UPDATE reprise_capability SET generation=generation+1, since=?, changed_at=?, note=?, "
+                        "promote_at=NULL, told_at=NULL, "
+                        "state=CASE WHEN state IN (?,?) THEN ? ELSE state END WHERE name=?",
+                        (now, now, "its rules changed, so its record starts again", READY, ON, WATCHING, name),
+                    )
 
     # ── reading ──────────────────────────────────────────────────────────────────────────────────────────────
 

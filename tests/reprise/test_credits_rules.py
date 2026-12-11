@@ -136,3 +136,62 @@ def test_the_publisher_lets_the_owners_own_near_end_credits_through_and_still_re
     with pytest.raises(PublicationRefused, match="before the end of the file"):
         ReprisePublisher._check_credits(near, Version())
     ReprisePublisher._check_credits(near, Version(), owner_confirmed=True)
+
+
+# The Legend of Kitchen Soldier: every episode has a chapter called "Credits" at 0:06 to 0:47, which is the opening. On
+# 2026-12-11 Reprise sent the left-over of a match over that opening as "credits" to Plex (S01E07 and S01E11).
+KS_E7_END, KS_E11_END = 3645952, 3382176
+KS_CHAPTERS = [("Chapter 1", 0, 6006), ("Credits", 6006, 47006), ("Chapter 2", 47006, KS_E7_END)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "start", "end", "duration"),
+    [
+        ("credits", 45153, 46171, KS_E7_END),  # S01E07: the 1.0 s sliver that was sent
+        ("credits", 46143, 46171, KS_E11_END),  # S01E11: the 28 ms sliver that was sent
+        ("credits", 1420002, 1420669, 1420669),  # Attack on Titan S03E17: 0.7 s at the very end
+        ("credits", 8175, 46171, KS_E7_END),  # long enough, but in the first minute
+        ("credits", 600_000, 1_400_000, 1_400_000),  # long, but it starts before half of the file
+        ("intro", 1245000, 1335000, 1435030),  # an intro that ends after half of the file
+    ],
+)
+def test_an_automatic_send_must_be_long_enough_and_on_the_right_side_of_the_middle(kind, start, end, duration):
+    assert credits_rules.automatic_problem(kind, start, end, duration)
+
+
+@pytest.mark.parametrize(
+    ("kind", "start", "end", "duration"),
+    [
+        ("credits", 3593356, 3617356, KS_E7_END),  # the real ending of S01E07
+        ("credits", 3630000, KS_E7_END, KS_E7_END),
+        ("credits", 1290000, 1300000, 1400000),  # exactly ten seconds
+        ("intro", 990, 45153, KS_E7_END),
+        ("intro", 700_000, 1_400_000, 2_800_000),  # ends exactly at half
+        ("credits", 45153, 46171, 0),  # nothing is checked while the length is unknown
+    ],
+)
+def test_the_limit_for_automatic_sends_lets_ordinary_spans_through(kind, start, end, duration):
+    assert credits_rules.automatic_problem(kind, start, end, duration) is None
+
+
+def test_the_publisher_refuses_a_wrong_automatic_send_whoever_found_it():
+    class Version:
+        duration_ms = KS_E7_END
+
+    with pytest.raises(PublicationRefused, match="shorter than 10 seconds"):
+        ReprisePublisher._check_automatic([("credits", 45153, 46171)], Version())
+    with pytest.raises(PublicationRefused, match="second half"):
+        ReprisePublisher._check_automatic([("intro", 1_900_000, 2_000_000)], Version())
+    ReprisePublisher._check_automatic([("intro", 990, 45153), ("credits", 3593356, 3617356)], Version())
+    ReprisePublisher._check_automatic([("credits", 45153, 46171)], None)
+
+
+def test_a_chapter_named_credits_in_the_opening_is_not_the_ending():
+    assert chapters.layout(KS_CHAPTERS, KS_E7_END) == {}
+    assert chapters.story_after(KS_CHAPTERS, KS_E7_END) == []
+    # the old reading made the chapter after it "story" and every real ending an "over story" problem
+    assert chapters.story_after(KS_CHAPTERS) == [(47006, KS_E7_END)]
+    assert codes([(3593356, KS_E7_END)], KS_E7_END, KS_CHAPTERS) == []
+    # a real ending later in the same file is the ending
+    both = [*KS_CHAPTERS[:2], ("Chapter 2", 47006, 3593356), ("Credits", 3593356, KS_E7_END)]
+    assert chapters.layout(both, KS_E7_END)["credits"].start_ms == 3593356

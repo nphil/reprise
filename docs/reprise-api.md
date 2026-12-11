@@ -78,6 +78,8 @@ Sending it is the ordinary publication: `POST /api/reprise/publications/prepare`
 
 Reprise can read new files, work through the rest of the library and send sure matches to Plex without being asked; the "Autopilot: automatic intro and credits" section of `DESIGN.md` says how, and the "Automatic mode" section of the README says how to turn it on. These routes only show and switch it. Both are owner only: a client key gets `403` with `{"error": "Owner access required"}`.
 
+Whatever finds the span, an automatic send (actor `reprise-auto` in the publication journal) is refused unless credits are at least 10 seconds long and start after the middle of the file and an intro ends before the middle; the sender leaves such a span for you with a plain note, and the publisher's `PublicationRefused` says "shorter than 10 seconds", "first half" or "second half". Sends you make yourself (apply from Review, an exact skip) are not limited by it, and Undo never is.
+
 `GET /api/reprise/settings` and `PATCH /api/reprise/settings` carry one more field, `autopilot`. It is `null` when automatic mode could not start (everything else still works), otherwise:
 
 ```json

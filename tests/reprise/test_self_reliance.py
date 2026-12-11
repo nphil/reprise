@@ -423,7 +423,8 @@ def test_findings_check_each_answers_edges_but_not_the_start_of_the_file_or_a_fi
     pictures([signals.Event(90_000, "cut")])
     eyes = Scripted(sound=[signals.Event(90_050, "to_music")])
     answer = Answer(0, 90_000, "sent", True, "x")
-    (found,) = examine.edge_findings("intro", answer.span(), answer.how, DUR, eyes)
+    first_frame = [{"kind": "intro", "start_ms": 0, "end_ms": 90_000}]  # Plex's own marker starts there too
+    (found,) = examine.edge_findings("intro", answer.span(), answer.how, DUR, eyes, plex=first_frame)
     assert found.name == BOUNDARY and found.claim and found.would["moved"] is False
     pictures([signals.Event(1_300_000, "cut")])
     start = {1_300_000 + d: ("story", False) for d in refine.ASK_BEFORE_MS}
@@ -453,7 +454,94 @@ def test_an_ending_with_story_chapter_after_it_has_no_end_edge_to_confirm(pictur
         "credits", [1_300_000, 1_340_000], "sent", DUR, Scripted(sound=sound, scenes=start), marks
     )
     assert [f.would["span"] for f in kept] == [[1_300_000, 1_340_000]] and kept[0].would["moved"] is False
-    assert examine._story_follows("credits", 1_340_000, marks) and not examine._story_follows("intro", 1_340_000, marks)
+    assert examine._story_follows("credits", 1_340_000, marks, DUR)
+    assert not examine._story_follows("intro", 1_340_000, marks, DUR)
+
+
+# What the owner approved for the rest of the season (real numbers): Community season 5 has seven-second credits that
+# end with the file, and The Office season 2 has intros that begin well after the first frame.
+COMMUNITY_5 = {
+    "credits": [
+        [1_287_369, 1_294_400, 1_294_400],
+        [1_281_614, 1_288_640, 1_288_640],
+        [1_229_729, 1_236_800, 1_236_800],
+        [1_286_535, 1_293_568, 1_293_568],
+        [1_288_871, 1_295_904, 1_295_904],
+        [1_286_285, 1_293_344, 1_293_344],
+    ],
+}
+OFFICE_2 = {
+    "intro": [[50_551, 83_709, 1_293_125], [55_013, 87_087, 1_291_499], [90_424, 124_625, 1_319_652]],
+    "credits": [
+        [1_259_341, 1_293_125, 1_293_125],
+        [1_257_423, 1_291_499, 1_291_499],
+        [1_285_284, 1_319_652, 1_319_652],
+    ],
+}
+
+
+def _closing_scene(pictures, at):
+    """A cut and a change of sound at ``at``: what a scene change leading into the credits looks like."""
+    pictures([signals.Event(at, "cut")])
+    return Scripted(sound=[signals.Event(at + 50, "to_music")])
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "duration"),
+    [
+        (1_215_350, 1_292_704, 1_292_704),  # Community S05E02: 20:15 to the end, the owner's is the last 7 s
+        (1_239_730, 1_295_456, 1_295_456),  # Community S05E08: 20:39 to the end, the owner's is the last 7 s
+    ],
+)
+def test_credits_much_longer_than_the_seasons_approved_ones_are_held_back_and_sent_to_review(
+    start, end, duration, pictures
+):
+    eyes = _closing_scene(pictures, start + 750)
+    answer = [start, end]
+    assert examine.held_reason("credits", answer, duration, COMMUNITY_5, []) == examine.LONG
+    found = {f.name: f for f in examine.edge_findings("credits", answer, "sent", duration, eyes, owned=COMMUNITY_5)}
+    assert found[BOUNDARY].claim is False and found[BOUNDARY].would["held"] == examine.LONG
+    assert found[ESCALATE].claim and found[ESCALATE].would["escalate"] == examine.LONG
+    # a span the length of the season's own is not held for its length
+    assert examine.held_reason("credits", [end - 7_040, end], duration, COMMUNITY_5, []) is None
+    # one sibling is too few to say what is usual
+    assert examine.held_reason("credits", answer, duration, {"credits": COMMUNITY_5["credits"][:1]}, []) is None
+
+
+def test_a_credits_start_only_a_cut_and_a_change_of_sound_show_has_no_second_witness(pictures):
+    eyes = _closing_scene(pictures, 1_215_350)
+    (found,) = examine.edge_findings("credits", [1_214_600, 1_292_704], "sent", 1_292_704, eyes)
+    assert found.claim is False and found.would["held"] == examine.NO_WITNESS
+    # the picture recurring in other episodes is a witness
+    (found,) = examine.edge_findings("credits", [1_214_600, 1_292_704], "sent", 1_292_704, eyes, basis="compared")
+    assert found.claim and found.would["span"] == [1_215_350, 1_292_704]
+    # so is the model's look at the frames
+    start = {1_215_350 + d: ("story", False) for d in refine.ASK_BEFORE_MS}
+    start |= {1_215_350 + d: ("credits", True) for d in refine.ASK_AFTER_MS}
+    pictures([signals.Event(1_215_350, "cut")])
+    seen = Scripted(sound=[signals.Event(1_215_400, "to_music")], scenes=start)
+    (found,) = examine.edge_findings("credits", [1_215_350, 1_292_704], "sent", 1_292_704, seen)
+    assert found.claim and "model" in found.would["basis"]
+
+
+@pytest.mark.parametrize(
+    ("end", "duration"),
+    [(34_034, 1_257_472), (34_076, 1_298_005)],  # The Office S02E01 and S02E02: Reprise said 0:00, the owner 0:01.96
+)
+def test_an_intro_that_starts_at_the_first_frame_is_held_back_unless_the_season_starts_there(end, duration, pictures):
+    pictures([signals.Event(end, "cut")])
+    eyes = Scripted(sound=[signals.Event(end + 40, "to_music")])
+    assert examine.held_reason("intro", [0, end], duration, OFFICE_2, []) == examine.FIRST_FRAME
+    (found,) = examine.edge_findings("intro", [0, end], "sent", duration, eyes, owned=OFFICE_2)
+    assert found.name == BOUNDARY and found.claim is False and found.would["held"] == examine.FIRST_FRAME
+    # a show whose approved intros start at the first frame, or with none approved a Plex marker that does, is accepted
+    opens_at_zero = {"intro": [[0, 90_000, duration], [200, 91_000, duration]]}
+    assert examine.held_reason("intro", [0, end], duration, opens_at_zero, []) is None
+    plex = [{"kind": "intro", "start_ms": 0, "end_ms": end}]
+    assert examine.held_reason("intro", [0, end], duration, {}, plex) is None
+    assert examine.held_reason("intro", [0, end], duration, {}, []) == examine.FIRST_FRAME
+    # an intro that starts later is not looked at for this
+    assert examine.held_reason("intro", [1_960, end], duration, OFFICE_2, []) is None
 
 
 def test_an_edge_in_dispute_is_a_finding_for_review_with_the_moments_to_show(pictures):
@@ -561,3 +649,23 @@ def test_a_send_counts_as_reprises_own_only_while_no_one_else_has_touched_the_ep
     assert store.own_sends("v1", "auto") == {"credits": (1_000_000, 1_200_000)}
     _journal(store, [("applied", "owner", "owner", '[["intro", 1000, 2000]]')], first=5)
     assert store.own_sends("v1", "auto") == {}
+
+
+def test_the_edge_checks_record_starts_again_once_when_its_rules_change_and_the_ability_stays_off(tmp_path):
+    service, clock = Svc(tmp_path), Clock()
+    record = shadow.Shadow(service, clock=clock)
+    with service.store.transaction() as conn:  # the database as the version before the rules change left it
+        conn.execute("DELETE FROM reprise_capability_reset")
+        conn.execute("UPDATE reprise_capability SET state=? WHERE name=?", (shadow.READY, BOUNDARY))
+    _fill(record, 6)
+    assert record.tally(BOUNDARY).checked == 6 and record.state(BOUNDARY)["generation"] == 1
+    clock.now += DAY
+    again = shadow.Shadow(service, clock=clock)
+    assert again.tally(BOUNDARY).checked == 0  # what it stood behind under the old rules no longer counts
+    state = again.state(BOUNDARY)
+    assert (state["state"], state["generation"], state["since"]) == (shadow.WATCHING, 2, clock.now)
+    assert not again.acting(BOUNDARY)
+    other = again.state(POST_CREDITS)
+    assert other["generation"] == 1  # the other abilities keep their records
+    _fill(again, 2, off=50)
+    assert shadow.Shadow(service, clock=clock).tally(BOUNDARY).checked == 2  # once, not on every start

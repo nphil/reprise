@@ -518,6 +518,8 @@ class ReprisePublisher:
             canonical.append({"version": asdict(version), "result": asdict(result), "bindings": matches})
         if not selected_found:
             raise PublicationConflict("The selected exact playback identity is not current")
+        if actor == AUTO_ACTOR:
+            self._check_automatic(wanted, self.store.get_media(media_version_id))
         self._check_credits(wanted, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR)
         # Stable JSON shape avoids tuple/list differences after durable reload.
         return json.loads(_json(canonical)), wanted
@@ -537,6 +539,18 @@ class ReprisePublisher:
         found = credits_rules.problems(spans, version.duration_ms, marks, owner_confirmed=owner_confirmed)
         if found:
             raise PublicationRefused(" ".join(p.sentence for p in found))
+
+    @staticmethod
+    def _check_automatic(projection, version):
+        """The limit every send Reprise makes by itself passes, whoever found it (see ``credits_rules``): credits at
+        least ten seconds long that start in the second half of the file, an intro that ends in the first half. A send
+        that breaks it is refused here, in the last place before Plex, so a wrong finder cannot get past it."""
+        if version is None:
+            return
+        for kind, start, end in projection or ():
+            why = credits_rules.automatic_problem(kind, start, end, version.duration_ms)
+            if why:
+                raise PublicationRefused(why)
 
     @staticmethod
     def _plan(conn, before, projection):

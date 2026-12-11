@@ -205,8 +205,8 @@ def model_only(lab, ep, pieces, span):
 
 def test_a_model_ending_far_from_what_the_comparison_confirmed_is_never_sent_by_itself(lab):
     ep = lab.episode(1)
-    # the comparison confirmed the ending from 40 s to 70 s; the model alone says it is the last 5 seconds of the file
-    result = model_only(lab, ep, [(40_000, 50_000), (56_000, 70_000)], (DURATION - 5_000, DURATION))
+    # the comparison confirmed the ending from 40 s to 70 s; the model alone says it is the last 10 seconds of the file
+    result = model_only(lab, ep, [(40_000, 50_000), (56_000, 70_000)], (DURATION - 10_000, DURATION))
 
     assert confident_picks(result.ranges, result.evidence) == []
     assert lab.local.sweep(T0) == 0
@@ -216,11 +216,11 @@ def test_a_model_ending_far_from_what_the_comparison_confirmed_is_never_sent_by_
 
 def test_a_model_ending_that_covers_what_the_comparison_confirmed_is_still_sent_by_itself(lab):
     ep = lab.episode(1)
-    result = model_only(lab, ep, [(40_000, 50_000), (56_000, 70_000)], (38_000, 72_000))
+    result = model_only(lab, ep, [(60_000, 70_000), (76_000, 90_000)], (58_000, 92_000))
 
     assert len(confident_picks(result.ranges, result.evidence)) == 1
     assert lab.local.sweep(T0) == 1
-    assert [(s.kind, s.start_ms, s.end_ms) for s in owner_spans(lab, ep)] == [("credits", 38_000, 72_000)]
+    assert [(s.kind, s.start_ms, s.end_ms) for s in owner_spans(lab, ep)] == [("credits", 58_000, 92_000)]
 
 
 def test_a_model_ending_the_sources_disagree_with_waits_for_the_owner_while_theirs_is_offered(lab):

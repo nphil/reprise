@@ -123,12 +123,18 @@ class Mark(NamedTuple):
     follows: str = ""
 
 
+def _in_first_half(start_ms: int, duration_ms: int) -> bool:
+    """Whether a chapter that starts here begins in the first half of a file of this length (``duration_ms`` 0: unknown)."""
+    return duration_ms > 0 and start_ms * 2 < duration_ms
+
+
 def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[str, Mark]:
     """``{kind: Mark}`` the chapters propose for a file of this length.
 
     The opening is its chapter; the first one of that name. The ending starts at the last chapter titled like credits
     and runs to the end of the file when nothing follows it but previews (or nothing at all), otherwise to its own
-    end.
+    end. A chapter called "Credits" that starts in the first half of the file is not the ending (one release names
+    its opening that way, at 0:06 to 0:47, in every episode): an ending is never in the first half.
     """
     found = {}
     last = len(chapters) - 1
@@ -137,7 +143,7 @@ def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[s
         follows = ""
         if name in _INTRO and "intro" not in found:
             kind, stop = "intro", end
-        elif name in _CREDITS:
+        elif name in _CREDITS and not _in_first_half(start, duration_ms):
             kind = "credits"
             if i == last:
                 follows = "nothing"
@@ -158,10 +164,19 @@ def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[s
 STORY_MIN_MS = 5000  # what follows an ending counts as story only from this long (a closing shot is not)
 
 
-def story_after(chapters: Sequence[tuple[str, int, int]]) -> list[tuple[int, int]]:
+def story_after(chapters: Sequence[tuple[str, int, int]], duration_ms: int = 0) -> list[tuple[int, int]]:
     """The chapters that carry story after the last ending chapter (an epilogue, a Part C, a scene after the credits):
-    every one that is neither a preview nor a closing shot shorter than :data:`STORY_MIN_MS`. Empty without an ending."""
-    last = max((i for i, (title, _, _) in enumerate(chapters) if _key(title) in _CREDITS), default=None)
+    every one that is neither a preview nor a closing shot shorter than :data:`STORY_MIN_MS`. Empty without an ending.
+    With the file's length (``duration_ms``), a chapter titled like credits in the first half of the file is not an
+    ending (see ``layout``)."""
+    last = max(
+        (
+            i
+            for i, (title, start, _) in enumerate(chapters)
+            if _key(title) in _CREDITS and not _in_first_half(start, duration_ms)
+        ),
+        default=None,
+    )
     if last is None:
         return []
     return [

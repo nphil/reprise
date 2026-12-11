@@ -136,6 +136,25 @@ def test_only_high_is_sent_and_a_medium_suggestion_is_left_alone(lab):
     assert last_detail(lab, ep) == "The AI model isn't sure about any skip for it."
 
 
+def test_a_high_confidence_ending_under_ten_seconds_or_before_the_middle_is_left_alone(lab):
+    ep = lab.episode(1)
+    analyse(lab, ep, ("credits", 10_000, 15_000, localvision.HIGH))
+    before = lab.rows()
+
+    assert lab.local.sweep(T0) == 0
+
+    assert_untouched(lab, ep, before)
+    assert last_detail(lab, ep) == "These credits (0:10 to 0:15) are shorter than 10 seconds, so they are left for you."
+    early = lab.episode(2)
+    analyse(lab, early, ("credits", 10_000, 40_000, localvision.HIGH))
+    before = lab.rows()
+
+    assert lab.local.sweep(T0) == 0
+
+    assert_untouched(lab, early, before)
+    assert "first half" in last_detail(lab, early)
+
+
 def test_a_film_is_never_sent(lab):
     ep = lab.episode(1, kind="movie")
     analyse(lab, ep, SURE_CREDITS)

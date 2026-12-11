@@ -937,6 +937,22 @@ class RepriseStore:
                 found.update({kind: (start, end) for kind, start, end in json.loads(row[3])})
         return found
 
+    def owned_answers(self, show_key, season, exclude):
+        """``{kind: [[start_ms, end_ms, file_duration_ms]]}`` of what the owner approved for the other episodes of this
+        season of a show (every episode but ``exclude``): the show's own usual lengths and places for the edge check."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT truth,json_extract(data,'$.duration_ms') FROM reprise_truth_cases "
+                "WHERE show_key=? AND json_extract(data,'$.season')=? AND version_id<>?",
+                (show_key, season, exclude),
+            ).fetchall()
+        found: dict[str, list[list[int]]] = {}
+        for truth, duration in rows:
+            for kind, span in json.loads(truth).items():
+                if span and duration:
+                    found.setdefault(kind, []).append([int(span[0]), int(span[1]), int(duration)])
+        return found
+
     def truth_stamp(self):
         """``[how many cases, when the latest was kept]``: it changes whenever the cases do."""
         with self.marker_store._reading() as c:

@@ -682,6 +682,21 @@ def test_both_kinds_confirmed_gives_both():
     assert sure_runs(pure_result(credits, intro), frozenset(), ()) == ({"intro": [intro], "credits": [credits]}, [])
 
 
+def test_a_sliver_or_a_credits_run_in_the_first_half_is_left_for_the_owner_with_a_note():
+    sliver = piece("s", "credits", 45_153, 46_171)  # Kitchen Soldier S01E07, a 3 646 s file
+    runs, notes = sure_runs(pure_result(sliver), frozenset(), (), duration_ms=3_645_952)
+    assert runs == {} and notes == [
+        "These credits (0:45 to 0:46) are shorter than 10 seconds, so they are left for you."
+    ]
+    early = piece("e", "credits", 8_175, 46_171)  # long enough, in the first minute
+    runs, notes = sure_runs(pure_result(early), frozenset(), (), duration_ms=3_645_952)
+    assert runs == {} and "first half" in notes[0]
+    late_intro = piece("i", "intro", 1_245_000, 1_335_000)
+    assert sure_runs(pure_result(late_intro), frozenset(), (), duration_ms=1_435_030)[0] == {}
+    real = piece("r", "credits", 3_593_356, 3_617_356)
+    assert sure_runs(pure_result(real), frozenset(), (), duration_ms=3_645_952) == ({"credits": [real]}, [])
+
+
 @pytest.mark.parametrize(
     ("meta", "label"),
     [
@@ -1397,7 +1412,7 @@ def test_one_pass_sends_at_most_three_episodes_and_the_next_pass_sends_the_rest(
 # ── the dry run, with the real store and Plex ─────────────────────────────────────────────────────────────────────
 
 
-def test_credits_starting_in_the_first_two_seconds_are_not_sent(lab):
+def test_credits_starting_in_the_first_half_are_not_sent(lab):
     ep = lab.episode(1)
     lab.analyse(ep, confirmed(ep, "credits", 1_000, 50_000))
     before = lab.rows()
@@ -1405,8 +1420,37 @@ def test_credits_starting_in_the_first_two_seconds_are_not_sent(lab):
     assert lab.sweep(T0) == 0
 
     assert_declined(
-        lab, ep, before, "The credits can't be sent. Plex can't start the credits in the first two seconds."
+        lab, ep, before, "These credits start at 0:01, in the first half of the file, so they are left for you."
     )
+
+
+def test_a_sliver_of_credits_left_over_an_intro_is_never_sent(lab):
+    # Kitchen Soldier S01E07: a match over the opening was cut at the intro's end and left 1.0 s the detector called
+    # "sure credits"; here the file is 100 s long, the sliver sits in the first minute and is shorter than 10 s
+    ep = lab.episode(1)
+    lab.analyse(ep, confirmed(ep, "credits", 45_153, 46_171))
+    before = lab.rows()
+
+    assert lab.sweep(T0) == 0
+
+    assert_declined(
+        lab, ep, before, "These credits (0:45 to 0:46) are shorter than 10 seconds, so they are left for you."
+    )
+
+
+def test_the_publisher_refuses_what_a_finder_got_past_the_sender(lab, monkeypatch):
+    # even when the sender's own check lets a sliver through, the last check before Plex refuses it
+    monkeypatch.setattr(autosend, "credits_rules", SimpleNamespace(automatic_problem=lambda *args: None))
+    ep = lab.episode(1)
+    lab.analyse(ep, confirmed(ep, "credits", 45_153, 46_171))
+    before = lab.rows()
+
+    assert lab.sweep(T0) == 0
+
+    assert lab.rows() == before
+    assert lab.publisher.list_changes(ep.vid) == []
+    assert lab.ranges(ep)["credits-45153"].review_status == "proposed"
+    assert "shorter than 10 seconds" in lab.attempts(ep)[-1]["detail"]
 
 
 def test_credits_ending_within_two_seconds_of_the_file_end_are_not_sent(lab):

@@ -13,9 +13,10 @@ is not paused (quiet hours included), reading a few seconds around each edge and
 from __future__ import annotations
 
 import json
+import statistics
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from loguru import logger
@@ -36,7 +37,7 @@ from . import (
 from .eyes import Eyes
 from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, TEXT_VETO
 
-LOGIC = "self-reliance-1"
+LOGIC = "self-reliance-2"
 PASS_GAP_S = 60  # an episode is looked at at most this often
 RESOLVE_EVERY_S = 600  # the record is compared with the owner's answers at most this often
 START_FLOOR_MS = 1500  # a skip that starts this close to the file's start has no start to check
@@ -45,6 +46,16 @@ RETRY_S = 12 * 3600  # an episode that needed the model while it was not loaded 
 NOTE_BOUNDARY = "Checked against the picture and the sound."
 NOTE_STORY = "The story carries on after the credits, so the skip stops where it starts."
 NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
+NOTE_LONG = "Needs your look: this ending is much longer than the ones you approved for this season."
+
+# What the edge check holds back (it stands behind nothing, and says why) instead of confirming from a cut alone.
+MIN_OWNED = 2  # answers the owner approved for other episodes of the season that the length rule needs
+LONG_CREDITS = 2.0  # credits longer than this many times the owner's usual for the season are held back ...
+EARLY_CREDITS_MS = (
+    15_000  # ... and so are credits that start this much earlier before the file's end than the earliest approved
+)
+LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
+WITNESSES = ("compared", "matches")  # an answer's basis that says the picture recurs in other episodes
 
 
 @dataclass(frozen=True)
@@ -60,40 +71,93 @@ def _final(duration_ms: int, end_ms: int) -> bool:
     return end_ms >= duration_ms - consensus.END_SNAP_MS
 
 
-def _story_follows(kind: str, end_ms: int, marks: Sequence[Sequence]) -> bool:
+def _story_follows(kind: str, end_ms: int, marks: Sequence[Sequence], duration_ms: int) -> bool:
     """Whether the file's chapters put story right after this end of the credits. Where the credits stop is then the
     owner's call (the ending may be skipped over the story, or not), not something the picture can say is right."""
     if kind != "credits" or not marks:
         return False
     return any(
         a >= end_ms - credits_rules.TOUCH_MS
-        for a, _ in chapters.story_after([(str(t), int(a), int(b)) for t, a, b in marks])
+        for a, _ in chapters.story_after([(str(t), int(a), int(b)) for t, a, b in marks], duration_ms)
     )
 
 
+def held_reason(
+    kind: str, span: Sequence[int], duration_ms: int, owned: Mapping[str, Sequence[Sequence[int]]], plex: Sequence[dict]
+) -> str | None:
+    """Why the edge check must not stand behind ``span`` however well a cut and a change of sound sit on its edges, or
+    None. ``owned`` is what the owner approved for the other episodes of the season (``{kind: [[start, end, length of
+    file]]}``), ``plex`` Plex's own markers of this episode from before anything was written.
+
+    Credits much longer than the season's approved ones (more than ``LONG_CREDITS`` times their median length, or
+    starting ``EARLY_CREDITS_MS`` earlier before the end of the file than the earliest of them) are the closing scene
+    taken for credits: a scene cut proves nothing there. An intro that starts at the very first frame is accepted only
+    where the owner's intros of the season start there too (or, with none approved yet, Plex's own marker does): a file
+    often opens with seconds of something else, and a start at 0:00 is a cut by definition."""
+    start, end = span[0], span[1]
+    mine = owned.get(kind, ())
+    if kind == "credits" and len(mine) >= MIN_OWNED:
+        usual = statistics.median(e - s for s, e, _ in mine)
+        earliest_left = max(d - s for s, _, d in mine)
+        if end - start > LONG_CREDITS * usual or duration_ms - start > earliest_left + EARLY_CREDITS_MS:
+            return LONG
+    if kind == "intro" and start <= START_FLOOR_MS:
+        starts = [s for s, _, _ in mine]
+        if starts:
+            agree = statistics.median(starts) <= START_FLOOR_MS
+        else:
+            agree = any(
+                w.get("kind") == "intro" and w.get("start_ms", START_FLOOR_MS + 1) <= START_FLOOR_MS for w in plex
+            )
+        if not agree:
+            return FIRST_FRAME
+    return None
+
+
 def edge_findings(
-    kind: str, span: list[int], how: str, duration_ms: int, eyes: Eyes, marks: Sequence[Sequence] = ()
+    kind: str,
+    span: list[int],
+    how: str,
+    duration_ms: int,
+    eyes: Eyes,
+    marks: Sequence[Sequence] = (),
+    owned: Mapping[str, Sequence[Sequence[int]]] | None = None,
+    plex: Sequence[dict] = (),
+    basis: str = "",
 ) -> list[Finding]:
     """The edge check of one answer (``span`` is what Reprise would send or suggest) and, where it cannot settle an
-    edge, the escalation that sends it to Review."""
+    edge, the escalation that sends it to Review. ``basis`` says who stands behind the answer (see ``replay.Answer``).
+    What ``held_reason`` rules out is written down without a claim, and credits much longer than the season's go to
+    Review; a credits start also needs a witness that is not a cut (the model's look at the frames, or the picture
+    recurring in other episodes), because the cut and the change of sound at the start of the closing scene look the
+    same as the ones at the start of the credits."""
     start, end = span
+    actual = {"span": list(span), "how": how}
+    held = held_reason(kind, span, duration_ms, owned or {}, plex)
+    if held == LONG:
+        would = {"span": list(span), "moved": False, "basis": [], "asked": 0, "held": held}
+        clip = {"escalate": LONG, "span": list(span), "clips": []}
+        return [Finding(BOUNDARY, kind, would, actual, False), Finding(ESCALATE, kind, clip, actual, True)]
     ref_s = refine.refine_edge(eyes, "start", start, duration_ms) if start > START_FLOOR_MS else None
-    leave_end = _final(duration_ms, end) or _story_follows(kind, end, marks)
+    leave_end = _final(duration_ms, end) or _story_follows(kind, end, marks, duration_ms)
     ref_e = refine.refine_edge(eyes, "end", end, duration_ms) if not leave_end else None
     checked = [r for r in (ref_s, ref_e) if r is not None]
     if not checked:
         return []
-    actual = {"span": list(span), "how": how}
+    if held is None and kind == "credits" and ref_s is not None:
+        if "model" not in ref_s.basis and not any(w in basis for w in WITNESSES):
+            held = NO_WITNESS
     found = []
-    claim = all(r.claims for r in checked)
+    claim = all(r.claims for r in checked) and held is None
     new = [ref_s.at_ms if ref_s else start, ref_e.at_ms if ref_e else end]
     would = {
         "span": new,
         "moved": new != list(span),
         "basis": sorted({b for r in checked for b in r.basis}),
         "asked": sum(r.asked for r in checked),
+        **({"held": held} if held else {}),
     }
-    if claim or any(r.status == refine.DISPUTED for r in checked):
+    if claim or held or any(r.status == refine.DISPUTED for r in checked):
         found.append(Finding(BOUNDARY, kind, would, actual, claim))
     disputed = [r for r in checked if r.status == refine.DISPUTED]
     if disputed:
@@ -174,13 +238,25 @@ def findings(
     answers: dict[str, replay.Answer],
     eyes: Eyes,
     own: dict[str, tuple[int, int]] | None = None,
+    owned: Mapping[str, Sequence[Sequence[int]]] | None = None,
 ) -> list[Finding]:
     """Everything the abilities would say about one episode: its answers (``decide_case``) are checked, the owner's
     approved skips, if it has any, are audited, and where Reprise's own earlier send (``own``) is shorter than the
-    answer now, it says so."""
+    answer now, it says so. ``owned`` is what the owner approved for the other episodes of this season (see
+    ``held_reason``)."""
     found: list[Finding] = []
     for kind, answer in answers.items():
-        edges = edge_findings(kind, answer.span(), answer.how, case.duration_ms, eyes, case.chapters)
+        edges = edge_findings(
+            kind,
+            answer.span(),
+            answer.how,
+            case.duration_ms,
+            eyes,
+            case.chapters,
+            owned,
+            case.plex,
+            answer.basis,
+        )
         found += edges
         if own and kind in own and answer.sure:
             replacement = replace_finding(kind, own[kind], edges)
@@ -219,7 +295,8 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
                 pick, end_ms=would["end_ms"], final=False, sure=False, notes=(*pick.notes, NOTE_STORY)
             )
         elif row["name"] == ESCALATE:
-            out[row["kind"]] = replace(pick, sure=False, notes=(*pick.notes, NOTE_DISPUTED))
+            note = NOTE_LONG if would.get("escalate") == LONG else NOTE_DISPUTED
+            out[row["kind"]] = replace(pick, sure=False, notes=(*pick.notes, note))
         else:
             continue
         used.append(row)
@@ -334,7 +411,8 @@ class SelfReliance:
             eyes = self._make_eyes(version.canonical_path, cfg if loaded else replace(cfg, enabled=False))
             learner = getattr(service, "learner", None)
             answers = replay.decide_case(case, learner.lessons(case.show) if learner else ())
-            found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR))
+            owned = store.owned_answers(case.show, case.season, version_id)
+            found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR), owned)
         except Exception as exc:
             logger.warning("An episode could not be looked at: {}", type(exc).__name__)
             self.record.mark_examined(version_id, LOGIC, now, now + RETRY_S)
