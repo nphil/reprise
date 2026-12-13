@@ -829,6 +829,84 @@ def test_only_packaging_warnings_and_the_unsized_warning_of_an_undecoded_stream_
     assert is_fatal_diagnostic(line, decoded) is fatal
 
 
+def unset_timescale(stream):
+    return f"[in#0/mov,mp4,m4a,3gp,3g2,mj2 @ 0x55d0] [warning] stream {stream}, timescale not set"
+
+
+@pytest.mark.parametrize(
+    "streams,decoded,pictures,fatal",
+    [
+        ([0], 0, 1, False),  # the cover picture FFmpeg logs as stream 0
+        ([0, 0], 0, 1, True),  # a second one is the decoded track itself lacking its timescale
+        ([0], 0, 0, True),  # no picture to account for it: the decoded track lacks its timescale
+        ([0, 0], 0, 2, False),  # one line per cover picture
+        ([0], 1, 0, False),  # stream 0 is not what this command decodes
+        ([3], 0, 0, False),  # neither is stream 3
+        ([2], 2, 1, True),  # a track under its own number is never the cover art, which is logged as stream 0
+    ],
+)
+def test_the_cover_art_timescale_warning_passes_once_per_attached_picture(streams, decoded, pictures, fatal):
+    from media_preview_generator.reprise.media import DiagnosticFilter
+
+    gate = DiagnosticFilter(decoded, pictures)
+    assert any([gate.fatal(unset_timescale(stream)) for stream in streams]) is fatal
+    assert gate.fatal("[in#0 @ 0x55d0] [warning] Guessed something else")  # everything else is as before
+
+
+def cover_picture(tmp_path):
+    path = tmp_path / "cover.png"
+    execute("-f", "lavfi", "-i", "testsrc2=size=64x48:rate=1:duration=1", "-frames:v", "1", "-y", str(path))
+    return path
+
+
+def assert_logs_the_cover_warning(path):
+    log = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "level+info", "-i", str(path), "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stderr
+    assert "stream 0, timescale not set" in log, f"generated cover fixture no longer logs the warning: {log}"
+
+
+def test_an_mp4_with_cover_art_is_decoded_despite_the_warning_its_cover_stream_logs(tmp_path):
+    """Every episode of a release whose MP4s embed a cover picture failed analysis: FFmpeg logs "stream 0, timescale
+    not set" for the picture's stream, and any warning failed the decode."""
+    from media_preview_generator.reprise.media import native_audio_pcm, native_frames
+
+    path = tmp_path / "episode.mp4"
+    execute(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=4:duration=3",
+        "-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=3",
+        "-i", str(cover_picture(tmp_path)),
+        "-map", "0:v", "-map", "1:a", "-map", "2:v",
+        "-c:v:0", "libx264", "-threads", "1", "-chroma_sample_location:v:0", "left",
+        "-c:a", "aac", "-c:v:1", "png", "-disposition:v:1", "attached_pic",
+        "-y", str(path),
+    )  # fmt: skip
+    assert_logs_the_cover_warning(path)
+    item = media_version(str(path), 3000, "{}")
+    with native_frames(item, 0, 0, 1000, lambda: False, lambda: False, 1) as reader:
+        assert len(list(reader)) >= 4
+    assert native_audio_pcm(item, 1, 0, 1000, lambda: False, lambda: False, 1).data is not None
+
+
+def test_the_only_stream_of_an_audio_file_with_cover_art_is_decoded_too(tmp_path):
+    """The picture is logged as stream 0, which is also the sound's number here: the one picture accounts for it."""
+    from media_preview_generator.reprise.media import native_audio_pcm
+
+    path = tmp_path / "song.m4a"
+    execute(
+        "-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=3",
+        "-i", str(cover_picture(tmp_path)),
+        "-map", "0:a", "-map", "1:v", "-c:a", "aac", "-c:v", "png", "-disposition:v:0", "attached_pic",
+        "-y", str(path),
+    )  # fmt: skip
+    assert_logs_the_cover_warning(path)
+    item = media_version(str(path), 3000, "{}")
+    assert native_audio_pcm(item, 0, 0, 1000, lambda: False, lambda: False, 1).data is not None
+
+
 def test_native_audio_preserves_opposite_phase_channels(tmp_path):
     import numpy as np
 

@@ -524,7 +524,7 @@ class Script:
 
         def audit(*args):
             outer.audits += 1
-            return (pix, size[0], size[1], 1, 1, 1, 1, "left", 1, (), set(), 1, codec, profile)
+            return (pix, size[0], size[1], 1, 1, 1, 1, "left", 1, (), set(), 1, codec, profile, 0)
 
         monkeypatch.setattr(media, "NativeFrameReader", Reader)
         monkeypatch.setattr(media, "_native_audit", audit)

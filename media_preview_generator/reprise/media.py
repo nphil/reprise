@@ -81,6 +81,40 @@ def is_fatal_diagnostic(line, decoded_stream):
     return not _HARMLESS.match(line)
 
 
+_TIMESCALE_UNSET = re.compile(r"^(?:\[[^\]\r\n]*\]\s*)?\[warning\]\s*stream (\d+), timescale not set$")
+
+
+def attached_pictures(streams):
+    """How many of a file's streams (``ffprobe -show_streams``) are attached pictures: an MP4's cover art."""
+    return sum(1 for s in streams if (s.get("disposition") or {}).get("attached_pic") == 1)
+
+
+class DiagnosticFilter:
+    """Which FFmpeg log lines fail one decode: ``is_fatal_diagnostic``, plus the one warning that has to be counted.
+
+    An MP4's cover art (its ``covr`` box) becomes a stream of its own that FFmpeg never numbers or gives a timescale,
+    so opening the file logs "stream 0, timescale not set" once per picture, whatever its real tracks are. A real
+    track that lacks its timescale logs the same line under its own number, so for the decoded stream the line passes
+    only as many times as the file has attached pictures, and only as stream 0 (the number the pictures are logged
+    under); a stream this command does not decode never matters."""
+
+    def __init__(self, decoded_stream, attached):
+        self.decoded_stream = decoded_stream
+        self.cover_warnings = attached
+
+    def fatal(self, line):
+        unset = _TIMESCALE_UNSET.match(line)
+        if unset is None:
+            return is_fatal_diagnostic(line, self.decoded_stream)
+        stream = int(unset.group(1))
+        if stream != self.decoded_stream:
+            return False
+        if stream == 0 and self.cover_warnings > 0:
+            self.cover_warnings -= 1
+            return False
+        return True
+
+
 def diagnostic_text(line):
     """An FFmpeg log line as one short piece of an error message. The address FFmpeg prints after a component's name
     ("[rawvideo @ 0x5598a60c62c0]") changes every run and says nothing."""
@@ -464,20 +498,13 @@ def _native_audit(media, stream, start, end, cancel, pause, threads, ffmpeg_path
             raise DecodeError("Cannot verify FFmpeg build compatibility") from exc
     if versions[0] != versions[1]:
         raise DecodeError("FFmpeg and ffprobe builds differ")
-    base = [
-        ffprobe,
-        "-v",
-        "error",
-        "-err_detect",
-        "explode",
-        "-threads",
-        str(threads),
-        "-select_streams",
-        str(stream),
-    ]
+    probing = [ffprobe, "-v", "error", "-err_detect", "explode", "-threads", str(threads)]
+    base = [*probing, "-select_streams", str(stream)]
     info = json.loads(
         run(
-            base + ["-show_streams", "-show_format", "-of", "json", media.canonical_path],
+            # Every stream is listed, not only the selected one: the attached pictures among them decide which
+            # decoder warnings are about the file's cover art and which are about the picture being decoded.
+            probing + ["-show_streams", "-show_format", "-of", "json", media.canonical_path],
             cancel,
             pause,
             2 * 1024 * 1024,
@@ -485,7 +512,8 @@ def _native_audit(media, stream, start, end, cancel, pause, threads, ffmpeg_path
         )
     )
     try:
-        selected = info["streams"][0]
+        selected = [s for s in info["streams"] if s["index"] == stream][0]
+        attached = attached_pictures(info["streams"])
         origin = Fraction(info["format"]["start_time"])
         tb = Fraction(selected["time_base"])
         chroma = selected.get("chroma_location") or "unspecified"
@@ -598,6 +626,7 @@ def _native_audit(media, stream, start, end, cancel, pause, threads, ffmpeg_path
         tb,
         selected.get("codec_name"),
         selected.get("profile"),
+        attached,
     )
 
 
@@ -710,6 +739,7 @@ class NativeFrameReader:
             self.time_base,
             codec,
             profile,
+            attached,
         ) = self.audit = self.audit or _native_audit(
             self.media,
             self.stream,
@@ -723,6 +753,7 @@ class NativeFrameReader:
         check_current(self.media)
         cap = (self.request_end_ms + 2000) / 1000
         self.codec, self.profile = codec, profile
+        self.diagnostics = DiagnosticFilter(self.stream, attached)
         graph = f"showinfo,trim=end={cap:.3f},showinfo"
         hardware = []
         self.wire = (self.pix, self.width, self.height)
@@ -824,7 +855,7 @@ class NativeFrameReader:
                 if self.stop.is_set():
                     return
                 line = raw.decode("utf-8", "replace")
-                if is_fatal_diagnostic(line, self.stream):
+                if self.diagnostics.fatal(line):
                     raise DecodeError(f"Native decoder reported a diagnostic: {diagnostic_text(line)}")
                 source = re.match(r"^\[Parsed_showinfo_(\d+)\s+@[^]]+\]\s+\[info\]\s?(.*)$", line)
                 if not source or source.group(1) not in self.showinfo:
@@ -2087,20 +2118,12 @@ def _native_audio_stream(media, stream_index, start_ms, end_ms, cancel_check, pa
     if not (0 <= start_ms < end_ms) or threads < 1:
         raise DecodeError("Invalid native audio window")
     check_current(media)
-    base = [
-        paired_ffprobe(ffmpeg_path),
-        "-v",
-        "error",
-        "-err_detect",
-        "explode",
-        "-threads",
-        str(threads),
-        "-select_streams",
-        str(stream_index),
-    ]
+    probing = [paired_ffprobe(ffmpeg_path), "-v", "error", "-err_detect", "explode", "-threads", str(threads)]
+    base = [*probing, "-select_streams", str(stream_index)]
     info = json.loads(
         run(
-            base + ["-show_streams", "-show_format", "-of", "json", media.canonical_path],
+            # Every stream is listed, as in the video audit: the attached pictures decide what a warning is about.
+            probing + ["-show_streams", "-show_format", "-of", "json", media.canonical_path],
             cancel_check,
             pause_check,
             2 * 1024 * 1024,
@@ -2108,9 +2131,10 @@ def _native_audio_stream(media, stream_index, start_ms, end_ms, cancel_check, pa
         )
     )
     try:
-        stream = info["streams"][0]
-        if stream["index"] != stream_index or stream["codec_type"] != "audio":
+        stream = next((s for s in info["streams"] if s["index"] == stream_index), None)
+        if stream is None or stream["codec_type"] != "audio":
             raise DecodeError("Selected stream is not native audio")
+        diagnostics = DiagnosticFilter(stream_index, attached_pictures(info["streams"]))
         rate = int(stream["sample_rate"])
         channels = int(stream["channels"])
         declared = stream.get("channel_layout")
@@ -2250,7 +2274,7 @@ def _native_audio_stream(media, stream_index, start_ms, end_ms, cancel_check, pa
             if raw is None:
                 break
             line = raw.decode("utf-8", "replace")
-            if is_fatal_diagnostic(line, stream_index):
+            if diagnostics.fatal(line):
                 raise DecodeError(f"Native audio decoder reported an error: {diagnostic_text(line)}")
             if "Parsed_ashowinfo_" not in line:
                 other_bytes += len(raw)
