@@ -27,6 +27,12 @@ from tests.reprise.test_autosend import (
     suggestion,
 )
 
+# What Plex answers for an episode a test did not set: skips that break what Reprise would never send (an intro ending
+# in the second half, credits of 5 seconds in the first), so a suggestion is a question unless the test says otherwise.
+ODD_PLEX = [
+    {"kind": "intro", "start_ms": 5_000, "end_ms": 60_000},
+    {"kind": "credits", "start_ms": 10_000, "end_ms": 15_000},
+]
 SURE_CREDITS = ("credits", 80_000, DURATION, localvision.HIGH)
 SURE_INTRO = ("intro", 5_000, 20_000, localvision.HIGH)
 
@@ -37,7 +43,9 @@ def lab(tmp_path, monkeypatch):
     app.service.job_manager = SimpleNamespace(config_dir=str(tmp_path))
     monkeypatch.setattr(plexbackup, "ensure_daily_backup", app.backups)
     monkeypatch.setattr(
-        approvals, "read_plex_markers", lambda server, keys: ({k: app.plex_markers.get(k, []) for k in keys}, None)
+        approvals,
+        "read_plex_markers",
+        lambda server, keys: ({k: app.plex_markers.get(k, ODD_PLEX) for k in keys}, None),
     )
     monkeypatch.setattr(approvals, "_hidden_kinds", lambda server, library: set())
     app.plex_markers = {}
@@ -214,19 +222,43 @@ def test_an_asked_for_skip_is_ready_only_for_what_plex_does_not_have(lab):
 
 
 def test_a_suggestion_plex_already_has_is_nothing_to_look_at_and_neither_is_one_it_has_a_different_skip_for(lab):
-    for number in (1, 2, 3):
+    for number in (1, 2, 3, 4):
         analyse(lab, lab.episode(number), ("intro", 5_000, 20_000, localvision.MEDIUM))
     lab.plex_markers = {
         "1": [{"kind": "intro", "start_ms": 5_042, "end_ms": 19_960}],  # Plex found the same one
         "2": [{"kind": "intro", "start_ms": 9_000, "end_ms": 24_000}],  # Plex has its own, 4 s later: nothing strong
-    }
+        "3": [],  # Plex has none: the episode has none until a suggestion is sure
+    }  # episode 4 is a Plex skip that ends in the second half: strong evidence against it
 
     plan = approvals.season_plan(lab.service, "Community", 1)
 
-    assert [(i["episode"], i["change"]) for i in plan["needs"]] == [(3, "new")]
+    assert [(i["episode"], i["change"]) for i in plan["needs"]] == [(4, "moved")]
     assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
     assert approvals._scan(lab.service, plex=False)  # kept: nothing was taken out of the analysis
     assert all("_support" not in i for g in approvals._scan(lab.service).values() for i in g["needs"])
+
+
+def test_where_plex_has_no_skip_an_unsure_suggestion_waits_unseen_until_it_is_sure(lab):
+    ep = analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, localvision.MEDIUM))
+    other = analyse(lab, lab.episode(2), ("intro", 5_000, 20_000, localvision.MEDIUM))
+    lab.plex_markers = {"1": [], "2": []}
+
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE
+    assert any(r.kind == "intro" and r.review_status == "proposed" for r in lab.store.get_result(ep.vid).ranges)
+
+    lab.plex_markers = {"1": [], "2": [{"kind": "intro", "start_ms": 5_000, "end_ms": 60_000}]}  # Plex has one now
+    assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
+
+    analyse(lab, other, SURE_INTRO)  # a sure match is still listed whatever Plex has
+    lab.plex_markers = {"1": [], "2": []}
+    assert counts(approvals.queue(lab.service)) == {"sure": 1, "needs": 0, "ready": 0}
+
+
+def test_an_unreadable_plex_never_hides_a_suggestion(lab, monkeypatch):
+    analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, localvision.MEDIUM))
+    monkeypatch.setattr(approvals, "read_plex_markers", lambda server, keys: ({}, "Plex did not answer"))
+
+    assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
 
 
 def test_plexs_own_skip_is_questioned_when_it_breaks_what_reprise_would_never_send(lab):
@@ -321,7 +353,9 @@ def test_an_unsure_suggestion_far_from_what_was_sent_is_still_not_a_question_whi
 
 def test_a_suggestion_is_not_dropped_for_a_sent_skip_plex_no_longer_serves(lab):
     sent_then_a_new_guess(lab, 13_000, 23_000)
-    lab.plex_markers["1"] = []  # someone removed it in Plex since
+    lab.plex_markers["1"] = [
+        {"kind": "intro", "start_ms": 5_000, "end_ms": 60_000}
+    ]  # someone replaced it in Plex since
 
     assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
 
@@ -461,7 +495,8 @@ def test_a_season_says_in_plain_words_what_sending_would_change(lab):
     lab.plex_markers = {
         "1": [{"kind": "credits", "start_ms": 68_000, "end_ms": DURATION}],  # ours starts 12 s later
         "2": [{"kind": "credits", "start_ms": 80_400, "end_ms": DURATION}],  # within a second: Plex has it already
-    }  # episode 3 has none
+        "3": [],  # Plex has none
+    }
 
     plan = approvals.season_plan(lab.service, "community", 1)
 

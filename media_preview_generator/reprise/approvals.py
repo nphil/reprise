@@ -13,7 +13,8 @@ and only the first can ever be approved in bulk:
   is listed when a second source agrees or the model becomes High. Plex's own marker is not one of them: confirming it
   would change nothing. Nor is a suggestion Plex already serves, and nor is one where Plex already serves a skip of
   that kind that differs and nothing strong says Plex is wrong (``_contradicts``): Plex's own skip stays as it is, the
-  suggestion is kept with the analysis and is listed if strong evidence appears or it becomes a sure match.
+  suggestion is kept with the analysis and is listed if strong evidence appears or it becomes a sure match. Where Plex
+  has no skip of the kind at all, an unsure suggestion is not listed either: the episode has none until it is sure.
   A **correction** is one of these too: Reprise's proposal to change a skip the owner already approved (see
   ``corrections``). It shows both versions, changes the approval only if the owner approves it, and never reaches Plex
   by itself.
@@ -398,6 +399,8 @@ def _prune(service, groups, rows):
             return True
         if item["bucket"] != NEEDS:
             return False
+        if verdict["change"] == "new":
+            return True  # Plex has no skip of this kind: the episode has none until a suggestion becomes sure
         if verdict["change"] == "moved" and not _contradicts(item, verdict["plex"]):
             return True  # Plex has its own skip and nothing strong says it is wrong: it stays as it is
         return _superseded(item, markers.get(version_id), hidden.get(version_id, ()), written.get(version_id, ()))
