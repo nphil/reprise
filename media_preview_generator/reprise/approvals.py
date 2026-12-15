@@ -7,9 +7,11 @@ and only the first can ever be approved in bulk:
 
 * **sure**: the local vision model's High-confidence suggestions, exactly what ``RepriseService.approve_confident``
   approves. A Medium or Low one is never in this group.
-* **needs you**: every other skip Reprise suggested that would change Plex (a Medium or Low guess of the local model,
-  the file's chapter marks, an online database, a skip found by comparing episodes that was not sent by itself). Plex's
-  own marker is not one of them: confirming it would change nothing. Nor is a suggestion Plex already serves.
+* **needs you**: every other skip Reprise suggested that would change Plex (the file's chapter marks, an online
+  database, a skip found by comparing episodes that was not sent by itself). A Medium or Low guess of the local model
+  that nothing else backs is not a question for the owner: it is kept with the analysis but not listed, and the kind
+  is listed when a second source agrees or the model becomes High. Plex's own marker is not one of them: confirming it
+  would change nothing. Nor is a suggestion Plex already serves.
   A **correction** is one of these too: Reprise's proposal to change a skip the owner already approved (see
   ``corrections``). It shows both versions, changes the approval only if the owner approves it, and never reaches Plex
   by itself.
@@ -136,6 +138,7 @@ def _decisions(version_id, meta, result, duration_ms):
     if not _current(result):
         return []
     from .localvision import MEDIUM
+    from .localvision import SOURCE_NAME as LOCAL_MODEL
     from .service import confident_picks
 
     sure_ids = {r.id for r in confident_picks(result.ranges, result.evidence)}
@@ -151,6 +154,7 @@ def _decisions(version_id, meta, result, duration_ms):
             and r.kind in KINDS
             and r.kind not in owned
             and r.origin != ORIGIN_PLEX
+            and not (r.id not in sure_ids and r.suggested_by == (LOCAL_MODEL,))  # a guess nothing else backs
         ):
             by_kind[r.kind].append(r)
     items = []

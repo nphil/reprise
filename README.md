@@ -328,6 +328,7 @@ Only the kind it is sure about is replaced: sure credits leave Plex's intro exac
 
 Review is meant to hold only what Reprise is genuinely unsure of, so you can skip it for weeks. It leaves out by itself:
 
+- guesses that only the AI model made (Medium or Low) and that nothing else backs: no matching picture or sound in other episodes, no chapter mark, no online database. Reprise keeps them and lists the episode again as soon as a second source agrees, or the model becomes sure. An episode with no skip is the default;
 - skips that Plex already serves to within 2 seconds (nobody would notice the difference);
 - a suggestion nobody is sure of that only restates a skip Reprise or you already sent and Plex still serves exactly, to within 3 seconds;
 - the sure ones it sends by itself, including every copy of an episode that has several.

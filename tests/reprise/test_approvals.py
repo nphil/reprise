@@ -49,9 +49,19 @@ def verdict(kind, start, end, confidence):
     )
 
 
-def analyse(lab, ep, *local, others=()):
+def analyse(lab, ep, *local, others=(), alone=False):
     """Store an analysis of ``ep`` holding the local model's ``(kind, start, end, confidence)`` suggestions and the
-    other ``(evidence, range)`` parts."""
+    other ``(evidence, range)`` parts. A Medium or Low guess is stored together with an online database's suggestion of
+    the same span (a guess nothing else backs is not shown to the owner at all) unless it is ``alone``."""
+    if not alone:
+        others = [
+            *others,
+            *(
+                suggestion(ep, kind, start, end, origin="online")
+                for kind, start, end, confidence in local
+                if confidence != localvision.HIGH
+            ),
+        ]
     draft = AnalysisDraft(tuple(e for found, _ in others for e in found), tuple(r for _, r in others), "complete", ())
     verdicts = {kind: verdict(kind, start, end, confidence) for kind, start, end, confidence in local}
     draft = with_local_model(draft, lab.store.get_media(ep.vid), verdicts)
@@ -106,19 +116,35 @@ def test_a_season_with_most_to_decide_comes_first_and_one_with_nothing_left_is_n
     assert seasons == ["Season 2", "Season 1", "Season 3"]  # the decision first, then the sure ones in library order
 
 
-def test_the_best_candidate_for_a_kind_is_the_one_shown_and_a_weaker_guess_never_hides_a_stronger(lab):
+def test_a_guess_of_the_local_model_that_nothing_backs_is_not_shown_but_an_online_one_beside_it_is(lab):
     ep = lab.episode(1)
     analyse(
         lab,
         ep,
         ("credits", 80_000, DURATION, localvision.MEDIUM),
         others=[suggestion(ep, "credits", 70_000, DURATION, origin="online")],
+        alone=True,
     )
 
     [item] = approvals.season_plan(lab.service, "Community", 1)["needs"]
 
-    assert (item["kind"], item["start_ms"], item["how_sure"]) == ("credits", 80_000, "medium")
-    assert len(item["range_ids"]) == 2  # the other source's guess is settled with it
+    assert (item["kind"], item["start_ms"], item["source"]) == ("credits", 70_000, "IntroDB")
+    assert len(item["range_ids"]) == 1  # the model's guess is not part of the question
+
+
+@pytest.mark.parametrize("confidence", [localvision.MEDIUM, localvision.LOW])
+def test_a_medium_or_low_guess_of_the_local_model_alone_is_not_a_question_for_the_owner(lab, confidence):
+    ep = analyse(lab, lab.episode(1), ("intro", 6_000, 21_000, confidence), alone=True)
+
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE
+    assert approvals.season_plan(lab.service, "Community", 1)["needs"] == []
+    assert any(r.kind == "intro" and r.review_status == "proposed" for r in lab.store.get_result(ep.vid).ranges)
+
+
+def test_a_high_guess_of_the_local_model_alone_is_still_listed_as_sure(lab):
+    analyse(lab, lab.episode(1), SURE_INTRO, alone=True)
+
+    assert counts(approvals.queue(lab.service)) == {"sure": 1, "needs": 0, "ready": 0}
 
 
 def test_an_episode_the_owner_approved_is_waiting_to_be_sent_until_it_is_sent(lab):
