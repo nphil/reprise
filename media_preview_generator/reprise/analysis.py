@@ -28,7 +28,17 @@ import numpy as np
 from loguru import logger
 
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
-from . import acceleration, canonical, chapters, consensus, container_limits, gpu_pairs, localvision, scan_cache
+from . import (
+    acceleration,
+    canonical,
+    chapters,
+    consensus,
+    container_limits,
+    gpu_pairs,
+    localvision,
+    registration,
+    scan_cache,
+)
 from . import media as decoder
 from . import recurrence as verify
 from .admission import EXTRA_REFERENCES, MAX_REFERENCES, admit_references
@@ -52,8 +62,9 @@ from .verification_profile import PROFILE_FINGERPRINT, PROFILE_ID, PROFILE_SPEC
 # A verified run: target start and end, the reference, its picture offset, the unspecified colour fields, the native
 # anchors, the first track's sound offset (both offsets are reference time minus speed times target time, in ms), the
 # channels compared per track, the speed (reference time per target time) and the level each track's reference sound
-# was brought to the target's by.
-_VerifiedRun = tuple[int, int, MediaVersion, Fraction, list[str], dict, Fraction, dict, Fraction, dict]
+# was brought to the target's by, and the fit (``registration.Fit.describe``) that part of the picture support rests on
+# (None: the strict comparison alone confirmed the run).
+_VerifiedRun = tuple[int, int, MediaVersion, Fraction, list[str], dict, Fraction, dict, Fraction, dict, dict | None]
 _LedgerKey = tuple[str, str, str | None, str | None, str | None]
 # A hole filled inside a Plex marker: its start and end, the marker, and the confirmed runs on either side of it.
 _Bridge = tuple[int, int, CandidateWindow, _VerifiedRun, _VerifiedRun]
@@ -67,6 +78,7 @@ SOUND_BLOCK_MS = PROFILE_SPEC["sound_offset"]["block_ms"]
 SOUND_CORRELATION = PROFILE_SPEC["sound_offset"]["correlation"]
 SOUND_GAIN_LIMIT = PROFILE_SPEC["sound_offset"]["gain_limit"]
 SOUND_RATE = canonical.SOUND_RATE
+FITTED = PROFILE_SPEC["fitted_picture"]
 HINT_TICK_MS = Fraction(PROFILE_SPEC["timing"]["hint_tick_ms"])
 WARNING = "Reprise found the same picture and sound in other episodes."
 
@@ -659,7 +671,7 @@ def _select_runs(verified):
     last_target = -1
     last_references: dict[str, Fraction] = {}
     for entry in sorted(verified, key=lambda row: (row[0], -(row[1] - row[0]))):
-        lo, hi, ref, offset, *_, speed, _ = entry
+        lo, hi, ref, offset, speed = entry[0], entry[1], entry[2], entry[3], entry[8]
         if lo < last_target or speed * lo + offset < last_references.get(ref.id, Fraction(-1)):
             continue
         selected.append(entry)
@@ -929,9 +941,9 @@ def _video_support(
         entry[3] = excess if entry[3] is None else min(entry[3], excess)
 
     # A GPU decode delivers the frames already reduced to their canonical cells; pairs of those are measured in batches
-    # on the GPU (``gpu_pairs``) and the CPU measures any pair it cannot. A measured framing moves the regions per
-    # pair, which needs the whole frames, so nothing is reduced then.
-    reduced = not framing.measured
+    # on the GPU (``gpu_pairs``) and the CPU measures any pair it cannot. A measured or fitted framing moves the
+    # regions per file or pair, which needs the whole frames, so nothing is reduced then.
+    reduced = not framing.measured and framing.fit is None
     pairs = gpu_pairs.GpuPairs(framing, settle) if reduced else None
     with decoder.native_frames(
         target,
@@ -993,11 +1005,14 @@ def _video_support(
                 for entry in near:
                     if pairs is not None and pairs.offer(index, entry, a, entry[1]):
                         continue
-                    region, other_region = canonical.registered(framing, a, entry[1])
+                    region, other_region = _regions(framing, a, entry[1])
                     if region not in pictures:
                         pictures[region] = canonical.picture(a, region)
                     if other_region not in entry[2]:
-                        entry[2][other_region] = canonical.picture(entry[1], other_region)
+                        other_picture = canonical.picture(entry[1], other_region)
+                        entry[2][other_region] = (
+                            registration.compensate(other_picture, framing.fit) if framing.fit else other_picture
+                        )
                     settle(index, entry, verify.picture_excess(pictures[region], entry[2][other_region]))
             if pairs is not None:
                 pairs.flush()
@@ -1028,6 +1043,130 @@ def _video_support(
             if not agreed:
                 bad.append((moment - hold - verify.CHANGE_GUARD_MS, moment + hold + verify.CHANGE_GUARD_MS))
     return verify.subtract(safe, bad)
+
+
+def _regions(framing, frame, other):
+    """The regions of two frames that are compared: the framing's own (``canonical.registered``), or the fit's."""
+    if framing.fit is not None:
+        return registration.regions(framing.fit, frame, other)
+    return canonical.registered(framing, frame, other)
+
+
+def _fit_instants(spans):
+    """When to take the frames a pair's fit is measured from: ``FITTED["samples"]`` instants spread over ``spans`` (the
+    stretches the sound confirms and the strict picture does not), the middle one first. Most proposals that reach a
+    fit are another scene under the same music, and the first instant already says so."""
+    total = sum(b - a for a, b in spans)
+    count, length = FITTED["samples"], FITTED["sample_ms"]
+    starts = []
+    for k in sorted(range(count), key=lambda k: (abs(2 * k + 1 - count), k)):
+        at = Fraction(total * (2 * k + 1), 2 * count)
+        for lo, hi in spans:
+            if at < hi - lo:
+                break
+            at -= hi - lo
+        starts.append(max(lo, min(lo + at, hi - length)))
+    return starts
+
+
+def _fit_frames(target, reference, video, ref_video, start, clock, hold, cancel, pause, threads, *, ffmpeg_path=None):
+    """The frames of one instant to measure a fit from: each target frame from ``start`` on for
+    ``FITTED["sample_ms"]``, with the reference frame the clock pairs it with (the closest looking one when the files'
+    cadences give it several)."""
+    length = FITTED["sample_ms"]
+    with decoder.native_frames(
+        target, video, math.floor(start), math.ceil(start + length), cancel, pause, threads, ffmpeg_path=ffmpeg_path
+    ) as left:
+        mine = list(left)
+        with _Reference(
+            decoder.native_frames(
+                reference,
+                ref_video,
+                max(0, math.floor(clock.at(start) - hold)),
+                math.ceil(clock.at(start + length) + hold),
+                cancel,
+                pause,
+                threads,
+                ffmpeg_path=ffmpeg_path,
+            )
+        ) as right:
+            theirs = list(right)
+            tolerance = hold + max(
+                Fraction(PROFILE_SPEC["video"]["pair_tolerance_ms"]), left.time_base * 1000, right.time_base * 1000
+            )
+    samples = []
+    for a in mine:
+        wanted = clock.at(a.pts_ms)
+        near = [b for b in theirs if abs(b.pts_ms - wanted) <= tolerance]
+        if near:
+            samples.append(registration.Sample(a, registration.closest(a, near)))
+    return samples
+
+
+def _fitted_picture(
+    target,
+    reference,
+    video,
+    ref_video,
+    audio,
+    picture,
+    within,
+    clock,
+    hold,
+    framing,
+    cancel,
+    pause,
+    threads,
+    *,
+    ffmpeg_path=None,
+):
+    """``(picture support, fit, the part of it only the fit confirms)`` for one reference's proposal.
+
+    ``picture`` is the strict comparison's support over ``within``. Where the sound (``audio``) confirms stretches of
+    it that the picture does not, the two files may show one footage framed or graded differently: a fit is measured
+    from instants of those stretches (``registration.estimate``) and, when there is one, every frame of them is
+    compared again under it with the same limits (``_video_support``). The result is the union, so nothing the strict
+    comparison confirms changes; ``fit`` and the added stretches are None and empty when there is none."""
+    missing = [
+        (a, b) for a, b in verify.subtract(verify.intersect(audio, [within]), picture) if b - a >= verify.MIN_RUN_MS
+    ]
+    if not missing:
+        return picture, None, []
+    slack = max(hold, Fraction(FITTED["jitter_ms"]))
+    samples = []
+    for number, start in enumerate(_fit_instants(missing)):
+        samples += _fit_frames(
+            target, reference, video, ref_video, start, clock, slack, cancel, pause, threads, ffmpeg_path=ffmpeg_path
+        )
+        if number == 0 and registration.estimate(samples) is None:
+            return picture, None, []
+    fit = registration.estimate(samples)
+    if fit is None:
+        return picture, None, []
+    start = max(within[0], missing[0][0] - verify.CHANGE_GUARD_MS)
+    end = min(within[1], missing[-1][1] + verify.CHANGE_GUARD_MS)
+    try:
+        fitted = _video_support(
+            target,
+            reference,
+            video,
+            ref_video,
+            start,
+            end,
+            clock,
+            slack,
+            framing._replace(fit=fit),
+            cancel,
+            pause,
+            threads,
+            ffmpeg_path=ffmpeg_path,
+        )
+    except ValueError:
+        # A frame the fit cannot place (a region outside it, an unsupported layout) leaves the strict result alone:
+        # this pass only ever adds to it.
+        return picture, None, []
+    added = verify.subtract(fitted, picture)
+    return verify.union([*picture, *fitted]), fit, added
 
 
 def _canonical_sound(chunks, speed=Fraction(1), offset=Fraction(0), layout=None):
@@ -1510,7 +1649,7 @@ def _analyze(
                             if shi - slo >= verify.MIN_RUN_MS
                             else ([], {}, {})
                         )
-                        picture = []
+                        picture, fit, added = [], None, []
                         if audio:
                             sound.add(ref.id)
                             plo, phi = _picture_span(hints, lo, hi, audio)
@@ -1521,6 +1660,22 @@ def _analyze(
                                 rv,
                                 plo,
                                 phi,
+                                clock,
+                                hold,
+                                framing,
+                                stop,
+                                pause,
+                                threads,
+                                ffmpeg_path=ffmpeg_path,
+                            )
+                            picture, fit, added = _fitted_picture(
+                                media,
+                                ref,
+                                video,
+                                rv,
+                                audio,
+                                picture,
+                                (plo, phi),
                                 clock,
                                 hold,
                                 framing,
@@ -1547,6 +1702,7 @@ def _analyze(
                                         checked,
                                         clock.rate,
                                         levels,
+                                        fit.describe() if fit and any(x < b and a < y for x, y in added) else None,
                                     )
                                 )
                     searched.add(ref.id)
@@ -1840,6 +1996,7 @@ def _analyze(
                 "reference_speed": float(piece_speed) if piece_speed is not None else None,
                 "reference_speed_rational": str(piece_speed) if piece_speed is not None else None,
                 "sound_levels": basis[9] if basis else {},
+                "picture_fit": basis[10] if basis else None,
                 "unspecified_interpretation_fields": basis[4] if basis else [],
                 "claim": "native-code-signal recurrence, not rendered equivalence",
                 "admission_provenance": provenance[basis[2].id] if basis else None,

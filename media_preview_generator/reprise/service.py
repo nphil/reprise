@@ -34,7 +34,7 @@ from .models import (
 )
 from .policy import eligible_ranges
 from .setup_guide import plex_database_findings, sending_refusal
-from .verification_profile import POLICY_VERSION, PROFILE_FINGERPRINT, is_current_profile
+from .verification_profile import PROFILE_FINGERPRINT, is_accepted_policy, is_current_profile
 
 _SERVICE = None
 
@@ -117,7 +117,7 @@ def _result_stale_reason(result):
     """Why a stored analysis no longer counts although its file is as it was read."""
     if result.policy_version == "binding-changed":
         return "plex_changed"
-    if result.policy_version != POLICY_VERSION or not all(is_current_profile(e.metrics) for e in result.evidence):
+    if not is_accepted_policy(result.policy_version) or not all(is_current_profile(e.metrics) for e in result.evidence):
         return "needs_reanalysis"
     return "comparison_changed"
 
@@ -2584,8 +2584,10 @@ class RepriseService:
                 self._cross_check_episode(mid, lookups, job, ffmpeg_path)
                 settle(index, mid, recovery.RESULT)
                 continue
-            if autopilot_job and self._is_current(mid, bindings):
-                # Reprise's own looks at the library never redo what is already done and still counts.
+            upgrade = self.store.upgrade_mode(mid) if autopilot_job else None
+            if autopilot_job and self._is_current(mid, bindings) and upgrade is None:
+                # Reprise's own looks at the library never redo what is already done and still counts (a result an
+                # older accepted method made is done again, see ``RepriseStore.upgrade_mode``).
                 settle(index, mid, recovery.RESULT)
                 continue
             if recovery.exhausted(self._queue(job_id), mid):
@@ -2644,6 +2646,44 @@ class RepriseService:
                 no_comparison_note = OTHER_EPISODES_NOT_READY if other_episodes else NO_OTHER_EPISODES
             owner_keeps = self.store.owner_keep_ranges(mid)
             online_windows = self._online_windows(lookups, version, bindings, [ref for ref, _ in nearest], job)
+            if upgrade == "suggest":
+                # The owner decided something in this episode: a new analysis would reset it. Look again, keep the
+                # result as it is, and only suggest corrections where the new look disagrees with an approved skip.
+                with recovery.LOCK:
+                    if is_shutting_down():
+                        return
+                    self._queue_set(job_id, lambda current, mid=mid: recovery.begin(current, mid))
+                try:
+                    draft = analyze(
+                        version,
+                        candidates,
+                        references,
+                        store=self.store,
+                        cancel_check=lambda: self.job_manager.is_cancellation_requested(job_id),
+                        pause_check=paused,
+                        progress_callback=lambda percent, message, index=index: self.job_manager.update_progress(
+                            job_id, percent=(index * 100 + percent) / len(ids), current_item=message
+                        ),
+                        ffmpeg_threads=1,
+                        ffmpeg_path=ffmpeg_path,
+                        owner_keeps=owner_keeps,
+                        online=online_windows,
+                        movie=movie,
+                    )
+                    if is_shutting_down():
+                        self._queue_set(job_id, lambda current, mid=mid: recovery.give_back(current, mid))
+                        return
+                    if draft.status == "cancelled":
+                        self.job_manager.cancel_job(job_id)
+                        return
+                    from .approvals import suggest_corrections
+
+                    suggest_corrections(self, mid, draft)
+                except Exception:
+                    logger.opt(exception=True).warning("Reprise could not look again at episode {}", mid)
+                self.store.settle_upgrade_check(mid, time.time())
+                settle(index, mid, recovery.RESULT)
+                continue
             signature = hashlib.sha256(
                 (
                     version.stream_signature

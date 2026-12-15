@@ -132,11 +132,14 @@ def whole(frame):
 class Framing(NamedTuple):
     """How two files' frames show the same part of the footage: the region of each that becomes its canonical
     picture, on one grid. ``measured`` says the regions' positions are only a first guess, because one file's frame
-    is a crop of the other's and nothing declares where: ``registered`` then finds them for each pair of frames."""
+    is a crop of the other's and nothing declares where: ``registered`` then finds them for each pair of frames.
+    ``fit`` (a ``registration.Fit``) replaces both with the regions and the colour correction measured for the pair of
+    files, for footage that is shifted, scaled or graded differently in them; the regions here are then not used."""
 
     target: Region
     reference: Region
     measured: bool
+    fit: object = None
 
 
 def regions(target, reference):

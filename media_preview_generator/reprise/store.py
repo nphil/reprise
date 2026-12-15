@@ -31,7 +31,7 @@ from .models import (
 from .policy import blocked_sentence, owner_blockers, span_limit
 from .recovery import INTERRUPTED_REASON
 from .uniqueness import COMPARISON_KEY
-from .verification_profile import POLICY_VERSION, is_current_profile
+from .verification_profile import ACCEPTED_POLICY_VERSIONS, POLICY_VERSION, is_accepted_policy, is_current_profile
 
 # The one-time repair of results that overlap an owner's lock (see ``RepriseStore._repair_locked_overlaps``).
 LOCK_REPAIR = "locked-overlap-1"
@@ -63,6 +63,20 @@ class RevisionConflict(Exception):
 
 def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+_ACCEPTED_MARKS = ",".join("?" for _ in ACCEPTED_POLICY_VERSIONS)
+# Whether the file ``b`` has a range the owner decided (see ``_owner_decided``) or approved in Review: the upgrade to a
+# newer method never replaces the analysis of such a file by itself, because a new analysis would reset the approval;
+# it is looked at again only to suggest corrections (``upgrade_mode``).
+_OWNER_DECIDED_SQL = (
+    "SELECT 1 FROM reprise_ranges g WHERE g.version_id=b.version_id AND ("
+    "json_extract(g.data,'$.review_status')='approved' OR json_extract(g.data,'$.locked')=1 "
+    "OR json_extract(g.data,'$.origin') IN ('manual','owner') "
+    "OR (json_extract(g.data,'$.action')='keep' AND json_extract(g.data,'$.review_status')<>'proposed') "
+    "OR EXISTS (SELECT 1 FROM reprise_manual_overrides o WHERE o.version_id=g.version_id AND o.range_id=g.id))"
+)
+_OWNER_DECIDED_RESULT_SQL = _OWNER_DECIDED_SQL.replace("b.version_id", "r.version_id")
 
 
 def _id():
@@ -173,6 +187,7 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_online_answers (source TEXT NOT NULL, lookup_key TEXT NOT NULL, status TEXT NOT NULL, candidates TEXT NOT NULL, parser_version INTEGER NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY(source,lookup_key))",
                 "CREATE TABLE IF NOT EXISTS reprise_repairs (name TEXT PRIMARY KEY)",
                 "CREATE TABLE IF NOT EXISTS reprise_cross_checks (version_id TEXT PRIMARY KEY, logic TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS reprise_upgrade_checks (version_id TEXT PRIMARY KEY, policy_version TEXT NOT NULL, at REAL NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_truth_cases (version_id TEXT PRIMARY KEY, show_key TEXT NOT NULL, truth TEXT NOT NULL, confirmed_at REAL NOT NULL, data TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_corrections (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, approved_start INTEGER NOT NULL, approved_end INTEGER NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, created_at REAL NOT NULL, decided_at REAL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_queue_snapshot (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL, computed_at REAL NOT NULL)",
@@ -636,7 +651,7 @@ class RepriseStore:
         target_bindings = bindings_of(media_version_id) if media_data else []
         freshness = (
             "current"
-            if r["policy_version"] == POLICY_VERSION
+            if is_accepted_policy(r["policy_version"])
             and all(is_current_profile(entry.metrics) for entry in evidence)
             and media_data
             and is_current(MediaVersion(**json.loads(media_data)))
@@ -840,22 +855,96 @@ class RepriseStore:
 
     def unanalyzed(self):
         """The files Reprise has read that have no analysis that counts, oldest first: none yet, one that did not
-        finish, or one made by an older method. Each is ``{"version_id", "server_id", "metadata"}`` (a file with
-        several audio tracks appears once). An ``unsupported`` result is final and a ``running`` one is on its way,
-        so neither is here."""
+        finish, or one made by an older method. Each is ``{"version_id", "server_id", "metadata", "upgrade",
+        "suggest"}`` (a file with several audio tracks appears once); ``upgrade`` says it has a complete result an
+        older but accepted method made, which stands until the new analysis replaces it. A file whose result holds
+        something the owner decided or approved (``suggest``) is looked at again only to suggest corrections, once
+        (see ``settle_upgrade_check``): a new analysis would reset the approval. An ``unsupported`` result is final
+        and a ``running`` one is on its way, so neither is here."""
         with self.marker_store._reading() as c:
             rows = c.execute(
-                "SELECT b.version_id AS version_id,b.server_id AS server_id,b.metadata AS metadata "
+                "SELECT b.version_id AS version_id,b.server_id AS server_id,b.metadata AS metadata,"
+                "MAX(r.status='complete') AS upgrade,"
+                f"MAX(r.status='complete' AND r.policy_version IN ({_ACCEPTED_MARKS}) AND EXISTS ({_OWNER_DECIDED_SQL})) AS suggest "
                 "FROM reprise_bindings b LEFT JOIN reprise_decision_results r ON r.version_id=b.version_id "
                 "WHERE b.active=1 AND (r.version_id IS NULL OR r.status IN ('failed','cancelled') "
-                "OR (r.status='complete' AND r.policy_version<>?)) "
+                f"OR (r.status='complete' AND r.policy_version<>? AND (r.policy_version NOT IN ({_ACCEPTED_MARKS}) "
+                f"OR NOT EXISTS ({_OWNER_DECIDED_SQL}) OR NOT EXISTS (SELECT 1 FROM reprise_upgrade_checks k "
+                "WHERE k.version_id=b.version_id AND k.policy_version=?)))) "
                 "GROUP BY b.version_id ORDER BY MIN(b.rowid)",
-                (POLICY_VERSION,),
+                (*ACCEPTED_POLICY_VERSIONS, POLICY_VERSION, *ACCEPTED_POLICY_VERSIONS, POLICY_VERSION),
             ).fetchall()
         return [
-            {"version_id": r["version_id"], "server_id": r["server_id"], "metadata": json.loads(r["metadata"])}
+            {
+                "version_id": r["version_id"],
+                "server_id": r["server_id"],
+                "metadata": json.loads(r["metadata"]),
+                "upgrade": bool(r["upgrade"]),
+                "suggest": bool(r["suggest"]),
+            }
             for r in rows
         ]
+
+    def upgrade_mode(self, media_version_id):
+        """What the backfill does with this file: ``"replace"`` (analyse it again, the result an older accepted method
+        made is replaced), ``"suggest"`` (the owner decided something in it: analyse it again only to suggest
+        corrections) or None (nothing to do: it is current under the newest method or was looked at under it)."""
+        with self.marker_store._reading() as c:
+            row = c.execute(
+                "SELECT r.policy_version AS policy,"
+                f"EXISTS ({_OWNER_DECIDED_RESULT_SQL}) AS decided,"
+                "EXISTS (SELECT 1 FROM reprise_upgrade_checks k WHERE k.version_id=r.version_id AND k.policy_version=?) AS looked "
+                "FROM reprise_decision_results r WHERE r.version_id=? AND r.status='complete'",
+                (POLICY_VERSION, media_version_id),
+            ).fetchone()
+        if row is None or row["policy"] == POLICY_VERSION:
+            return None
+        if not is_accepted_policy(row["policy"]) or not row["decided"]:
+            return "replace"
+        return None if row["looked"] else "suggest"
+
+    def settle_upgrade_check(self, media_version_id, now):
+        """Note that a file whose result stays as it is (the owner decided something in it) was looked at again under
+        the newest method, so the backfill does not take it again."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO reprise_upgrade_checks VALUES (?,?,?)", (media_version_id, POLICY_VERSION, now)
+            )
+
+    def upgrade_benefit(self):
+        """``{show key: score}`` for the shows whose analysed episodes the newer picture comparison may confirm better
+        (see ``backfill_order``): a show scores 1 when its files do not all share one picture size (releases framed
+        or graded differently are what the comparison learned to match), plus the share of its analysed episodes
+        with no confirmed skip (at least three analysed, at least half unconfirmed). Shows scoring 0 are absent."""
+        shows: dict[str, list] = {}
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT b.metadata AS metadata,v.data AS data,EXISTS(SELECT 1 FROM reprise_ranges g "
+                "WHERE g.version_id=b.version_id AND json_extract(g.data,'$.action')='skip' "
+                "AND json_extract(g.data,'$.origin')='detector') AS confirmed "
+                "FROM reprise_bindings b JOIN reprise_media_versions v ON v.id=b.version_id "
+                "JOIN reprise_decision_results r ON r.version_id=b.version_id "
+                "WHERE b.active=1 AND r.status='complete' GROUP BY b.version_id"
+            ).fetchall()
+        for row in rows:
+            meta = json.loads(row["metadata"])
+            key = meta.get("show_key")
+            if meta.get("kind") == "movie" or not key:
+                continue
+            streams = json.loads(json.loads(row["data"])["stream_signature"]).get("streams", [])
+            video = next((s for s in streams if s.get("codec_type") == "video"), {})
+            entry = shows.setdefault(str(key), [0, 0, set()])
+            entry[0] += 1
+            entry[1] += 0 if row["confirmed"] else 1
+            entry[2].add((video.get("width"), video.get("height")))
+        scores = {}
+        for key, (analysed, unconfirmed, sizes) in shows.items():
+            score = (1 if len(sizes) > 1 else 0) + (
+                unconfirmed / analysed if analysed >= 3 and unconfirmed * 2 >= analysed else 0
+            )
+            if score:
+                scores[key] = score
+        return scores
 
     def unchecked(self, logic):
         """The files with a complete, current-method analysis that the cross-check rules ``logic`` have not looked at
@@ -865,9 +954,9 @@ class RepriseStore:
                 "SELECT b.version_id AS version_id,b.server_id AS server_id,b.metadata AS metadata "
                 "FROM reprise_bindings b JOIN reprise_decision_results r ON r.version_id=b.version_id "
                 "LEFT JOIN reprise_cross_checks x ON x.version_id=b.version_id "
-                "WHERE b.active=1 AND r.status='complete' AND r.policy_version=? "
+                f"WHERE b.active=1 AND r.status='complete' AND r.policy_version IN ({_ACCEPTED_MARKS}) "
                 "AND (x.version_id IS NULL OR x.logic<>?) GROUP BY b.version_id ORDER BY MIN(b.rowid)",
-                (POLICY_VERSION, logic),
+                (*ACCEPTED_POLICY_VERSIONS, logic),
             ).fetchall()
         return [
             {"version_id": r["version_id"], "server_id": r["server_id"], "metadata": json.loads(r["metadata"])}
@@ -887,8 +976,9 @@ class RepriseStore:
         with self.marker_store._reading() as c:
             rows = c.execute(
                 "SELECT b.version_id FROM reprise_bindings b JOIN reprise_decision_results r ON r.version_id=b.version_id "
-                "WHERE b.active=1 AND r.status='complete' AND r.policy_version=? GROUP BY b.version_id ORDER BY MIN(b.rowid)",
-                (POLICY_VERSION,),
+                f"WHERE b.active=1 AND r.status='complete' AND r.policy_version IN ({_ACCEPTED_MARKS}) "
+                "GROUP BY b.version_id ORDER BY MIN(b.rowid)",
+                ACCEPTED_POLICY_VERSIONS,
             ).fetchall()
         return [r["version_id"] for r in rows]
 
@@ -1427,6 +1517,27 @@ class RepriseStore:
                 (status, " | ".join(reasons), analysis_id),
             )
             current = self._result(c, run["version_id"])
+            if (
+                current
+                and current.analysis_id == analysis_id
+                and status != "unsupported"
+                and current.policy_version != POLICY_VERSION
+                and is_accepted_policy(current.policy_version)
+            ):
+                # The run was an upgrade of a result an older but accepted method made (``begin_analysis`` left that
+                # result's ranges and evidence where they were): the result goes back to being the current one, so a
+                # failed or cancelled upgrade costs the episode nothing. The next backfill pass tries it again.
+                earlier = c.execute(
+                    "SELECT id,status FROM reprise_analysis_runs WHERE version_id=? "
+                    "AND rowid<(SELECT rowid FROM reprise_analysis_runs WHERE id=?) ORDER BY rowid DESC LIMIT 1",
+                    (run["version_id"], analysis_id),
+                ).fetchone()
+                if earlier and earlier["status"] == "complete":
+                    c.execute(
+                        "UPDATE reprise_decision_results SET status='complete',analysis_id=? WHERE version_id=?",
+                        (earlier["id"], run["version_id"]),
+                    )
+                    return
             if current and current.analysis_id == analysis_id:
                 # A cut-off run leaves no result to approve against, so every approval falls back to proposed; the
                 # owner's own exact skip rests on nothing the run found, so it stays (and stays inert until a run

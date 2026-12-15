@@ -38,7 +38,7 @@ from .policy import eligible_ranges
 from .publishing import AUTO_ACTOR, needs_fresh_analysis, owner_sentence
 from .review import plex_projection
 from .store import RevisionConflict
-from .verification_profile import POLICY_VERSION
+from .verification_profile import ACCEPTED_POLICY_VERSIONS
 
 KINDS = ("intro", "credits")
 LOOKS_PER_PASS = 40  # most episodes looked at in one pass
@@ -293,11 +293,11 @@ class AutoSender:
             rows = conn.execute(
                 "SELECT r.version_id AS version_id, r.revision AS revision FROM reprise_decision_results r "
                 f"LEFT JOIN {self.TABLE} a ON a.version_id=r.version_id AND a.revision=r.revision "
-                "WHERE r.status='complete' AND r.policy_version=? "
+                f"WHERE r.status='complete' AND r.policy_version IN ({','.join('?' for _ in ACCEPTED_POLICY_VERSIONS)}) "
                 "AND (a.version_id IS NULL OR (a.outcome IN ('retry','failed') AND a.retry_after<=?)) "
                 "AND EXISTS (SELECT 1 FROM reprise_bindings b WHERE b.version_id=r.version_id AND b.active=1) "
                 "ORDER BY r.rowid LIMIT ?",
-                (POLICY_VERSION, now, limit),
+                (*ACCEPTED_POLICY_VERSIONS, now, limit),
             ).fetchall()
         return [(row["version_id"], row["revision"]) for row in rows]
 

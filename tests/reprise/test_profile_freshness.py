@@ -16,7 +16,7 @@ from media_preview_generator.reprise.policy import eligible_ranges
 from media_preview_generator.reprise.publishing import PublicationConflict, ReprisePublisher
 from media_preview_generator.reprise.service import RepriseService, _mapping_fingerprint
 from media_preview_generator.reprise.store import RepriseStore
-from media_preview_generator.reprise.verification_profile import PROFILE_FINGERPRINT, PROFILE_ID
+from media_preview_generator.reprise.verification_profile import COMPATIBLE_PROFILES, PROFILE_FINGERPRINT, PROFILE_ID
 from media_preview_generator.servers.registry import ServerRegistry
 from scripts.plex_db_node_fixture import build
 
@@ -165,6 +165,7 @@ def approve_old_profile(case, monkeypatch, *, manual_keep=False):
     # Reproduce the previous writer's contract; the reader under test is unpatched.
     with monkeypatch.context() as previous:
         previous.setattr(store_module, "POLICY_VERSION", "old-policy")
+        previous.setattr(store_module, "is_accepted_policy", lambda value: value == "old-policy")
         previous.setattr(store_module, "is_current_profile", is_old_profile)
         result = finish(case, evidence=(evidence,))
         edits = [{"range_id": "intro", "review_status": "approved", "locked": True}]
@@ -287,3 +288,147 @@ def test_finish_rejects_missing_wrong_or_mixed_profile_evidence(case, invalid):
         store.finish_analysis(run, evidence, (case["proposal"],), version.id)
     assert store.get_result(version.id).analysis_status != "complete"
     assert not case["service"].lookup(case["identity"])["eligible_skip_ranges"]
+
+
+# ---- an older profile the current one is compatible with ---------------------------------------------------------
+
+
+def finish_under_compatible_profile(case):
+    """A complete result as the previous (compatible) profile left it, in the store."""
+    profile, fingerprint = COMPATIBLE_PROFILES[0]
+    evidence = replace(
+        case["evidence"],
+        metrics={**case["evidence"].metrics, "verification_profile": profile, "profile_fingerprint": fingerprint},
+    )
+    result = finish(case, evidence=(evidence,))
+    with case["store"].transaction() as db:
+        db.execute(
+            "UPDATE reprise_decision_results SET policy_version=? WHERE version_id=?",
+            ("2:" + fingerprint, case["version"].id),
+        )
+    return result
+
+
+def test_a_result_of_a_compatible_older_profile_stays_current_and_waits_for_its_upgrade(case):
+    finish_under_compatible_profile(case)
+    store, version = case["store"], case["version"]
+    result = store.get_result(version.id)
+    assert result.freshness == "current"
+    assert version.id in store.analysed_ids()
+    queued = [row for row in store.unanalyzed() if row["version_id"] == version.id]
+    assert [row["upgrade"] for row in queued] == [True]
+    upgraded = finish(case, "upgrade")
+    assert store.get_result(version.id).policy_version != result.policy_version
+    assert version.id not in [row["version_id"] for row in store.unanalyzed()]
+    assert upgraded.freshness == "current"
+
+
+def test_an_episode_with_something_the_owner_approved_is_looked_at_again_only_to_suggest(case):
+    finish_under_compatible_profile(case)
+    store, version = case["store"], case["version"]
+    result = store.get_result(version.id)
+    store.save_review(version.id, result.result_revision, [{"range_id": "intro", "review_status": "approved"}], "owner")
+    assert version.id in store.analysed_ids()
+    assert store.upgrade_mode(version.id) == "suggest"
+    queued = [row for row in store.unanalyzed() if row["version_id"] == version.id]
+    assert [(row["upgrade"], row["suggest"]) for row in queued] == [(True, True)]
+    kept = store.get_result(version.id)
+    store.settle_upgrade_check(version.id, 1.0)
+    assert store.upgrade_mode(version.id) is None
+    assert version.id not in [row["version_id"] for row in store.unanalyzed()]
+    assert store.get_result(version.id) == kept
+
+
+def test_an_episode_nobody_decided_anything_in_is_replaced(case):
+    finish_under_compatible_profile(case)
+    assert case["store"].upgrade_mode(case["version"].id) == "replace"
+    finish(case, "upgrade")
+    assert case["store"].upgrade_mode(case["version"].id) is None
+
+
+def looked_again(case, start, end, origin="detector", status="complete"):
+    from media_preview_generator.reprise.analysis import AnalysisDraft
+
+    skip = replace(case["proposal"], start_ms=start, end_ms=end, origin=origin)
+    return AnalysisDraft((case["evidence"],), (skip,), status, ())
+
+
+def approved_intro(case):
+    """The owner's own skip for the intro (10 s to 20 s) in a result of the compatible older profile."""
+    from media_preview_generator.reprise import approvals
+
+    result = finish_under_compatible_profile(case)
+    approvals.decide(
+        case["service"], case["version"].id, result.result_revision, "intro", "skip", start_ms=10000, end_ms=20000
+    )
+    return case["store"].get_result(case["version"].id)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "suggested"),
+    [(14500, 20000, True), (10000, 23500, True), (12900, 20000, False), (10000, 22999, False)],
+)
+def test_a_new_look_suggests_a_correction_only_when_it_differs_from_the_approval_by_over_three_seconds(
+    case, start, end, suggested
+):
+    from media_preview_generator.reprise.approvals import suggest_corrections
+
+    before = approved_intro(case)
+    version = case["version"]
+    assert suggest_corrections(case["service"], version.id, looked_again(case, start, end)) == (
+        ["intro"] if suggested else []
+    )
+    waiting = case["store"].open_corrections().get(version.id, [])
+    assert [(c["start_ms"], c["end_ms"]) for c in waiting] == ([(start, end)] if suggested else [])
+    after = case["store"].get_result(version.id)
+    assert after.ranges == before.ranges and after.result_revision == before.result_revision
+    if suggested:
+        assert (waiting[0]["approved_start"], waiting[0]["approved_end"]) == (10000, 20000)
+
+
+def test_a_new_look_that_only_suggests_or_failed_proposes_nothing(case):
+    from media_preview_generator.reprise.approvals import suggest_corrections
+
+    approved_intro(case)
+    version = case["version"]
+    service = case["service"]
+    assert suggest_corrections(service, version.id, looked_again(case, 30000, 40000, origin="plex")) == []
+    assert suggest_corrections(service, version.id, looked_again(case, 30000, 40000, status="failed")) == []
+    assert not case["store"].open_corrections()
+
+
+def test_a_new_look_at_an_episode_with_no_approval_proposes_nothing(case):
+    from media_preview_generator.reprise.approvals import suggest_corrections
+
+    finish_under_compatible_profile(case)
+    assert suggest_corrections(case["service"], case["version"].id, looked_again(case, 30000, 40000)) == []
+
+
+def test_a_failed_upgrade_leaves_the_older_result_as_it_was(case):
+    finish_under_compatible_profile(case)
+    store, version = case["store"], case["version"]
+    before = store.get_result(version.id)
+    run = store.begin_analysis(version.id, "upgrade", "stable-signature")
+    assert store.get_result(version.id).analysis_status == "running"
+    store.fail_analysis(run, "failed", "The file could not be read")
+    after = store.get_result(version.id)
+    assert (after.analysis_status, after.freshness, after.result_revision) == (
+        "complete",
+        "current",
+        before.result_revision,
+    )
+    assert after.ranges == before.ranges and after.analysis_id == before.analysis_id
+    assert [row["upgrade"] for row in store.unanalyzed() if row["version_id"] == version.id] == [True]
+
+
+def test_a_failed_analysis_of_a_result_the_current_profile_made_is_still_a_failure(case):
+    finish(case)
+    store, version = case["store"], case["version"]
+    run = store.begin_analysis(version.id, "again", "stable-signature")
+    store.fail_analysis(run, "failed", "The file could not be read")
+    assert store.get_result(version.id).analysis_status == "failed"
+
+
+def test_a_profile_that_is_not_listed_as_compatible_makes_its_results_stale(case, monkeypatch):
+    approve_old_profile(case, monkeypatch)
+    assert case["store"].get_result(case["version"].id).freshness == "stale"

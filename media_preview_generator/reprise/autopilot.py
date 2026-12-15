@@ -161,26 +161,33 @@ def _is_first(row, first):
     return meta.get("kind") != "movie" and meta.get("season") != 0 and str(meta.get("show_key")) in first
 
 
-def backfill_order(rows, plays, first=frozenset()):
+def backfill_order(rows, plays, first=frozenset(), benefit=None):
     """The unanalysed files in the order the backfill should take them.
 
     The episodes of the shows in ``first`` (show keys the owner asked to analyse first, and the ones Plex labels anime)
-    come before everything else, specials excepted. Within that group, and within the rest, the order is: most-watched
-    shows first (then the most recently watched, then A to Z), a show's episodes in season and episode order; then
-    films; then specials (season 0). ``rows`` are ``store.unanalyzed()`` entries and ``plays`` is
+    come before everything else, specials excepted. Within that group, and within the rest, files with no result at
+    all (or a failed one) come before upgrades (files whose older result stands until the new method re-analyses
+    them: ``row["upgrade"]``), and upgrades of the shows ``benefit`` scores (``store.upgrade_benefit``, a show key to
+    its score) come before the other upgrades, the highest score first. Then: most-watched shows first (then the most
+    recently watched, then A to Z), a show's episodes in season and episode order; then films; then specials
+    (season 0). ``rows`` are ``store.unanalyzed()`` entries and ``plays`` is
     ``{(server id, library id, show key): (plays, last viewed)}``."""
+    benefit = benefit or {}
 
     def rank(row):
         meta = row["metadata"]
         title = str(meta.get("show_title") or meta.get("title") or "").lower()
         if meta.get("kind") == "movie":
-            return (1, 0, 0, title, "", False, 0, False, 0)
+            return (1, 0, 0, 0, 0, title, "", False, 0, False, 0)
         season, episode = meta.get("season"), meta.get("episode")
         season, episode = (season if isinstance(season, int) else None), (episode if isinstance(episode, int) else None)
         show = str(meta.get("show_key"))
         played, viewed = plays.get((row["server_id"], str(meta.get("library_id")), show), (0, 0))
+        score = benefit.get(show, 0) if row.get("upgrade") else 0
         return (
             2 if season == 0 else -1 if _is_first(row, first) else 0,
+            0 if not row.get("upgrade") else 1 if score else 2,
+            -score,
             -played,
             -viewed,
             title,
@@ -686,12 +693,13 @@ class Autopilot:
             ready.append(row)
         if not ready:
             return []
-        batch = backfill_order(ready, self.state.plays(), first)[:BACKFILL_JOB_SIZE]
+        benefit = self.service.store.upgrade_benefit() if any(row.get("upgrade") for row in ready) else {}
+        batch = backfill_order(ready, self.state.plays(), first, benefit)[:BACKFILL_JOB_SIZE]
         ids = [row["version_id"] for row in batch]
         lead = batch[0]["metadata"]
         shows = {row["metadata"].get("show_title") or row["metadata"].get("title") for row in batch}
         label = str(lead.get("show_title") or lead.get("title") or "library") + (" and more" if len(shows) > 1 else "")
-        self.service.enqueue_backfill(ids, label, urgent=_is_first(batch[0], first))
+        self.service.enqueue_backfill(ids, label, urgent=_is_first(batch[0], first) and not batch[0].get("upgrade"))
         for version_id in ids:
             self.state.bump("version", version_id, now)  # also those that could not be queued: not chosen again at once
         return ids

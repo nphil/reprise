@@ -979,7 +979,9 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
     return {**saved, **answer, "undo": undo}
 
 
-def add_correction(service, media_version_id, kind, start_ms, end_ms, note=None):
+def add_correction(
+    service, media_version_id, kind, start_ms, end_ms, note=None, *, source="Added by request", differs_ms=None
+):
     """Propose ``start_ms``-``end_ms`` as a correction of the skip the owner approved for ``kind`` (an agent's or the
     owner's own suggestion). The approval stays as it is until the owner approves the correction in "To approve"."""
     if kind not in KINDS:
@@ -999,8 +1001,10 @@ def add_correction(service, media_version_id, kind, start_ms, end_ms, note=None)
         raise ReviewRefused(
             "You have not approved a skip of this kind for this episode, so there is nothing to correct."
         )
-    if max(abs(start_ms - approved.start_ms), abs(end_ms - approved.end_ms)) <= corrections_of.MANUAL_DIFFERS_MS:
-        raise ReviewRefused("That is the skip you approved already (within a second).")
+    if max(abs(start_ms - approved.start_ms), abs(end_ms - approved.end_ms)) <= (
+        corrections_of.MANUAL_DIFFERS_MS if differs_ms is None else differs_ms
+    ):
+        raise ReviewRefused("That is the skip you approved already.")
     limit = span_limit(kind, start_ms, end_ms, version.duration_ms, owner=True)
     if limit:
         raise ReviewRefused(limit[0].upper() + limit[1:] + ".")
@@ -1009,9 +1013,7 @@ def add_correction(service, media_version_id, kind, start_ms, end_ms, note=None)
         raise ReviewRefused(blocked_sentence(replace(approved, start_ms=start_ms, end_ms=end_ms), blockers))
     span = (approved.start_ms, approved.end_ms)
     reason = corrections_of.manual_reason(kind, span, (start_ms, end_ms), note)
-    if not store.add_correction(
-        media_version_id, kind, start_ms, end_ms, span, "Added by request", reason, time.time()
-    ):
+    if not store.add_correction(media_version_id, kind, start_ms, end_ms, span, source, reason, time.time()):
         raise ReviewRefused("You kept your approval against this suggestion already.")
     return {
         "media_version_id": media_version_id,
@@ -1021,6 +1023,44 @@ def add_correction(service, media_version_id, kind, start_ms, end_ms, note=None)
         "approved": {"start_ms": span[0], "end_ms": span[1]},
         "reason": reason,
     }
+
+
+RELOOK_SOURCE = "Looked at again"
+RELOOK_DIFFERS_MS = 3000  # a skip the new look confirms must differ from the approved one by more than this
+RELOOK_NOTE = "Found when Reprise looked at this episode again: the sound and the picture both match there."
+
+
+def suggest_corrections(service, media_version_id, draft):
+    """Offer a correction wherever a new analysis (``draft``) confirms a skip that differs from the one the owner
+    approved by more than ``RELOOK_DIFFERS_MS`` at an edge. Only skips the comparison itself confirmed count (origin
+    ``detector``), and every correction goes through ``add_correction``'s own checks. The approval and the stored
+    result are not touched. Returns the kinds it suggested a correction for."""
+    suggested = []
+    if draft.status != "complete":
+        return suggested
+    for kind in KINDS:
+        found = [r for r in draft.ranges if r.action == "skip" and r.origin == "detector" and r.kind == kind]
+        stored = service.store.get_result(media_version_id)
+        approved = _approved_span(stored, kind) if stored else None
+        if approved is None or not found:
+            continue
+        # The confirmed span that lies nearest to the approved one.
+        pick = min(found, key=lambda r: abs(r.start_ms - approved.start_ms) + abs(r.end_ms - approved.end_ms))
+        try:
+            add_correction(
+                service,
+                media_version_id,
+                kind,
+                pick.start_ms,
+                pick.end_ms,
+                RELOOK_NOTE,
+                source=RELOOK_SOURCE,
+                differs_ms=RELOOK_DIFFERS_MS,
+            )
+        except ReviewRefused:
+            continue
+        suggested.append(kind)
+    return suggested
 
 
 # ── sending ──────────────────────────────────────────────────────────────────────────────────────────────────────

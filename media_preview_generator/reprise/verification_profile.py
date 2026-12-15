@@ -9,7 +9,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-PROFILE_ID = "native-signal-review-first-v9"
+PROFILE_ID = "native-signal-review-first-v10"
 PROFILE_SPEC: dict[str, Any] = {
     "id": PROFILE_ID,
     "admission_revision": "episode-provenance-1",
@@ -248,6 +248,27 @@ PROFILE_SPEC: dict[str, Any] = {
         "chroma": "Known named supported value only; same-decode when available or exact unique PTS coverage of fully successful bounded constant audit; preserve audited-window-constant provenance; not global uniformity",
         "unknown": "An undeclared transfer is read as standard dynamic range and an undeclared matrix by the picture's size, as players read them; the fields a file leaves undeclared are recorded with the evidence; code-signal only, never rendering equivalence; missing records/malformed declarations fail closed",
     },
+    "fitted_picture": {
+        "scale_span": "1/20",
+        "shift_span": "1/20",
+        "profile_margin": "2/25",
+        "inset": "1/25",
+        "bar_level": 24,
+        "bar_spread": 4,
+        "dark_level": 30,
+        "min_structure": 0.05,
+        "min_pairs": 3,
+        "min_plane_spread": 2.5,
+        "luma_gain": ["3/4", "4/3"],
+        "luma_offset": 40,
+        "chroma_gain": ["2/5", "5/2"],
+        "chroma_offset": 100,
+        "accept_share": "1/2",
+        "samples": 4,
+        "sample_ms": 250,
+        "jitter_ms": 90,
+        "rule": "Only where the sound confirms a stretch the strict picture comparison did not: the same footage framed or graded differently in the two files. One fit per pair of files, measured from samples instants of the stretch (sample_ms of frames each, paired by the clock): per axis the scale (within scale_span of 1) and shift (within shift_span of the frame) at which the two luma edge profiles agree best (each scaled to the same total, inside each frame's content: bars that are nearly black and flat at its edge, and profile_margin of its border, are left out), then per plane the least-squares line reference = gain x target + offset through the cells of the fitted pictures (refitted once without cells beyond 2.5 standard deviations of the line; identity for a plane whose cells vary less than min_plane_spread; refused when a gain or offset leaves its bounds). The fit stands only when at least accept_share of the sample pairs are within near_ratio of agreeing under it. It is then applied to every frame of the stretch (the target's rectangle inside the inset and both contents, its image in the reference, the reference's picture with the line taken out) and each pair is judged by the unchanged video limits, near-miss share and veto rules, with each frame paired with every frame the other file shows within jitter_ms of where the clock puts it (two releases of one episode often differ by a frame or two in where each picture falls, and the best partner is judged); a stretch counts where the strict comparison or the fitted one agrees, so nothing the strict comparison confirms changes",
+    },
     "generation": "Stat identity not live digest; recheck every target/reference after all contexts and immediately before persistence; cancellation/errors invalidate whole dependent proof",
     "runtime": {
         "structural_formats": [
@@ -270,7 +291,7 @@ PROFILE_SPEC: dict[str, Any] = {
         "validation": "FFmpeg5.1.9 local DEV is not FFmpeg8.1.2 acceptance; actual supported deployment runtime and whole-workload resource proof required separately",
         "resources": "one analysis CPU/FFmpeg threads1; bounded retained frames/chunks, not a universal2GiB whole-app guarantee; late audio prefix is linear work, not fast seeking",
     },
-    "limitations": "Magnitude4x masks same-bin additions; equal-amplitude phase dead zone through60degrees; floors/persistence miss sufficiently brief,weak,drifting changes; a sound added well below the level of the sound both files share is not told from two releases' own differences (see audio calibration); a sound added to two channels in exact opposite phase cancels in the mono mix; not compared, so never confirmed: bars or letterboxing burned into one file only, a crop combined with another resolution, HDR against SDR, bt601 against bt709, a speed change with pitch correction (sound time-stretched instead of resampled), irregular telecine cadences, releases graded to different brightness or contrast, interlaced or rotated video, VC-1, a target with a sound track its references lack; HDR pictures are compared in their own code values with limits measured on SDR pairs; no semantic guarantee; new protected failure remains failure",
+    "limitations": "Magnitude4x masks same-bin additions; equal-amplitude phase dead zone through60degrees; floors/persistence miss sufficiently brief,weak,drifting changes; a sound added well below the level of the sound both files share is not told from two releases' own differences (see audio calibration); a sound added to two channels in exact opposite phase cancels in the mono mix; not compared, so never confirmed: bars or letterboxing burned into one file only, a crop combined with another resolution, HDR against SDR, bt601 against bt709, a speed change with pitch correction (sound time-stretched instead of resampled), irregular telecine cadences, releases graded in a way one gain and offset per plane cannot undo (fitted_picture), a shift or scale beyond its span, interlaced or rotated video, VC-1, a target with a sound track its references lack; HDR pictures are compared in their own code values with limits measured on SDR pairs; no semantic guarantee; new protected failure remains failure",
     "suggestions": "Plex's own intro and credits markers for the exact file, and the times online databases give for it, are the comparison's to propose only when verified runs plus filled bridge holes cover at least plex_confirmed_share of the window; otherwise the window is stored as a proposed skip with origin plex or online naming who suggested it, the smaller confirmed fragments inside it are dropped and noted, and it is never eligible until the owner approves that exact range with an explicit acknowledgment; keep vetoes, freshness and review rules unchanged",
 }
 ADMISSION_REVISION = PROFILE_SPEC["admission_revision"]
@@ -279,10 +300,32 @@ PROFILE_FINGERPRINT = hashlib.sha256(
 ).hexdigest()
 POLICY_VERSION = "2:" + PROFILE_FINGERPRINT
 
+# Earlier profiles whose stored results stay valid, as ``(id, fingerprint)``. A new profile normally makes every stored
+# result stale at once (nothing older is current), which also stops Plex-bound work on the whole library until it is
+# analysed again. List an earlier profile here only when the new one confirms everything it confirmed (a rule that
+# adds a way to confirm more and leaves every earlier one unchanged): its results are then still true, so they stay
+# current and are served as before, and each is replaced by an analysis under the new profile in its own time (the
+# backfill takes the older ones, see ``store.unanalyzed``). A profile that could contradict an earlier one must not
+# be listed.
+COMPATIBLE_PROFILES = (
+    ("native-signal-review-first-v9", "98dc15efd5496fcd33ec6057989706d75c94745fb50cb260379ac560d7047046"),
+)
+ACCEPTED_PROFILES = ((PROFILE_ID, PROFILE_FINGERPRINT), *COMPATIBLE_PROFILES)
+ACCEPTED_POLICY_VERSIONS = tuple("2:" + fingerprint for _, fingerprint in ACCEPTED_PROFILES)
+
 
 def is_current_profile(metrics):
+    """Whether a stored piece of evidence was made under this profile or a compatible earlier one."""
     return (
         isinstance(metrics, Mapping)
-        and metrics.get("verification_profile") == PROFILE_ID
-        and metrics.get("profile_fingerprint") == PROFILE_FINGERPRINT
+        and (
+            metrics.get("verification_profile"),
+            metrics.get("profile_fingerprint"),
+        )
+        in ACCEPTED_PROFILES
     )
+
+
+def is_accepted_policy(policy_version):
+    """Whether a stored result's policy version is this profile's or a compatible earlier one's."""
+    return policy_version in ACCEPTED_POLICY_VERSIONS

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from .models import ORIGIN_OWNER, SUGGESTION_ORIGINS, AnalysisResult, DecisionRange, is_owner_span
-from .verification_profile import POLICY_VERSION, is_current_profile
+from .verification_profile import is_accepted_policy, is_current_profile
 
 # Plex cannot hold a skip that reaches into the last two seconds of a file, or a credits skip that starts in the first.
 END_MARGIN_MS = 2000
@@ -70,7 +70,7 @@ def eligible_ranges(result: AnalysisResult, audio_stream_id: str) -> tuple[Decis
     if (
         result.analysis_status != "complete"
         or result.freshness != "current"
-        or result.policy_version != POLICY_VERSION
+        or not is_accepted_policy(result.policy_version)
         or not all(is_current_profile(e.metrics) for e in result.evidence)
         or not audio_stream_id
     ):
