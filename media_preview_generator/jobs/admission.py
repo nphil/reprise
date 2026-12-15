@@ -49,6 +49,17 @@ def _policy(manager, job_id: str, preflight_complete: bool) -> tuple[int, bool] 
     return priority, True
 
 
+def _rank(job) -> int:
+    """0 for a job someone asked for, 1 for one Reprise's own automatic work queued (new files, backfill, second looks):
+    at the same priority the first goes ahead of the second, however old the second is. Without this an owner's
+    analysis, as high as a new-file job, waited behind every new-file job queued before it."""
+    if job.kind != "reprise":
+        return 0
+    from ..reprise.service import AUTOPILOT_SOURCES
+
+    return 1 if (job.config or {}).get("source") in AUTOPILOT_SOURCES else 0
+
+
 def prepare_admissions(manager, jobs) -> None:
     """Register the whole recovered batch before any of its threads can race."""
     from ..web.job_gate import get_job_gate
@@ -68,6 +79,7 @@ def prepare_admissions(manager, jobs) -> None:
             priority=job.priority,
             kind=JOB_KIND_PREVIEWS if job.kind == "reprise" else job.kind,
             policy=policy,
+            rank=_rank(job),
         )
 
 

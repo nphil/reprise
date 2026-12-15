@@ -710,6 +710,11 @@
 
   function plexNote(item) {
     if (item.type === 'correction') return 'Your approved skip stays as it is unless you approve this. Nothing is sent to Plex either way.';
+    if (item.story) {
+      const now = 'Plex now skips ' + fmt(item.story.start_ms) + ' to ' + fmt(item.story.end_ms) + ' as credits. ';
+      if (item.start_ms === item.story.start_ms && item.end_ms === item.story.end_ms) return now + 'Reprise has no other credits skip to offer here. Keeping Plex unchanged leaves it and stops asking.';
+      return now + 'Approving sends the skip shown here, which replaces it. Keeping Plex unchanged leaves that skip and stops asking.';
+    }
     if (item.plex) return 'Plex now skips ' + fmt(item.plex.start_ms) + ' to ' + fmt(item.plex.end_ms) + '. Keeping Plex unchanged won’t remove that skip.';
     if (item.change === 'new') return 'Plex has no ' + KIND[item.kind].toLowerCase() + ' skip.';
     return 'Plex’s current timing is unavailable. Keeping Plex unchanged won’t remove any existing skip.';

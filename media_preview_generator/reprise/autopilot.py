@@ -11,7 +11,12 @@ thread, cron entry or outside script, and nothing here needs an AI session. Each
   at a time, most-watched shows first, specials and films last.
 * **Send sure matches to Plex** (``autosend``): see that module for the exact rules.
 * **Watch for problems**: Plex unreachable, a full disk, episodes set aside, a job paused, a failed Plex backup. Each
-  is one alert, never one per file, with a plain "fixed" follow-up.
+  is one alert, never one per file, with a plain "fixed" follow-up. An analysis whose progress has not moved for
+  ``STALL_S`` (time spent paused or waiting for a worker does not count) is stopped and says why in its log, so its
+  place goes to the next job. (Among jobs of the same priority, one someone asked for runs before Reprise's own
+  automatic ones: ``jobs.admission``.)
+* **Check Plex's credits skips for story** (one at a time, only while nobody is watching and processing is not
+  paused): a credits skip that covers a scene of the story is listed in To approve (``storyunder``). Plex is only read.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ from .playback import (
 from .queuewatch import QueueWatch
 from .service import AUTOPILOT_BACKFILL_SOURCE, AUTOPILOT_SOURCES
 from .shadow import PROMOTE_AFTER_S, Shadow
+from .storyunder import StoryUnder
 
 SETTING_AUTO_SEND = "reprise_auto_send"
 SETTING_BACKFILL = "reprise_backfill"
@@ -122,6 +128,7 @@ PLEX_DOWN_ALERT_S = 3600
 LOW_DISK_BYTES = 2 * 1024**3
 DISK_OK_BYTES = 3 * 1024**3
 ASIDE_QUIET_S = 120  # a job's set-aside episodes are reported once nothing more was set aside for this long
+STALL_S = 3 * 3600  # a running analysis whose progress has not moved for this long is stuck, not slow
 KEEP_TRIES_S = 30 * 86400
 FINAL_STATES = ("completed", "failed", "cancelled")
 LIBRARY_KINDS = ("movie", "episode", "show", None)  # music and photo libraries are never read
@@ -258,9 +265,13 @@ class Autopilot:
             tell=self._tell_ready,
             warn=self._warn_off,
         )
+        self.story_under = StoryUnder(
+            service, clock=clock, hold=lambda: self.playback.send_hold(), paused=self._processing_paused
+        )
         self.notifier.on(ACTION_KEEP_OFF, self._keep_off)
         creditveto.install(self.selfreliance.text_start)
         self._nudges = {}
+        self._moving = {}  # running job id -> (what its progress showed last, when that last changed)
         self._nudge_lock = threading.Lock()
         self._note_lock = threading.Lock()
         self._tick_lock = threading.Lock()  # one pass at a time
@@ -442,6 +453,7 @@ class Autopilot:
             self._step("writing down how many skips wait in Review", self.queue_watch.run, now)
             self._step("learning from what you confirmed", self.learner.run, now)
             self._step("checking skips against the picture and the sound", self.selfreliance.run, now)
+            self._step("checking Plex's credits skips for story", self.story_under.run, now)
         finally:
             self._tick_lock.release()
 
@@ -851,9 +863,49 @@ class Autopilot:
         elif free >= DISK_OK_BYTES:
             self.concerns.resolve("low_disk", "There is enough free disk space again. Nothing more to do.")
 
+    def _check_stalled(self, now):
+        """Stop a running analysis whose progress has not moved for ``STALL_S``: it holds one of the few start-up slots
+        for as long as it runs, so a stuck one would keep every other job waiting for ever. It is stopped the way the
+        Cancel button stops it, and an automatic job's files are queued again by the next look at Plex. Time while
+        processing is paused (someone is watching Plex, the schedule, the owner) does not count."""
+        manager = self.service.job_manager
+        held = self._processing_paused()
+        running = {
+            job.id: job
+            for job in manager.get_all_jobs()
+            if job.kind == "reprise" and job.status.value == "running" and not job.paused
+        }
+        for gone in set(self._moving) - set(running):
+            del self._moving[gone]
+        for job_id, job in running.items():
+            progress = job.progress
+            shown = (
+                progress.percent,
+                progress.processed_items,
+                progress.total_items,
+                progress.current_item,
+                recovery.position(recovery.queue_of(job.config)),
+            )
+            last = self._moving.get(job_id)
+            waiting = progress.current_item.startswith(("Waiting", "Queued"))  # for a worker, the schedule, a slot
+            if last is None or last[0] != shown or held or waiting or manager.is_pause_requested(job_id):
+                self._moving[job_id] = (shown, now)
+            elif now - last[1] >= STALL_S and not manager.is_cancellation_requested(job_id):
+                hours = (now - last[1]) / 3600
+                logger.warning(
+                    "Reprise stopped analysis job {}: its progress has not moved for {:.1f} hours", job_id[:8], hours
+                )
+                manager.add_log(
+                    job_id,
+                    f"WARNING - Stopped by Reprise: no progress for {hours:.0f} hours. "
+                    "Its place is free for the next job; the files are tried again.",
+                )
+                manager.cancel_job(job_id)
+
     def _watch(self, now):
         self.concerns.refresh()
         self._step("checking jobs", self._check_jobs, now)
+        self._step("stopping stuck analyses", self._check_stalled, now)
         if now - self.state.get("health_checked", 0) >= HEALTH_EVERY_S:
             self.state.put("health_checked", now)
             self._step("checking Plex", self._check_plex, now)

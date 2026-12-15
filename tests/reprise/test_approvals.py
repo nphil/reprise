@@ -1,6 +1,7 @@
 """The "To approve" queue: what waits for the owner, the one-click approve-and-send of the sure ones, deciding one at a
 time, and an undo for each of them. Real store, publisher and Plex database file (the ``Lab`` of the automatic sender)."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -989,3 +990,95 @@ def test_a_slow_refresh_never_holds_the_page_and_a_saved_list_serves_the_first_l
     monkeypatch.setattr(approvals, "queue", lambda service: (_ for _ in ()).throw(RuntimeError("slow")))
     saved = approvals.queue_view(lab.service, wait_s=0)
     assert (saved["totals"]["sure"], saved["refreshing"]) == (2, True)
+
+
+# ── Plex's credits skip that covers story ────────────────────────────────────────────────────────────────────────
+
+
+def totals(lab):
+    found = approvals.queue(lab.service)["totals"]
+    return {key: found[key] for key in ("sure", "needs", "ready")}
+
+
+def plex_credits(ep, start, end):
+    """One of Plex's own credits markers as the analysis stores it (an episode can have two, so the ids differ)."""
+    [evidence], found = suggestion(ep, "credits", start, end)
+    rid = f"plex-credits-{start}"
+    evidence = replace(evidence, id=f"e-{rid}")
+    return [evidence], replace(found, id=rid, evidence_ids=(evidence.id,))
+
+
+def story_episode(lab):
+    """An episode whose Plex serves a credits skip over a story scene (30-40 s) and the real credits (80 s to the end)."""
+    ep = lab.episode(1)
+    analyse(lab, ep, others=[plex_credits(ep, 30_000, 40_000), plex_credits(ep, 80_000, DURATION)])
+    lab.plex_markers["1"] = [
+        {"kind": "credits", "start_ms": 30_000, "end_ms": 40_000},
+        {"kind": "credits", "start_ms": 80_000, "end_ms": DURATION},
+    ]
+    return ep
+
+
+def flag_story(lab, ep):
+    lab.store.save_story_under(
+        ep.vid, 30_000, 40_000, DURATION, story=True, basis="picture", from_ms=None, seen=3, now=T0
+    )
+
+
+def test_plexs_credits_skips_are_not_questioned_until_the_story_check_finds_one_over_story(lab):
+    ep = story_episode(lab)
+    assert totals(lab) == {"sure": 0, "needs": 0, "ready": 0}
+
+    flag_story(lab, ep)
+
+    assert totals(lab) == {"sure": 0, "needs": 1, "ready": 0}
+    [item] = approvals.season_plan(lab.service, "Community", 1)["needs"]
+    assert (item["kind"], item["start_ms"], item["end_ms"]) == ("credits", 80_000, DURATION)
+    assert item["story"] == {"start_ms": 30_000, "end_ms": 40_000} and item["how_sure"] is None
+    assert item["reason"].startswith("Plex's credits skip covers a story scene (0:30 to 0:40).")
+
+
+def test_keeping_plexs_skip_is_remembered_and_its_undo_asks_again_and_nothing_is_edited(lab):
+    ep = story_episode(lab)
+    flag_story(lab, ep)
+    before = lab.revision(ep)
+
+    done = approvals.decide(lab.service, ep.vid, before, "credits", "keep")
+
+    assert done["revision"] == before and {r.review_status for r in ranges_of(lab, ep, "credits")} == {"proposed"}
+    assert totals(lab) == {"sure": 0, "needs": 0, "ready": 0}
+    approvals.decide(lab.service, ep.vid, done["revision"], **done["undo"])
+    assert totals(lab) == {"sure": 0, "needs": 1, "ready": 0}
+
+
+def test_approving_the_replacement_waits_for_plex_to_drop_the_story_skip_and_then_the_question_is_gone(lab):
+    ep = story_episode(lab)
+    flag_story(lab, ep)
+
+    approvals.decide(lab.service, ep.vid, lab.revision(ep), "credits", "skip", start_ms=80_000, end_ms=DURATION)
+
+    assert totals(lab) == {"sure": 0, "needs": 0, "ready": 1}  # Plex still serves both
+    lab.plex_markers["1"] = [{"kind": "credits", "start_ms": 80_000, "end_ms": DURATION}]
+    assert totals(lab) == {"sure": 0, "needs": 0, "ready": 0}
+
+
+def test_a_story_skip_plex_no_longer_serves_is_not_asked_about(lab):
+    ep = story_episode(lab)
+    flag_story(lab, ep)
+    lab.plex_markers["1"] = [{"kind": "credits", "start_ms": 80_000, "end_ms": DURATION}]
+
+    assert totals(lab) == {"sure": 0, "needs": 0, "ready": 0}
+
+
+def test_the_story_check_looks_at_skips_inside_the_episode_first_and_not_at_one_twice(lab):
+    first, second = lab.episode(1), lab.episode(2)
+    analyse(lab, first, others=[plex_credits(first, 80_000, DURATION)])
+    analyse(lab, second, others=[plex_credits(second, 30_000, 40_000)])
+
+    todo = lab.store.story_under_todo(2_500)
+
+    assert [(v, s, e) for v, s, e, _ in todo] == [(second.vid, 30_000, 40_000), (first.vid, 80_000, DURATION)]
+    lab.store.save_story_under(
+        second.vid, 30_000, 40_000, DURATION, story=False, basis="picture", from_ms=None, seen=0, now=T0
+    )
+    assert [v for v, *_ in lab.store.story_under_todo(2_500)] == [first.vid]

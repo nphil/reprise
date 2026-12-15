@@ -46,6 +46,7 @@ from media_preview_generator.reprise.autopilot import (
     SETTING_AUTO_SEND_ENDINGS,
     SETTING_AUTO_SEND_INTROS,
     SETTING_BACKFILL,
+    STALL_S,
     Autopilot,
     backfill_order,
     build,
@@ -270,8 +271,9 @@ def backfill(env, monkeypatch):
     monkeypatch.setattr(
         env.service,
         "enqueue_backfill",
-        lambda ids, label, urgent=False, cross_check=False: plan.jobs.append((list(ids), label))
-        or plan.urgent.append(urgent),
+        lambda ids, label, urgent=False, cross_check=False: (
+            plan.jobs.append((list(ids), label)) or plan.urgent.append(urgent)
+        ),
     )
     return plan
 
@@ -1311,6 +1313,82 @@ def test_a_paused_report_is_closed_when_the_job_is_over(env):
     env.manager.complete_job(job.id)
     tick_at(env, START + 60)
     assert env.post.titles == ["Reprise paused an analysis", "Resolved: Reprise paused an analysis"]
+
+
+def stopped(env, job):
+    return env.manager.get_job(job.id).status.value == "cancelled"
+
+
+def moving(env, job, percent, text="Checking the credits: comparing with episode 1 of 3"):
+    env.manager.update_progress(job.id, percent=percent, current_item=text)
+
+
+def test_an_analysis_whose_progress_has_not_moved_for_hours_is_stopped_so_its_slot_is_free(env):
+    job = own_job(env, running=True)
+    moving(env, job, 40)
+    tick_at(env, START)
+    tick_at(env, START + STALL_S - 60)
+    assert not stopped(env, job)
+    tick_at(env, START + STALL_S)
+    assert stopped(env, job)
+    assert "no progress for 3 hours" in "\n".join(env.manager.get_logs(job.id))
+
+
+def test_an_analysis_that_keeps_moving_is_never_stopped_however_long_it_runs(env):
+    job = own_job(env, running=True)
+    for step in range(6):
+        moving(env, job, 10 + step)
+        tick_at(env, START + step * (STALL_S - 600))
+    assert not stopped(env, job)
+
+
+def test_time_while_processing_is_paused_does_not_count_as_stuck(env, settings):
+    job = own_job(env, running=True)
+    moving(env, job, 40)
+    tick_at(env, START)
+    settings.processing_paused = True  # someone is watching Plex
+    tick_at(env, START + STALL_S + 3600)
+    settings.processing_paused = False
+    tick_at(env, START + STALL_S + 3660)
+    assert not stopped(env, job)
+    tick_at(env, START + 2 * STALL_S + 3660)
+    assert stopped(env, job)
+
+
+def test_an_analysis_waiting_for_a_worker_is_not_stuck(env):
+    job = own_job(env, running=True)
+    moving(env, job, 0, "Waiting for a free processor")
+    tick_at(env, START)
+    tick_at(env, START + 2 * STALL_S)
+    assert not stopped(env, job)
+
+
+def test_the_owners_own_analysis_is_stopped_when_stuck_too(env):
+    job = make_job(env, {"media_version_ids": ["a"], "reprise_owner": "owner"}, running=True)
+    moving(env, job, 99)
+    tick_at(env, START)
+    tick_at(env, START + STALL_S)
+    assert stopped(env, job)
+
+
+def test_an_analysis_the_owner_asked_for_is_admitted_ahead_of_every_automatic_job_at_the_same_priority(env):
+    from media_preview_generator.jobs.admission import prepare_admissions
+    from media_preview_generator.web.job_gate import get_job_gate, reset_job_gate
+
+    reset_job_gate()
+    try:
+        automatic = [own_job(env) for _ in range(3)]
+        owner = make_job(env, {"media_version_ids": ["a"], "reprise_owner": "owner"})
+        backfill = make_job(env, {"source": AUTOPILOT_BACKFILL_SOURCE})
+        jobs = [*automatic, backfill, owner]
+        for job in jobs:
+            env.manager.update_job_priority(job.id, PRIORITY_HIGH)
+        prepare_admissions(env.manager, jobs)
+        gate = get_job_gate()
+        gate._refresh_requests()
+        assert gate._next_eligible() is gate._requests[owner.id].token
+    finally:
+        reset_job_gate()
 
 
 # ── Plex and disk health ──────────────────────────────────────────────────────────────────────────────────────────

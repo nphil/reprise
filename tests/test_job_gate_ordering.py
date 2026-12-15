@@ -4,10 +4,15 @@ import threading
 from unittest.mock import Mock
 
 
-def register(gate, name, *, created="2026-01-01", priority=3, ready=True, kind="loudness"):
+def register(gate, name, *, created="2026-01-01", priority=3, ready=True, kind="loudness", rank=0):
     state = {"priority": priority, "ready": ready}
     gate.register_request(
-        name, created_at=created, priority=priority, kind=kind, policy=lambda _done: (state["priority"], state["ready"])
+        name,
+        created_at=created,
+        priority=priority,
+        kind=kind,
+        policy=lambda _done: (state["priority"], state["ready"]),
+        rank=rank,
     )
     return state
 
@@ -157,9 +162,28 @@ def test_promoted_request_keeps_its_turn_before_the_next_policy_refresh(make_gat
     gate = make_gate(1, lambda kind: 1)
     state = register(gate, "promoted", priority=3)
     gate._refresh_requests()
-    gate._heap.append((2, ("", "rival"), object()))
+    gate._heap.append((2, (0, "", "rival"), object()))
     gate._waiter_kinds[gate._heap[-1][2]] = "previews"
     gate._kind_limits["previews"] = 1
     state["priority"] = 1
     gate.reprioritize("promoted", 1)
     assert gate._next_eligible() is gate._requests["promoted"].token
+
+
+def test_a_job_someone_asked_for_goes_ahead_of_older_automatic_jobs_of_the_same_priority(make_gate):
+    gate = make_gate(1)
+    register(gate, "automatic-old", created="2026-01-01", priority=1, rank=1)
+    register(gate, "automatic-older", created="2025-12-01", priority=1, rank=1)
+    register(gate, "asked", created="2026-02-01", priority=1)
+    gate._refresh_requests()
+    assert gate._next_eligible() is gate._requests["asked"].token
+    gate._heap = [entry for entry in gate._heap if entry[2] is not gate._requests["asked"].token]
+    assert gate._next_eligible() is gate._requests["automatic-older"].token  # then the automatic ones, oldest first
+
+
+def test_rank_never_beats_priority(make_gate):
+    gate = make_gate(1)
+    register(gate, "asked-low", created="2026-01-01", priority=3)
+    register(gate, "automatic-high", created="2026-02-01", priority=1, rank=1)
+    gate._refresh_requests()
+    assert gate._next_eligible() is gate._requests["automatic-high"].token

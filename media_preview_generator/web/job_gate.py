@@ -15,7 +15,8 @@ Design choices:
   (no priority, no waiter visibility), over external brokers (requires Redis/RabbitMQ — overkill for a single-container
   app).
 * **Priority by ``job.priority``** (1=high, 2=normal, 3=low) — matches the dispatcher's priority semantics so a
-  Sonarr-webhook job starts up ahead of a scheduled full-scan, then FIFO within a priority.
+  Sonarr-webhook job starts up ahead of a scheduled full-scan, then by ``rank`` (0 = asked for, 1 = queued by the app's
+  own automatic work, which waits behind what someone asked for at the same priority), then FIFO.
 * **A kind with no open workers waits** — a job whose workers are all disabled or off-hours does not take a start-up
   slot it could not use. Running jobs are never preempted.
 """
@@ -39,7 +40,7 @@ STARTUP_SLOTS = 3
 @dataclass
 class _Request:
     token: object
-    order: tuple[str, str]
+    order: tuple[int, str, str]
     priority: int
     kind: str
     policy: Callable[[bool], tuple[int, bool] | None]
@@ -97,7 +98,7 @@ class JobGate:
         self._capacity_errors: set[str] = set()
         self._cond = threading.Condition()
         self._active = 0
-        self._heap: list[tuple[int, tuple[str, str], object]] = []
+        self._heap: list[tuple[int, tuple[int, str, str], object]] = []
         self._seq = itertools.count()
         self._requests: dict[str, _Request] = {}
         self._refresh_lock = threading.Lock()
@@ -113,12 +114,15 @@ class JobGate:
         priority: int,
         kind: str,
         policy: Callable[[bool], tuple[int, bool] | None],
+        rank: int = 0,
     ) -> None:
-        """Reserve queue order, without reserving capacity or starting a worker."""
+        """Reserve queue order, without reserving capacity or starting a worker. At one priority a lower ``rank`` goes
+        first, whenever the job was created: a job someone asked for (rank 0) is not queued behind the ones the app
+        made for itself (rank 1)."""
         with self._cond:
             if job_id in self._requests:
                 return
-            request = _Request(object(), (created_at, job_id), priority, kind, policy)
+            request = _Request(object(), (rank, created_at, job_id), priority, kind, policy)
             self._requests[job_id] = request
             self._waiter_kinds[request.token] = kind
             heapq.heappush(self._heap, (priority, request.order, request.token))
@@ -302,7 +306,7 @@ class JobGate:
         with self._cond:
             request = self._requests.get(request_id) if request_id is not None else None
             token = request.token if request is not None else object()
-            order = request.order if request is not None else ("", f"{next(self._seq):020}")
+            order = request.order if request is not None else (0, "", f"{next(self._seq):020}")
             if not any(entry[2] is token for entry in self._heap):
                 heapq.heappush(self._heap, (priority, order, token))
                 self._policy_epoch += 1

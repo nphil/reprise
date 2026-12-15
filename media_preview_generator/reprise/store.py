@@ -17,6 +17,7 @@ from .admission import pair_provenance, restamp_provenance, stable_metadata
 from .identity import _once, is_current, remember
 from .models import (
     ORIGIN_OWNER,
+    ORIGIN_PLEX,
     REASON_OWNER_SPAN,
     SUGGESTION_ORIGINS,
     AnalysisResult,
@@ -192,6 +193,7 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_corrections (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, approved_start INTEGER NOT NULL, approved_end INTEGER NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, created_at REAL NOT NULL, decided_at REAL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_queue_snapshot (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL, computed_at REAL NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_replay_scores (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, logic TEXT NOT NULL, report TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS reprise_story_under (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, story INTEGER NOT NULL, basis TEXT NOT NULL, from_ms INTEGER, seen INTEGER NOT NULL, checked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -1185,6 +1187,76 @@ class RepriseStore:
             c.execute(
                 "UPDATE reprise_corrections SET status=?, decided_at=? WHERE version_id=? AND kind=? AND start_ms=? AND end_ms=?",
                 (status, None if status == "open" else now, media_version_id, kind, start_ms, end_ms),
+            )
+
+    # ── Plex's credits skips that may cover story (see ``storyunder``) ───────────────────────────────────────────────
+
+    def story_under_todo(self, run_to_end_ms, limit=20):
+        """Plex's own credits skips, still proposed, of analysed episodes that nobody has checked for story yet, as
+        ``[(version_id, start_ms, end_ms, duration_ms)]``. A skip that stops well before the end of the file goes first
+        (``run_to_end_ms``: a skip ending closer than this to the end is one that runs to the end), then the rest in
+        library order. A skip checked against another length of the same file counts as unchecked."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT r.version_id, r.s, r.e, d.dur FROM "
+                "(SELECT version_id, CAST(json_extract(data,'$.start_ms') AS INTEGER) AS s, "
+                "CAST(json_extract(data,'$.end_ms') AS INTEGER) AS e FROM reprise_ranges "
+                "WHERE json_extract(data,'$.action')='skip' AND json_extract(data,'$.kind')='credits' "
+                "AND json_extract(data,'$.origin')=? AND json_extract(data,'$.review_status')='proposed') r "
+                "JOIN (SELECT id, CAST(json_extract(data,'$.duration_ms') AS INTEGER) AS dur "
+                "FROM reprise_media_versions) d ON d.id=r.version_id "
+                "JOIN reprise_decision_results x ON x.version_id=r.version_id AND x.status='complete' "
+                f"AND x.policy_version IN ({_ACCEPTED_MARKS}) "
+                "JOIN reprise_bindings b ON b.version_id=r.version_id AND b.active=1 "
+                "LEFT JOIN reprise_story_under u ON u.version_id=r.version_id AND u.kind='credits' "
+                "AND u.start_ms=r.s AND u.end_ms=r.e AND u.duration_ms=d.dur "
+                "WHERE u.version_id IS NULL AND r.e>r.s "
+                "GROUP BY r.version_id, r.s, r.e "
+                "ORDER BY (r.e < d.dur - ?) DESC, MIN(b.rowid) LIMIT ?",
+                (ORIGIN_PLEX, *ACCEPTED_POLICY_VERSIONS, run_to_end_ms, limit),
+            ).fetchall()
+        return [(r[0], r[1], r[2], r[3]) for r in rows]
+
+    def save_story_under(self, media_version_id, start_ms, end_ms, duration_ms, *, story, basis, from_ms, seen, now):
+        """Keep what the story check found for Plex's credits skip ``start_ms``-``end_ms``: whether it covers ``story``,
+        what ``basis`` says so, where the story ``from_ms`` begins (None for a skip inside the episode) and how many of
+        the frames looked at (``seen``) showed it. A check made again starts open."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO reprise_story_under (version_id,kind,start_ms,end_ms,duration_ms,story,basis,from_ms,seen,"
+                "checked_at,status) VALUES (?,'credits',?,?,?,?,?,?,?,?,'open') "
+                "ON CONFLICT(version_id,kind,start_ms,end_ms) DO UPDATE SET duration_ms=excluded.duration_ms,"
+                "story=excluded.story,basis=excluded.basis,from_ms=excluded.from_ms,seen=excluded.seen,"
+                "checked_at=excluded.checked_at,status='open'",
+                (media_version_id, start_ms, end_ms, duration_ms, 1 if story else 0, basis, from_ms, seen, now),
+            )
+
+    def story_under_open(self, media_version_ids):
+        """``{version_id: [row, ...]}`` for these versions: Plex's credits skips found to cover story that the owner has
+        not answered (a row has ``kind``, ``start_ms``, ``end_ms``, ``duration_ms``, ``basis``, ``from_ms``)."""
+        ids = list(media_version_ids)
+        found: dict[str, list[dict]] = {}
+        if not ids:
+            return found
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT version_id,kind,start_ms,end_ms,duration_ms,basis,from_ms FROM reprise_story_under "
+                "WHERE story=1 AND status='open' AND version_id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY version_id,start_ms",
+                (json.dumps(ids),),
+            ).fetchall()
+        for row in rows:
+            found.setdefault(row["version_id"], []).append(dict(row))
+        return found
+
+    def settle_story_under(self, media_version_id, kind, status):
+        """The owner's answer to the credits skips of this episode found to cover story: ``kept`` (leave Plex as it is;
+        they are not asked again) or ``open`` (asked again, the undo of ``kept``)."""
+        was = "open" if status == "kept" else "kept"
+        with self.transaction() as c:
+            c.execute(
+                "UPDATE reprise_story_under SET status=? WHERE version_id=? AND kind=? AND story=1 AND status=?",
+                (status, media_version_id, kind, was),
             )
 
     def save_replay(self, at, logic, report):
