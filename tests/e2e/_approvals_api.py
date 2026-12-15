@@ -147,6 +147,7 @@ class ApprovalsApi:
         self.hold: set[str] = set()  # paths whose answer waits for release()
         self.held: list[Route] = []
         self.plex = {"status": "read", "message": None}
+        self.trend: dict | None = None  # what the server knows of the queue a week ago: ``{"items", "was", "days"}``
         self._ids = itertools.count(1)
         page.route(
             re.compile(r".*/api/reprise/(approvals|media/[^/?]+/(frame|strip|cuts|stream|boundary))(/|\?|$)"),
@@ -268,9 +269,11 @@ class ApprovalsApi:
                 "sure": sum(s["sure"] for s in seasons),
                 "needs": sum(s["needs"] for s in seasons),
                 "ready": sum(s["ready"] for s in seasons),
+                "items": len({(s["mid"], s["kind"]) for s in self.spans if s["bucket"] in ("sure", "needs")}),
                 "seasons": len(seasons),
             },
             "sending": dict(SENDING[self.sending]),
+            **({"trend": self.trend} if self.trend else {}),
         }
 
     # -- one season ---------------------------------------------------------------------------------------------

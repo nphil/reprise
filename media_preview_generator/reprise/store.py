@@ -917,6 +917,50 @@ class RepriseStore:
                 return []
         return [(kind, start, end) for row in rows if row[0] for kind, start, end in json.loads(row[0])]
 
+    def written_spans_by_episode(self, version_ids):
+        """``{version_id: [(kind, start_ms, end_ms)]}`` of what is in force in Plex (applied, not undone) for each of these
+        files' episodes, a send for any copy of an episode counting for all of them (see ``written_spans``)."""
+        found = {}
+        ids = list(version_ids)
+        for at in range(0, len(ids), 400):
+            chunk = ids[at : at + 400]
+            marks = ",".join("?" * len(chunk))
+            with self.marker_store._reading() as c:
+                try:
+                    rows = c.execute(
+                        "SELECT b.version_id AS version_id, json_extract(c.payload,'$.projection') AS projection "
+                        "FROM reprise_bindings b JOIN reprise_bindings o "
+                        "ON o.machine=b.machine AND o.rating_key=b.rating_key AND o.active=1 "
+                        "JOIN reprise_publication_changes c ON c.media_version_id=o.version_id AND c.state='applied' "
+                        f"WHERE b.active=1 AND b.version_id IN ({marks})",
+                        chunk,
+                    ).fetchall()
+                except sqlite3.OperationalError:  # nothing has ever been sent: the journal does not exist yet
+                    return {}
+            for row in rows:
+                if row["projection"]:
+                    found.setdefault(row["version_id"], []).extend(
+                        (kind, start, end) for kind, start, end in json.loads(row["projection"])
+                    )
+        return found
+
+    def episode_keys(self, version_ids):
+        """``{version_id: key}`` where files Plex lists under one episode (copies of it) share the key."""
+        keys = {}
+        ids = list(version_ids)
+        for at in range(0, len(ids), 400):
+            chunk = ids[at : at + 400]
+            marks = ",".join("?" * len(chunk))
+            with self.marker_store._reading() as c:
+                rows = c.execute(
+                    "SELECT version_id, machine, rating_key FROM reprise_bindings "
+                    f"WHERE active=1 AND version_id IN ({marks}) ORDER BY rowid",
+                    chunk,
+                ).fetchall()
+            for row in rows:
+                keys.setdefault(row["version_id"], f"{row['machine']}:{row['rating_key']}")
+        return keys
+
     def own_sends(self, media_version_id, actor):
         """``{kind: (start_ms, end_ms)}`` of what ``actor`` (Reprise's own sender) has in force in Plex for this file, but
         only while no one else has changed anything for it: one change by, or touched by, anyone else makes it ``{}``."""

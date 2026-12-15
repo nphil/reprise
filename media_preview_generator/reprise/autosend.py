@@ -12,8 +12,9 @@ for your approval, exactly as before.
   dry run of Plex's own exact-projection rule must give back exactly what was found.
 * Nothing was ever sent, undone or left unfinished for that episode before: one automatic send per episode.
 * Plex lists the episode once. Plex keeps a single set of skips for an episode, however many copies of it there are,
-  and a send has to approve it on every copy together: an episode with more than one copy is left to you, and **To
-  approve** sends the copies together.
+  and a send has to approve it on every copy together. An episode with more than one copy is sent only when every
+  copy is sure of exactly the same skip, and then all copies are approved and sent in one change; when any copy
+  disagrees or is not ready, the whole episode is left to you.
 
 Only the confirmed kind is replaced: sure credits leave Plex's intro exactly as it is, and the reverse. One episode is
 sent at a time. Every automatic change is journalled and can be undone from the report. Before the first automatic
@@ -25,7 +26,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from loguru import logger
 
@@ -57,10 +58,32 @@ BACKUP_KEY = "backup_failed"
 UNCERTAIN_KEY = "plex_uncertain"  # followed by the episode: each such change is reported once and never "fixed"
 
 COPIES_NOTE = (
-    "Plex has more than one copy of this episode and keeps a single set of skips for all of them, "
-    "so sending it is up to you."
+    "Plex has more than one copy of this episode and keeps a single set of skips for all of them. "
+    "Reprise isn't sure of exactly the same skip on every copy, so sending it is up to you."
 )
+# Declined for a rule that has since been lifted (a second copy used to be left to the owner whatever it held): such a
+# decline is forgotten once so the episode is looked at again (see ``AutoSender._forget_lifted_declines``).
+LIFTED_DECLINES = (
+    "Plex has more than one copy of this episode and keeps a single set of skips for all of them, "
+    "so sending it is up to you.",
+)
+LIFTED_KEY = "lifted_declines_forgotten"
+GROUP = "group:"  # the start of the detail of a copy's record while it is being sent together with the others
 CHANGED_NOTE = "It changed while Reprise was about to send it, so it needs a new analysis first."
+
+
+@dataclass
+class _Copy:
+    """One more file of an episode that is sent together with the one being considered: its pieces, and what became of
+    its approval (``new_revision`` once approved, ``back`` once taken back)."""
+
+    version_id: str
+    revision: int
+    bindings: list
+    pieces: list
+    ids: list | None = None
+    new_revision: int | None = None
+    back: int | None = None
 
 
 def _attempts_ddl(table):
@@ -242,6 +265,7 @@ class AutoSender:
     def sweep(self, now=None):
         """Look at the episodes whose analysis changed and send the sure ones. Returns how many were sent."""
         now = self._clock() if now is None else now
+        self._forget_lifted_declines()
         self._finish_interrupted(now)
         if self.blocked(now):
             return 0
@@ -304,8 +328,7 @@ class AutoSender:
             return self._decline(version_id, revision, "Films are never sent to Plex automatically.", now)
         if meta.get("season") == 0:
             return self._decline(version_id, revision, "Specials are never sent to Plex automatically.", now)
-        if store.other_copies(version_id):
-            return self._decline(version_id, revision, COPIES_NOTE, now)
+        copies = store.other_copies(version_id)
         if (
             result.analysis_status != "complete"
             or result.freshness != "current"
@@ -313,9 +336,9 @@ class AutoSender:
             or not all(service._valid_binding(version, *b) for b in bindings)
         ):
             return self._retry(version_id, revision, "Its analysis is not current yet.", now)
-        held = publisher.automatic_hold(version_id)
-        if held:
-            return self._decline(version_id, revision, held, now)
+        for held in (publisher.automatic_hold(v) for v in (version_id, *copies)):
+            if held:  # one change was sent for all the copies together: any copy's history holds them all
+                return self._decline(version_id, revision, held, now)
         return result, bindings, meta
 
     def _deferred(self, result):
@@ -336,8 +359,8 @@ class AutoSender:
         media = self.service.store.get_media(version_id)
         return media.duration_ms if media else 0
 
-    def _decide(self, version_id, revision, result, bindings, meta, now):
-        """The sure matches of one vetted episode, sent when Plex can take them exactly as they were found."""
+    def _runs(self, version_id, result, bindings, meta):
+        """``({kind: pieces}, notes)``: what may be sent from one copy of an episode (see ``sure_runs``)."""
         store = self.service.store
         runs, notes = sure_runs(
             result,
@@ -347,13 +370,13 @@ class AutoSender:
             _paused(self.service, bindings, meta),
             self._duration(version_id),
         )
+        return runs, notes or ["Reprise isn't sure about any of it."]
+
+    def _decide(self, version_id, revision, result, bindings, meta, now):
+        """The sure matches of one vetted episode, sent when Plex can take them exactly as they were found."""
+        runs, notes = self._runs(version_id, result, bindings, meta)
         if not runs:
-            return self._decline(
-                version_id,
-                revision,
-                " ".join(notes) or "Reprise isn't sure about any of it.",
-                now,
-            )
+            return self._decline(version_id, revision, " ".join(notes), now)
         return self._dispatch(version_id, revision, result, bindings, meta, runs, now)
 
     def _dispatch(self, version_id, revision, result, bindings, meta, runs, now):
@@ -361,6 +384,9 @@ class AutoSender:
         kinds, why = self._projectable(result, bindings, runs)
         if not kinds:
             return self._decline(version_id, revision, why, now)
+        copies = self._copies(version_id, revision, runs, kinds, now)
+        if isinstance(copies, str):
+            return copies
         cfg = self.service.registry.get_config(bindings[0][1])
         database = plex_db.PlexMarkerPublisher.db_path_for(cfg) if cfg else None
         if not database:
@@ -368,7 +394,37 @@ class AutoSender:
         if not self._backed_up(database, now):
             return "waiting"
         pieces = [piece for kind in kinds for piece in runs[kind]]
-        return self._send(version_id, revision, bindings[0][0], label_of(meta), kinds, pieces, now)
+        return self._send(version_id, revision, bindings[0][0], label_of(meta), kinds, pieces, now, copies)
+
+    def _copies(self, version_id, revision, runs, kinds, now):
+        """The other copies of the episode, each ready to be sent together with this one (``[_Copy]``, empty when this
+        is its only file), or the outcome (already recorded) when they cannot be: Plex keeps one set of skips for the
+        episode, so every copy must be current and sure of exactly the same skips, or nothing is sent."""
+        service, store = self.service, self.service.store
+        found = []
+        for other in store.other_copies(version_id):
+            result, version, bindings = store.get_result(other), store.get_media(other), service._bindings(other)
+            if (
+                result is None
+                or not version
+                or not bindings
+                or result.analysis_status != "complete"
+                or result.freshness != "current"
+                or not service._references_current(result)
+                or not all(service._valid_binding(version, *b) for b in bindings)
+            ):
+                return self._decline(version_id, revision, COPIES_NOTE, now)
+            theirs, _ = self._runs(other, result, bindings, bindings[0][2])
+            same = all(
+                kind in theirs
+                and (theirs[kind][0].start_ms, theirs[kind][-1].end_ms)
+                == (runs[kind][0].start_ms, runs[kind][-1].end_ms)
+                for kind in kinds
+            )
+            if not same or self._projectable(result, bindings, theirs)[0] != kinds:
+                return self._decline(version_id, revision, COPIES_NOTE, now)
+            found.append(_Copy(other, result.result_revision, bindings, [p for k in kinds for p in theirs[k]]))
+        return found
 
     def _projectable(self, result, bindings, runs):
         """``(kinds, why)``: the kinds Plex could take exactly as they were found, and the reason when none can."""
@@ -434,7 +490,7 @@ class AutoSender:
 
     # ── the write ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-    def _send(self, version_id, revision, identity, label, kinds, pieces, now):
+    def _send(self, version_id, revision, identity, label, kinds, pieces, now, copies=()):
         # Written first, so a restart in the middle of the steps below can find what was approved and take it back.
         earlier = self._attempt(version_id, revision)
         tries = earlier["tries"] if earlier else 0
@@ -445,26 +501,50 @@ class AutoSender:
             return self._decline(version_id, revision, f"It can't be sent. {owner_sentence(exc)}", now)
         except (RevisionConflict, ValueError):
             return self._retry(version_id, revision, "It changed while Reprise was about to send it.", now, wait=60)
-        return self._publish(version_id, revision, new_revision, identity, label, kinds, ids, now)
+        for copy in copies:
+            # Every copy is approved the same way and recorded as part of this send, so a restart can finish it.
+            note = f"{GROUP}{version_id}:{revision}"
+            self._record(
+                copy.version_id, copy.revision, "working", note, now=now, range_ids=[p.id for p in copy.pieces]
+            )
+            try:
+                copy.ids, copy.new_revision = self._approve(copy.version_id, copy.revision, copy.pieces, now)
+                self._record(copy.version_id, copy.revision, "working", note, now=now, range_ids=copy.ids)
+            except (ReviewRefused, RevisionConflict, ValueError) as exc:
+                self._take_back_all(version_id, new_revision, ids, copies)
+                if isinstance(exc, ReviewRefused):
+                    outcome = self._decline(version_id, revision, f"It can't be sent. {owner_sentence(exc)}", now)
+                else:
+                    outcome = self._retry(
+                        version_id, revision, "It changed while Reprise was about to send it.", now, wait=60
+                    )
+                self._settle_copies(version_id, revision, copies, now)
+                return outcome
+        return self._publish(version_id, revision, new_revision, identity, label, kinds, ids, now, copies)
 
     def _approve(self, version_id, revision, pieces, now):
         """Approve the confirmed pieces; ``(ids, the episode's revision afterwards)``."""
         ids = [piece.id for piece in pieces]
         return ids, self.service.store.auto_approve(version_id, revision, ids).result_revision
 
-    def _publish(self, version_id, revision, new_revision, identity, label, kinds, ids, now):
-        """Prepare and apply what was approved, the journal naming Reprise as the actor; put it all back when it does
-        not reach Plex."""
+    def _publish(self, version_id, revision, new_revision, identity, label, kinds, ids, now, copies=()):
+        """Prepare and apply what was approved (on every copy together), the journal naming Reprise as the actor; put it
+        all back when it does not reach Plex. The copies' records end the way the episode's own does."""
+        outcome = self._publish_one(version_id, revision, new_revision, identity, label, kinds, ids, now, copies)
+        self._settle_copies(version_id, revision, copies, now)
+        return outcome
+
+    def _publish_one(self, version_id, revision, new_revision, identity, label, kinds, ids, now, copies):
         publisher = self.service.publisher
         try:
             change = publisher.prepare(version_id, new_revision, identity, AUTO_ACTOR)
         except NothingToPublish:
             # Plex holds exactly what was approved: there is nothing to send and nothing went wrong.
-            back = self._take_back(version_id, new_revision, ids)
+            back = self._take_back_all(version_id, new_revision, ids, copies)
             return self._already(version_id, (revision, back), now)
         except Exception as exc:
             # Nothing was written to Plex: take the approval back and leave the episode as it was.
-            back = self._take_back(version_id, new_revision, ids)
+            back = self._take_back_all(version_id, new_revision, ids, copies)
             if _transient(exc):
                 return self._wait_for_plex(version_id, revision, now)
             if needs_fresh_analysis(exc):
@@ -473,12 +553,14 @@ class AutoSender:
         try:
             publisher.apply(change["id"], AUTO_ACTOR)
         except Exception as exc:
-            return self._after_failed_apply(version_id, revision, new_revision, ids, change["id"], label, exc, now)
+            return self._after_failed_apply(
+                version_id, revision, new_revision, ids, change["id"], label, exc, now, copies
+            )
         self._sent(version_id, revision, new_revision, change["id"], ids, now)
         logger.info("Reprise sent the {} of {} to Plex automatically", " and ".join(kinds), label)
         return "sent"
 
-    def _after_failed_apply(self, version_id, revision, new_revision, ids, change_id, label, exc, now):
+    def _after_failed_apply(self, version_id, revision, new_revision, ids, change_id, label, exc, now, copies=()):
         """The write raised. Plex is only ever read from here: ask the journal where the change stands."""
         publisher = self.service.publisher
         try:
@@ -495,7 +577,7 @@ class AutoSender:
                     publisher.abandon(change_id, AUTO_ACTOR)
                 except Exception:
                     logger.opt(exception=True).warning("Reprise could not close an automatic change that never started")
-            back = self._take_back(version_id, new_revision, ids)
+            back = self._take_back_all(version_id, new_revision, ids, copies)
             if _transient(exc):
                 return self._wait_for_plex(version_id, revision, now)
             if needs_fresh_analysis(exc):
@@ -582,13 +664,44 @@ class AutoSender:
     def _finish_interrupted(self, now):
         with self.service.store.marker_store._reading() as conn:
             rows = conn.execute(
-                f"SELECT version_id,revision,range_ids FROM {self.TABLE} WHERE outcome='working'"
+                f"SELECT version_id,revision,detail,range_ids FROM {self.TABLE} WHERE outcome='working'"
             ).fetchall()
-        for row in rows:
+        # The sends' own records first: a copy's record ends the way the send it was part of ended.
+        for row in sorted(rows, key=lambda r: r["detail"].startswith(GROUP)):
             try:
-                self._finish_one(row["version_id"], row["revision"], json.loads(row["range_ids"]), now)
+                ids = json.loads(row["range_ids"])
+                if row["detail"].startswith(GROUP):
+                    self._finish_copy(row["version_id"], row["revision"], ids, row["detail"], now)
+                else:
+                    self._finish_one(row["version_id"], row["revision"], ids, now)
             except Exception:
                 logger.opt(exception=True).warning("Reprise could not finish an automatic send that was cut off")
+
+    def _finish_copy(self, version_id, revision, ids, detail, now):
+        """A copy that was approved as part of a send a restart cut off: it ends the way that send ended (sent, not
+        known, or put back and left as it was)."""
+        lead, _, lead_revision = detail.removeprefix(GROUP).rpartition(":")
+        row = self._attempt(lead, int(lead_revision))
+        outcome = row["outcome"] if row else None
+        if outcome == "working":
+            return
+        if outcome in ("sent", "uncertain"):
+            for number in (revision, revision + 1):
+                self._record(
+                    version_id, number, outcome, row["detail"], now=now, range_ids=ids, change_id=row["change_id"]
+                )
+            return
+        back = self._take_back(version_id, revision + 1, ids)
+        for number in dict.fromkeys((revision, back)):
+            self._record(
+                version_id,
+                number,
+                "failed",
+                "It was cut off before it reached Plex.",
+                now=now,
+                wait=FAILED_RETRY_S,
+                tries=1,
+            )
 
     def _finish_one(self, version_id, revision, ids, now):
         """An automatic send was cut off by a restart. Plex is only read: a change that never started is closed, one
@@ -617,9 +730,56 @@ class AutoSender:
     def _attempt(self, version_id, revision):
         with self.service.store.marker_store._reading() as conn:
             return conn.execute(
-                f"SELECT outcome,tries FROM {self.TABLE} WHERE version_id=? AND revision=?",
+                f"SELECT outcome,detail,tries,retry_after,change_id,at FROM {self.TABLE} WHERE version_id=? AND revision=?",
                 (version_id, revision),
             ).fetchone()
+
+    def _take_back_all(self, version_id, revision, ids, copies):
+        """Take the approval back on the episode and on each copy that was approved with it. Returns the episode's
+        revision afterwards; each copy keeps its own in ``back``."""
+        back = self._take_back(version_id, revision, ids)
+        for copy in copies:
+            if copy.new_revision is not None:
+                copy.back = self._take_back(copy.version_id, copy.new_revision, copy.ids)
+        return back
+
+    def _settle_copies(self, version_id, revision, copies, now):
+        """Write each copy's record the way the episode's own ended: what was decided for one file was decided for the
+        episode, so no copy is looked at again by itself for the same revision."""
+        row = self._attempt(version_id, revision) if copies else None
+        for copy in copies:
+            if row is None or copy.new_revision is None:
+                with self.service.store.transaction() as conn:
+                    conn.execute(
+                        f"DELETE FROM {self.TABLE} WHERE version_id=? AND revision=? AND outcome='working'",
+                        (copy.version_id, copy.revision),
+                    )
+                continue
+            kept = row["outcome"] in ("sent", "uncertain")
+            later = copy.new_revision if kept else copy.back
+            wait = None if row["retry_after"] is None else row["retry_after"] - row["at"]
+            for number in dict.fromkeys(n for n in (copy.revision, later) if n is not None):
+                self._record(
+                    copy.version_id,
+                    number,
+                    row["outcome"],
+                    row["detail"],
+                    now=row["at"],
+                    wait=wait,
+                    tries=row["tries"],
+                    range_ids=copy.ids if kept else (),
+                    change_id=row["change_id"],
+                )
+
+    def _forget_lifted_declines(self):
+        """Once, forget the declines made by a rule that has been lifted (``LIFTED_DECLINES``), so those episodes are
+        looked at again under today's rules."""
+        if self.state.get(f"{LIFTED_KEY}:{self.TABLE}"):
+            return
+        with self.service.store.transaction() as conn:
+            for note in LIFTED_DECLINES:
+                conn.execute(f"DELETE FROM {self.TABLE} WHERE outcome='declined' AND detail=?", (note,))
+        self.state.put(f"{LIFTED_KEY}:{self.TABLE}", True)
 
     def _record(
         self, version_id, revision, outcome, detail="", *, now, wait=None, tries=0, range_ids=(), change_id=None
@@ -768,7 +928,7 @@ class LocalModelSender(AutoSender):
         """The kinds that may be sent now: what the owner switched on, and never an intro while those are not safe."""
         return tuple(kind for kind in self._kinds() if kind == "credits" or INTRO_AUTOSEND_SAFE)
 
-    def _decide(self, version_id, revision, result, bindings, meta, now):
+    def _runs(self, version_id, result, bindings, meta):
         paused = _paused(self.service, bindings, meta)
         picks, notes = local_runs(
             result,
@@ -778,13 +938,6 @@ class LocalModelSender(AutoSender):
         )
         if paused and not picks:
             notes.append(consensus.PAUSED_NOTE)
-        if not picks:
-            return self._decline(
-                version_id,
-                revision,
-                " ".join(notes) or "The AI model isn't sure about any skip for it.",
-                now,
-            )
         tracks = tuple(sorted({identity.audio_stream_id for identity, _server, _meta in bindings}))
         runs = {
             kind: [
@@ -805,7 +958,7 @@ class LocalModelSender(AutoSender):
             ]
             for kind, pick in picks.items()
         }
-        return self._dispatch(version_id, revision, result, bindings, meta, runs, now)
+        return runs, notes or ["The AI model isn't sure about any skip for it."]
 
     @staticmethod
     def _shape(result, bindings, runs, kinds):

@@ -9,7 +9,7 @@ from functools import wraps
 from flask import Blueprint, Response, g, jsonify, request, send_file, stream_with_context
 from loguru import logger
 
-from ...reprise import acceleration, approvals, boundary
+from ...reprise import acceleration, approvals, boundary, queuewatch
 from ...reprise import autopilot as automatic_work
 from ...reprise import setup_guide as guide
 from ...reprise.api_auth import DEFAULT_SCOPES, SCOPES, bearer_secret, require_client
@@ -319,7 +319,15 @@ def create_reprise_blueprint(service):
         """How often Reprise's rules were right on the episodes the owner confirmed (``score`` is None before the first
         night's check): overall and per show, the worst misses, and which shows' automatic sends are held back."""
         autopilot = getattr(service, "autopilot", None)
-        return jsonify(_json({"score": service.accuracy(), "abilities": autopilot.abilities() if autopilot else []}))
+        return jsonify(
+            _json(
+                {
+                    "score": service.accuracy(),
+                    "abilities": autopilot.abilities() if autopilot else [],
+                    "queue": queuewatch.summary(autopilot.state) if autopilot else None,
+                }
+            )
+        )
 
     @bp.post("/api/reprise/abilities")
     @owner

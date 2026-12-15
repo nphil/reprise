@@ -324,7 +324,7 @@ def api(store, monkeypatch):
 
 
 def test_the_page_has_no_figure_before_the_first_check_and_then_the_latest_one(api, store):
-    assert api.get("/api/reprise/accuracy").json == {"score": None, "abilities": []}
+    assert api.get("/api/reprise/accuracy").json == {"score": None, "abilities": [], "queue": None}
     store.save_replay(7.0, "cross-check-x", {"overall": {"answers": 10, "right": 5}, "shows": [], "misses": []})
     answer = api.get("/api/reprise/accuracy").json["score"]
     assert answer["at"] == 7.0 and answer["overall"] == {"answers": 10, "right": 5}
@@ -337,6 +337,7 @@ def test_the_owner_can_turn_an_ability_on_or_off_from_the_page(store, monkeypatc
     service = RepriseService(store, ServerRegistry(), None)
     calls = []
     service.autopilot = SimpleNamespace(
+        state=SimpleNamespace(get=lambda key, default=None: default),
         abilities=lambda: [{"name": "a", "status": "on"}],
         set_ability=lambda name, on: calls.append((name, on)) or name == "a",
     )

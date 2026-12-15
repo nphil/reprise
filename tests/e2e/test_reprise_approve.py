@@ -75,12 +75,34 @@ def test_the_list_is_there_at_once_and_refreshes_in_place_while_the_server_is_sl
 
 
 @pytest.mark.e2e
+@pytest.mark.parametrize(
+    ("trend", "headline"),
+    [
+        ({"items": 7, "was": 30, "days": 7}, "7 items need you (down from 30 last week)"),
+        ({"items": 7, "was": 4, "days": 3}, "7 items need you (up from 4 3 days ago)"),
+        ({"items": 7, "was": 7, "days": 1}, "7 items need you (same as yesterday)"),
+        ({"items": 7, "was": None, "days": None}, "7 items need you"),
+    ],
+)
+def test_the_page_opens_with_one_figure_against_a_week_ago(
+    authed_page: Page, app_url: str, errors: list[str], trend: dict, headline: str
+) -> None:
+    page = authed_page
+    api = ApprovalsApi(page)
+    api.trend = trend
+    page.goto(f"{app_url}/reprise/approve")
+
+    expect(page.locator("#apSub")).to_have_text(f"{headline} · 1 episode ready to send")
+    assert errors == []
+
+
+@pytest.mark.e2e
 def test_the_queue_shows_each_season_and_what_you_can_do(authed_page: Page, app_url: str, errors: list[str]) -> None:
     page = authed_page
     open_page(page, app_url)
 
     expect(page.get_by_role("heading", name="Review", level=1)).to_be_visible()
-    expect(page.locator("#apSub")).to_have_text("5 high-confidence skips · 2 skips to check · 1 episode ready to send")
+    expect(page.locator("#apSub")).to_have_text("7 items need you · 1 episode ready to send")
     shows = page.locator(".ap-show")
     expect(shows).to_have_count(2)
     expect(shows.nth(0)).to_contain_text("Community")  # the show that needs you most comes first

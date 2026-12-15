@@ -45,6 +45,7 @@ from .playback import (
 from .playback import (
     SETTING_RESUME_MINUTES as SETTING_PAUSE_MINUTES,
 )
+from .queuewatch import QueueWatch
 from .service import AUTOPILOT_BACKFILL_SOURCE, AUTOPILOT_SOURCES
 from .shadow import PROMOTE_AFTER_S, Shadow
 
@@ -235,6 +236,9 @@ class Autopilot:
         self.playback = PlaybackPause(service, clock=clock)
         self.learner = service.learner = Learner(
             service, self.state, clock=clock, hold=lambda: self.playback.send_hold()
+        )
+        self.queue_watch = QueueWatch(
+            service, self.concerns, self.state, clock=clock, hold=lambda: self.playback.send_hold()
         )
         self.shadow = Shadow(service, clock=clock)
         self.selfreliance = service.selfreliance = SelfReliance(
@@ -428,6 +432,7 @@ class Autopilot:
             self._step("sending the skips you approved that could not be sent before", self.queued_sender.sweep, now)
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)
+            self._step("writing down how many skips wait in Review", self.queue_watch.run, now)
             self._step("learning from what you confirmed", self.learner.run, now)
             self._step("checking skips against the picture and the sound", self.selfreliance.run, now)
         finally:

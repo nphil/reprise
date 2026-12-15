@@ -53,8 +53,8 @@ TAIL = " Open the episode and adjust the skip to what is confirmed, or use Set a
 NOT_FINISHED = "An earlier change to Plex for it is not finished."
 UNDONE = "A change sent to Plex for it was undone, so what happens next is yours to decide."
 COPIES = (
-    "Plex has more than one copy of this episode and keeps a single set of skips for all of them, "
-    "so sending it is up to you."
+    "Plex has more than one copy of this episode and keeps a single set of skips for all of them. "
+    "Reprise isn't sure of exactly the same skip on every copy, so sending it is up to you."
 )
 CHANGED = "It changed while Reprise was about to send it, so it needs a new analysis first."
 REFUSED_TITLE = "Plex refused an automatic change"
@@ -957,24 +957,97 @@ def test_a_special_is_never_sent(lab):
     assert_declined(lab, ep, before, "Specials are never sent to Plex automatically.")
 
 
-def test_an_episode_plex_holds_two_copies_of_is_left_to_the_owner_and_nothing_is_touched(lab):
+def test_an_episode_with_two_copies_is_sent_on_both_together_when_both_are_sure_of_the_same_skip(lab):
     first = sure_intro(lab)
     second = lab.copy_of(first)
     lab.analyse(second, confirmed(second, "intro", 10_000, 20_000))
+
+    assert lab.sweep(T0) == 1
+
+    assert _marker_times(lab.plex, "intro") == [(10_000, 20_000)]
+    for copy in (first, second):
+        assert lab.ranges(copy)[INTRO].review_status == "approved"
+        assert lab.attempts(copy)[-1]["outcome"] == "sent"
+    [change] = lab.publisher.list_changes(first.vid)
+    assert change["state"] == "applied" and change["actor"] == AUTO_ACTOR
+    assert lab.attempts(second)[-1]["change_id"] == change["id"]
+    assert lab.sweep(T0 + 3600) == 0  # neither copy comes up again
+    assert lab.applied()["n"] == 1
+
+
+def test_an_episode_whose_copies_do_not_agree_is_left_to_the_owner_and_nothing_is_touched(lab):
+    first = sure_intro(lab)
+    second = lab.copy_of(first)
+    lab.analyse(second, confirmed(second, "intro", 10_000, 22_000))
     before = lab.rows()
 
     assert lab.sweep(T0) == 0
 
     for copy in (first, second):
-        assert_declined(lab, copy, before, COPIES)
+        last = lab.attempts(copy)[-1]
+        assert (last["outcome"], last["detail"]) == ("declined", COPIES)
         assert lab.ranges(copy)[INTRO].review_status == "proposed"
+    assert lab.rows() == before
+    assert lab.publisher.list_changes(first.vid) == [] and lab.backups.calls == []
     assert lab.post.calls == []
 
 
-def test_one_episode_with_two_copies_does_not_hold_back_the_others(lab):
+def test_an_episode_whose_second_copy_has_no_analysis_yet_is_left_alone(lab):
+    first = sure_intro(lab)
+    lab.copy_of(first)
+    before = lab.rows()
+
+    assert lab.sweep(T0) == 0
+
+    assert lab.rows() == before
+    assert lab.attempts(first)[-1]["detail"] == COPIES
+
+
+def test_a_send_that_fails_takes_back_the_approval_on_every_copy(lab, monkeypatch):
+    first = sure_intro(lab)
+    second = lab.copy_of(first)
+    lab.analyse(second, confirmed(second, "intro", 10_000, 20_000))
+    before = lab.rows()
+    monkeypatch.setattr(lab.publisher, "apply", Flaky(lab.publisher.apply, PublicationRefused("Plex said no")))
+
+    assert lab.sweep(T0) == 0
+
+    assert lab.rows() == before
+    for copy in (first, second):
+        assert lab.ranges(copy)[INTRO].review_status == "proposed"
+        assert lab.attempts(copy)[-1]["outcome"] == "failed"
+
+
+def test_after_a_restart_a_send_cut_off_on_two_copies_is_taken_back_on_both(lab):
+    first = sure_intro(lab)
+    second = lab.copy_of(first)
+    lab.analyse(second, confirmed(second, "intro", 10_000, 20_000))
+    before = lab.rows()
+    lab.store.auto_approve(second.vid, 1, [INTRO])
+    lab.sender._record(second.vid, 1, "working", f"{autosend.GROUP}{first.vid}:1", now=T0, range_ids=[INTRO])
+    lab.start_a_send(first, 1)
+
+    assert lab.sweep(T0 + 60, lab.new_sender()) == 0
+
+    assert lab.rows() == before
+    for copy in (first, second):
+        assert lab.ranges(copy)[INTRO].review_status == "proposed"
+        assert [a["outcome"] for a in lab.attempts(copy)] == ["failed", "failed"]
+
+
+def test_a_second_copy_decline_made_by_the_old_rule_is_forgotten_once(lab):
+    first = sure_intro(lab)
+    lab.sender._record(first.vid, 1, "declined", autosend.LIFTED_DECLINES[0], now=T0)
+
+    assert lab.sweep(T0 + 60, lab.new_sender()) == 1
+
+    assert [a["outcome"] for a in lab.attempts(first)] == ["sent", "sent"]
+
+
+def test_one_episode_with_two_copies_that_disagree_does_not_hold_back_the_others(lab):
     first = sure_intro(lab, 1)
     copy = lab.copy_of(first)
-    lab.analyse(copy, confirmed(copy, "intro", 10_000, 20_000))
+    lab.analyse(copy, confirmed(copy, "intro", 10_000, 22_000))
     other = sure_intro(lab, 2)
 
     assert lab.sweep(T0) == 1

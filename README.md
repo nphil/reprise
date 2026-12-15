@@ -320,8 +320,19 @@ Reprise sends a range to Plex by itself only when all of this is true:
 - It is one unbroken run, and nothing you approved, locked, kept or decided yourself touches it.
 - It passes every check a manual send passes, including a dry run of how Plex would store it.
 - Nothing was ever sent, undone or left unfinished for that episode before. Reprise sends an episode at most once by itself.
+- If Plex lists the episode under more than one file (a 1080p next to a 4K, as with some My Hero Academia seasons), every copy is sure of exactly the same skip. Plex keeps one set of skips per episode, so Reprise then sends all the copies together in one change; if any copy disagrees or is not ready, none is sent and the episode waits for you.
 
 Only the kind it is sure about is replaced: sure credits leave Plex's intro exactly as it is, and the other way round. Everything else waits for your approval, as before.
+
+### Keeping Review short
+
+Review is meant to hold only what Reprise is genuinely unsure of, so you can skip it for weeks. It leaves out by itself:
+
+- skips that Plex already serves to within 2 seconds (nobody would notice the difference);
+- a suggestion nobody is sure of that only restates a skip Reprise or you already sent and Plex still serves exactly, to within 3 seconds;
+- the sure ones it sends by itself, including every copy of an episode that has several.
+
+An episode that has two copies counts once in the figure at the top of the page, which reads like **"12 items need you (down from 30 last week)"**. The most-watched shows come first (by Plex's play counts, then most recently watched), so a short look covers what matters most. Every six hours Reprise writes the figure down (it shows in **How often Reprise was right**, and `GET /api/reprise/accuracy` returns it as `queue`). If the pile grows by a quarter and at least 20 items in a week, you get one alert, "Review is filling up", which closes when it stops growing.
 
 Every automatic change can be undone like any other (open the episode, **Send to Plex**, **Undo**) and shows as **Sent to Plex automatically** in the [Plex report](docs/reprise-api.md#plex-report). Before the first automatic change of each day, Reprise makes a safe copy of Plex's database in `/config/plex-db-backups/` (inside the container; the newest 7 are kept). If that copy fails, nothing is sent and you are alerted. If Plex refuses a change, Reprise puts your episode back as it was, pauses automatic sending (30 minutes; 6 hours after 3 refusals in a row) and alerts you. If it cannot tell whether Plex took a change, it pauses for 6 hours, never repeats it and alerts you.
 

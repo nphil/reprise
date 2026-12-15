@@ -15,7 +15,7 @@ from media_preview_generator.reprise.models import AnalysisDraft, ReviewRefused
 from media_preview_generator.reprise.publishing import ReprisePublisher
 from media_preview_generator.reprise.store import RevisionConflict
 from media_preview_generator.web.routes.api_reprise import create_reprise_blueprint
-from tests.reprise.test_autosend import DURATION, Flaky, Lab, _marker_times, _plex, suggestion
+from tests.reprise.test_autosend import DURATION, T0, Flaky, Lab, _marker_times, _plex, confirmed, suggestion
 
 SURE_CREDITS = ("credits", 80_000, DURATION, localvision.HIGH)
 SURE_INTRO = ("intro", 5_000, 20_000, localvision.HIGH)
@@ -90,7 +90,7 @@ def test_only_high_confidence_local_suggestions_are_sure_and_plexs_own_marker_is
 
     assert counts(queue) == {"sure": 1, "needs": 3, "ready": 0}
     assert counts(queue, season=2) == {"sure": 1, "needs": 0, "ready": 0}
-    assert queue["totals"] == {"sure": 2, "needs": 3, "ready": 0, "seasons": 2}
+    assert queue["totals"] == {"sure": 2, "needs": 3, "ready": 0, "items": 5, "seasons": 2}
     assert [(s["label"], s["needs"]) for s in queue["shows"][0]["seasons"]] == [("Season 1", 3), ("Season 2", 0)]
     assert queue["sending"] == {"available": True, "enabled": True, "message": None}
 
@@ -129,7 +129,7 @@ def test_an_episode_the_owner_approved_is_waiting_to_be_sent_until_it_is_sent(la
 
     approvals.send(lab.service, "Community", 1, "approved")
 
-    assert approvals.queue(lab.service)["totals"] == {"sure": 0, "needs": 0, "ready": 0, "seasons": 0}
+    assert approvals.queue(lab.service)["totals"] == {"sure": 0, "needs": 0, "ready": 0, "items": 0, "seasons": 0}
 
 
 def published_then_reanalysed(lab, number=1):
@@ -143,7 +143,7 @@ def published_then_reanalysed(lab, number=1):
     return ep
 
 
-EMPTY_QUEUE = {"sure": 0, "needs": 0, "ready": 0, "seasons": 0}
+EMPTY_QUEUE = {"sure": 0, "needs": 0, "ready": 0, "items": 0, "seasons": 0}
 
 
 def test_a_skip_plex_already_serves_is_not_waiting_to_be_sent_even_after_the_analysis_ran_again(lab):
@@ -189,6 +189,78 @@ def test_a_suggestion_plex_already_has_is_nothing_to_look_at_but_a_different_one
 
     assert [(i["episode"], i["change"]) for i in plan["needs"]] == [(2, "moved"), (3, "new")]
     assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 2, "ready": 0}
+
+
+def test_a_suggestion_within_two_seconds_of_what_plex_serves_is_no_decision_but_three_seconds_off_is(lab):
+    for number in (1, 2):
+        analyse(lab, lab.episode(number), ("intro", 5_000, 20_000, localvision.MEDIUM))
+    lab.plex_markers = {
+        "1": [{"kind": "intro", "start_ms": 6_800, "end_ms": 21_900}],  # 1.8 s and 1.9 s off: nobody would notice
+        "2": [{"kind": "intro", "start_ms": 8_000, "end_ms": 23_000}],  # 3 s off
+    }
+
+    plan = approvals.season_plan(lab.service, "Community", 1)
+
+    assert [i["episode"] for i in plan["needs"]] == [2]
+    assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
+
+
+def sent_then_a_new_guess(lab, start, end):
+    """Episode 1's intro was sure and Reprise sent it (Plex serves it, 10 s to 20 s); a later analysis only suggests
+    ``start`` to ``end``, and nobody is sure of that."""
+    ep = lab.episode(1)
+    lab.analyse(ep, confirmed(ep, "intro", 10_000, 20_000))
+    assert lab.sweep(T0) == 1
+    lab.plex_markers["1"] = [{"kind": "intro", "start_ms": 10_000, "end_ms": 20_000}]
+    analyse(lab, ep, ("intro", start, end, localvision.MEDIUM))
+    return ep
+
+
+def test_an_unsure_suggestion_that_only_restates_a_skip_already_sent_is_not_a_decision(lab):
+    sent_then_a_new_guess(lab, 13_000, 23_000)  # 3 s from what was sent and is served
+    assert [i["kind"] for g in approvals._scan(lab.service, plex=False).values() for i in g["needs"]] == ["intro"]
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE
+
+
+def test_an_unsure_suggestion_far_from_what_was_sent_still_waits_for_the_owner(lab):
+    sent_then_a_new_guess(lab, 30_000, 45_000)
+
+    assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
+
+
+def test_a_suggestion_is_not_dropped_for_a_sent_skip_plex_no_longer_serves(lab):
+    sent_then_a_new_guess(lab, 13_000, 23_000)
+    lab.plex_markers["1"] = []  # someone removed it in Plex since
+
+    assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
+
+
+def test_the_two_copies_of_an_episode_are_one_item_to_decide(lab):
+    first = analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, localvision.MEDIUM))
+    second = lab.copy_of(first)
+    analyse(lab, second, ("intro", 5_000, 20_000, localvision.MEDIUM))
+    analyse(lab, lab.episode(2), ("intro", 5_000, 20_000, localvision.MEDIUM))
+
+    totals = approvals.queue(lab.service)["totals"]
+
+    assert (totals["needs"], totals["items"]) == (3, 2)
+
+
+def test_the_most_watched_show_comes_first_whatever_else_waits(lab):
+    first, second, third = (
+        analyse(lab, lab.episode(number), ("intro", 5_000, 20_000, localvision.MEDIUM)) for number in (1, 2, 3)
+    )
+    with lab.store.transaction() as conn:  # episodes 2 and 3 belong to other shows
+        for ep, title in ((second, "Other"), (third, "Third")):
+            conn.execute(
+                "UPDATE reprise_bindings SET metadata=json_set(metadata,'$.show_title',?,'$.show_key',?) "
+                "WHERE version_id=?",
+                (title, title.lower(), ep.vid),
+            )
+    watched = {("local", "1", "third"): (9, 100), ("local", "1", "other"): (2, 500)}
+    lab.service.autopilot = SimpleNamespace(state=SimpleNamespace(plays=lambda: watched))
+
+    assert [s["show"] for s in approvals.queue(lab.service)["shows"]] == ["Third", "Other", "Community"]
 
 
 def test_a_season_whose_skips_plex_all_has_is_not_listed_at_all(lab):

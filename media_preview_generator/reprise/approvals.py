@@ -36,7 +36,7 @@ from loguru import logger
 
 from ..markers.publishers import plex_db
 from . import corrections as corrections_of
-from . import plexbackup
+from . import plexbackup, queuewatch
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
 from .consensus import SOURCE_NAME as CROSS_CHECK
 from .identity import one_look
@@ -44,6 +44,7 @@ from .localvision import display_names
 from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
 from .policy import blocked_sentence, owner_blockers, span_limit
 from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
+from .replay import NEAR_MS
 from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, read_plex_markers
 from .store import RevisionConflict
 
@@ -52,6 +53,9 @@ KINDS = ("intro", "credits")
 KIND_WORD = {"intro": "Intro", "credits": "Credits"}
 SURE, NEEDS = "sure", "needs"
 CORRECTION_DECISIONS = ("correct", "keep_approval", "revert_correction", "reopen_correction")
+SAME_MS = (
+    2000  # a suggestion this close to what Plex serves is not worth a decision: nobody would notice the difference
+)
 BIG_MOVE_MS = 30000  # a skip that moves this far from Plex's is worth a look before it is sent
 NOTHING_TO_SEND = "Plex already has these skips. Nothing to send."
 
@@ -295,10 +299,31 @@ def _held(markers, hidden, skip):
     )
 
 
+def _negligible(verdict):
+    """Whether Plex already serves this skip to within ``SAME_MS`` (see ``_compare``)."""
+    if verdict["change"] == "same":
+        return True
+    return verdict["change"] == "moved" and max(abs(verdict["start_delta_ms"]), abs(verdict["end_delta_ms"])) <= SAME_MS
+
+
+def _superseded(item, markers, hidden, written):
+    """Whether a suggestion nobody is sure of describes a skip that was sent for this episode and that Plex still serves
+    exactly, to within ``NEAR_MS``: the sent skip stands, so deciding on the suggestion would change nothing."""
+    return any(
+        kind == item["kind"]
+        and abs(start - item["start_ms"]) <= NEAR_MS
+        and abs(end - item["end_ms"]) <= NEAR_MS
+        and _held(markers, hidden, {"kind": kind, "start_ms": start, "end_ms": end})
+        for kind, start, end in written
+    )
+
+
 def _prune(service, groups, rows):
     """Take out of ``groups`` what Plex already settles, and return Plex's answer for the rest. A suggestion Plex serves
-    to within a second is no decision (confirming it would change nothing); an approved skip Plex serves exactly is not
-    waiting to be sent, so its episode moves to ``already``. What Plex cannot answer for stays where it is."""
+    to within ``SAME_MS`` is no decision (confirming it would change nothing that matters), nor is one nobody is sure of
+    that only restates a skip already sent and still served exactly (``_superseded``); an approved skip Plex serves
+    exactly is not waiting to be sent, so its episode moves to ``already``. What Plex cannot answer for stays where it
+    is."""
     versions = {
         item["media_version_id"]: rows[item["media_version_id"]]["metadata"]
         for group in groups.values()
@@ -307,20 +332,29 @@ def _prune(service, groups, rows):
     }
     view = _plex_view(service, versions.items()) if versions else ({}, {}, set())
     markers, hidden, _ = view
+    unsure = {item["media_version_id"] for group in groups.values() for item in group[NEEDS]}
+    written = service.store.written_spans_by_episode(sorted(unsure)) if unsure else {}
+
+    def settled(item):
+        version_id = item["media_version_id"]
+        verdict = _compare(
+            item["kind"],
+            item["start_ms"],
+            item["end_ms"],
+            markers.get(version_id),
+            hidden.get(version_id, ()),
+        )
+        if item.get("type") == "correction":
+            return verdict["change"] == "same"
+        if _negligible(verdict):
+            return True
+        return item["bucket"] == NEEDS and _superseded(
+            item, markers.get(version_id), hidden.get(version_id, ()), written.get(version_id, ())
+        )
+
     for group in groups.values():
         for bucket in (SURE, NEEDS):
-            group[bucket] = [
-                item
-                for item in group[bucket]
-                if _compare(
-                    item["kind"],
-                    item["start_ms"],
-                    item["end_ms"],
-                    markers.get(item["media_version_id"]),
-                    hidden.get(item["media_version_id"], ()),
-                )["change"]
-                != "same"
-            ]
+            group[bucket] = [item for item in group[bucket] if not settled(item)]
         waiting = []
         for item in group["ready"]:
             version_id = item["media_version_id"]
@@ -395,13 +429,33 @@ def sending(service):
     return {"available": True, "enabled": True, "message": None}
 
 
+def _watched(rows, plays, group):
+    """``(plays, last viewed)`` of the show a season group belongs to, ``(0, 0)`` when nobody watched it."""
+    for bucket in (SURE, NEEDS, "ready"):
+        for item in group[bucket]:
+            row = rows.get(item["media_version_id"])
+            if row:
+                meta = row["metadata"]
+                return plays.get((row["server_id"], str(meta.get("library_id")), str(meta.get("show_key"))), (0, 0))
+    return (0, 0)
+
+
 def queue(service):
     """The whole queue for the "To approve" page: counts only, from the store and one batched read of what Plex serves
-    (so a show that is already finished in Plex is not listed), seasons sorted by what needs the owner most (most
-    decisions first, then most sure ones, then most waiting to be sent)."""
+    (so a show that is already finished in Plex is not listed). Seasons are sorted by how much the show is watched (most
+    plays first, then the most recently watched), so a short glance covers what matters most; ``items`` is how many
+    skips need the owner (an episode with several copies counts once per kind)."""
+    rows = _tv_rows(service)
+    groups = _scan(service, rows=rows)
+    autopilot = getattr(service, "autopilot", None)
+    plays = autopilot.state.plays() if autopilot is not None else {}
+    keys = service.store.episode_keys(
+        {i["media_version_id"] for g in groups.values() for bucket in (SURE, NEEDS) for i in g[bucket]}
+    )
     seasons = []
-    for (show, number), group in _scan(service).items():
+    for (show, number), group in groups.items():
         episodes = {i["media_version_id"] for bucket in (SURE, NEEDS, "ready") for i in group[bucket]}
+        watched = _watched(rows, plays, group)
         seasons.append(
             {
                 "show": show,
@@ -411,17 +465,38 @@ def queue(service):
                 SURE: len(group[SURE]),
                 NEEDS: len(group[NEEDS]),
                 "ready": len(group["ready"]),
+                "items": len(
+                    {
+                        (keys.get(i["media_version_id"], i["media_version_id"]), i["kind"])
+                        for bucket in (SURE, NEEDS)
+                        for i in group[bucket]
+                    }
+                ),
+                "plays": watched[0],
                 "kinds": {k: sum(1 for i in group[SURE] if i["kind"] == k) for k in KINDS},
+                "_viewed": watched[1],
             }
         )
     seasons = [s for s in seasons if s[SURE] or s[NEEDS] or s["ready"]]
-    seasons.sort(key=lambda s: (-s[NEEDS], -s[SURE], -s["ready"], s["show"].lower(), s["season"] or 0))
+    seasons.sort(
+        key=lambda s: (
+            -s["plays"],
+            -s["_viewed"],
+            -s[NEEDS],
+            -s[SURE],
+            -s["ready"],
+            s["show"].lower(),
+            s["season"] or 0,
+        )
+    )
+    for s in seasons:
+        del s["_viewed"]
     shows = {}
     for s in seasons:
-        shows.setdefault(s["show"], {"show": s["show"], SURE: 0, NEEDS: 0, "ready": 0, "seasons": []})
+        shows.setdefault(s["show"], {"show": s["show"], SURE: 0, NEEDS: 0, "ready": 0, "items": 0, "seasons": []})
         entry = shows[s["show"]]
         entry["seasons"].append(s)
-        for bucket in (SURE, NEEDS, "ready"):
+        for bucket in (SURE, NEEDS, "ready", "items"):
             entry[bucket] += s[bucket]
     return {
         "shows": list(shows.values()),
@@ -429,6 +504,7 @@ def queue(service):
             SURE: sum(s[SURE] for s in seasons),
             NEEDS: sum(s[NEEDS] for s in seasons),
             "ready": sum(s["ready"] for s in seasons),
+            "items": sum(s["items"] for s in seasons),
             "seasons": len(seasons),
         },
         "sending": sending(service),
@@ -493,8 +569,9 @@ def _refresh(service, view, generation):
 
 
 def queue_view(service, *, wait_s=SNAPSHOT_WAIT_S):
-    """``queue(service)`` without the wait: the last list worked out, with ``as_of`` (when) and ``refreshing`` (a newer
-    one is on its way: ask again in a moment). Only the very first list ever has to be worked out while the page waits.
+    """``queue(service)`` without the wait: the last list worked out, with ``as_of`` (when), ``trend`` (how the number
+    of skips that need the owner compares with a week ago) and ``refreshing`` (a newer one is on its way: ask again in
+    a moment). Only the very first list ever has to be worked out while the page waits.
     ``sending`` is always the current answer, never the saved one."""
     view = _view_of(service)
     with view.lock:
@@ -529,6 +606,9 @@ def queue_view(service, *, wait_s=SNAPSHOT_WAIT_S):
         running = view.thread is not None and view.thread.is_alive()
         data = {**view.snapshot, "sending": sending(service), "as_of": view.computed_at}
         data["refreshing"] = bool(owner_changed or running)
+    autopilot = getattr(service, "autopilot", None)
+    if autopilot is not None and data["totals"].get("items") is not None:
+        data["trend"] = queuewatch.trend(queuewatch.history(autopilot.state), data["totals"]["items"], time.time())
     return data
 
 

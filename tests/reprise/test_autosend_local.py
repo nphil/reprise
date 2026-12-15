@@ -398,10 +398,22 @@ def test_an_alert_about_a_failed_send_is_closed_once_plex_turns_out_to_have_the_
     assert local_attempts(lab, ep)[-1]["outcome"] == "already"  # the earlier failures stay on their old revisions
 
 
-def test_an_episode_plex_holds_two_copies_of_is_left_to_the_owner_without_an_alert(lab):
+def test_an_episode_plex_holds_two_copies_of_is_sent_on_both_together_when_the_model_is_sure_of_the_same_end(lab):
     first = credits_episode(lab)
     second = lab.copy_of(first)
     analyse(lab, second, ("credits", 80_000, DURATION, localvision.HIGH))
+
+    assert lab.local.sweep(T0) == 1
+
+    for copy in (first, second):
+        assert local_attempts(lab, copy)[-1]["outcome"] == "sent"
+    assert lab.applied()["n"] == 1
+
+
+def test_an_episode_plex_holds_two_copies_of_is_left_to_the_owner_without_an_alert(lab):
+    first = credits_episode(lab)
+    second = lab.copy_of(first)
+    analyse(lab, second, ("credits", 70_000, DURATION, localvision.HIGH))
     before = lab.rows()
 
     assert lab.local.sweep(T0) == 0
@@ -415,7 +427,7 @@ def test_an_episode_plex_holds_two_copies_of_is_left_to_the_owner_without_an_ale
 def test_an_old_failed_send_alert_for_a_two_copy_episode_is_closed_quietly(lab):
     first = credits_episode(lab)
     second = lab.copy_of(first)
-    analyse(lab, second, ("credits", 80_000, DURATION, localvision.HIGH))
+    analyse(lab, second, ("credits", 70_000, DURATION, localvision.HIGH))
     # What the version before this one left behind: a failed attempt due again, and the alert told about it.
     lab.local._record(
         first.vid, lab.revision(first), "failed", "Some approved skips.", now=T0, wait=autosend.FAILED_RETRY_S, tries=1

@@ -84,6 +84,21 @@
     ].filter(Boolean).join(' · ');
   }
 
+  /* "12 items need you (down from 30 last week)": the one figure the page opens with. `trend` is what the server
+     knows of the size a week ago (null before it has a day of history). */
+  function headline(items, ready, trend) {
+    let text = items
+      ? plural(items, 'item') + (items === 1 ? ' needs' : ' need') + ' you'
+      : 'Nothing needs you right now';
+    if (trend && trend.was !== null && trend.was !== undefined) {
+      const when = trend.days >= 6 ? 'last week' : trend.days === 1 ? 'yesterday' : trend.days + ' days ago';
+      text += trend.was > items ? ' (down from ' + trend.was + ' ' + when + ')'
+        : trend.was < items ? ' (up from ' + trend.was + ' ' + when + ')'
+        : ' (same as ' + when + ')';
+    }
+    return text + (ready ? ' · ' + plural(ready, 'episode') + ' ready to send' : '');
+  }
+
   function button(text, opts = {}) {
     const b = el('button', 'lu-btn' + (opts.cls ? ' ' + opts.cls : ''));
     b.type = 'button';
@@ -228,8 +243,8 @@
   }
 
   function renderQueue(queue, updating) {
-    const { sure, needs, ready } = queue.totals;
-    subEl.textContent = counts(sure, needs, ready) + (updating ? ' · updating…' : '');
+    const { items, ready } = queue.totals;
+    subEl.textContent = headline(items, ready, queue.trend) + (updating ? ' · updating…' : '');
     if (!queue.shows.length) { queueEl.replaceChildren(emptyState()); return; }
     queueEl.replaceChildren(...queue.shows.map(showPanel));
   }
