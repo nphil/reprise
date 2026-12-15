@@ -691,9 +691,12 @@ class Autopilot:
             if active and not _is_first(row, first):
                 continue
             ready.append(row)
+        # Re-reading a file only to try the newer picture comparison is worth its minutes only for a show the
+        # comparison may help (``store.upgrade_benefit``); a show whose results already stand is left as it is.
+        benefit = self.service.store.upgrade_benefit() if any(row.get("upgrade") for row in ready) else {}
+        ready = [row for row in ready if not row.get("upgrade") or benefit.get(str(row["metadata"].get("show_key")), 0)]
         if not ready:
             return []
-        benefit = self.service.store.upgrade_benefit() if any(row.get("upgrade") for row in ready) else {}
         batch = backfill_order(ready, self.state.plays(), first, benefit)[:BACKFILL_JOB_SIZE]
         ids = [row["version_id"] for row in batch]
         lead = batch[0]["metadata"]

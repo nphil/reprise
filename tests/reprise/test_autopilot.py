@@ -875,6 +875,17 @@ def test_the_backfill_queues_one_small_job_of_the_next_files_in_order(env, backf
     assert backfill.jobs == [(wanted, "Show")]
 
 
+def test_the_backfill_re_reads_a_finished_episode_only_for_a_show_the_new_picture_comparison_may_help(
+    env, backfill, monkeypatch
+):
+    helped = {**unread("helped", show="Helped", show_key="1"), "upgrade": True}
+    settled = {**unread("settled", show="Settled", show_key="2"), "upgrade": True}
+    fresh = unread("fresh", show="Settled", show_key="2", episode=2)
+    backfill.rows = [settled, helped, fresh]
+    monkeypatch.setattr(env.service.store, "upgrade_benefit", lambda: {"1": 1})
+    assert env.autopilot.plan_backfill(START) == ["fresh", "helped"]
+
+
 @pytest.mark.parametrize(
     "rows, label",
     [
