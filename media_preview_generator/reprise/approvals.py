@@ -11,7 +11,9 @@ and only the first can ever be approved in bulk:
   database, a skip found by comparing episodes that was not sent by itself). A Medium or Low guess of the local model
   that nothing else backs is not a question for the owner: it is kept with the analysis but not listed, and the kind
   is listed when a second source agrees or the model becomes High. Plex's own marker is not one of them: confirming it
-  would change nothing. Nor is a suggestion Plex already serves.
+  would change nothing. Nor is a suggestion Plex already serves, and nor is one where Plex already serves a skip of
+  that kind that differs and nothing strong says Plex is wrong (``_contradicts``): Plex's own skip stays as it is, the
+  suggestion is kept with the analysis and is listed if strong evidence appears or it becomes a sure match.
   A **correction** is one of these too: Reprise's proposal to change a skip the owner already approved (see
   ``corrections``). It shows both versions, changes the approval only if the owner approves it, and never reaches Plex
   by itself.
@@ -40,6 +42,7 @@ from ..markers.publishers import plex_db
 from . import corrections as corrections_of
 from . import plexbackup, queuewatch
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
+from .consensus import PLEX as PLEX_ROLE
 from .consensus import SOURCE_NAME as CROSS_CHECK
 from .identity import one_look
 from .localvision import display_names
@@ -47,7 +50,7 @@ from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRef
 from .policy import blocked_sentence, owner_blockers, span_limit
 from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
 from .replay import NEAR_MS
-from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, read_plex_markers
+from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, _protected, read_plex_markers
 from .store import RevisionConflict
 
 OWNER = "owner"
@@ -55,6 +58,7 @@ KINDS = ("intro", "credits")
 KIND_WORD = {"intro": "Intro", "credits": "Credits"}
 SURE, NEEDS = "sure", "needs"
 CORRECTION_DECISIONS = ("correct", "keep_approval", "revert_correction", "reopen_correction")
+MIN_CREDITS_MS = 10_000  # credits shorter than this are never sent by Reprise, so a Plex marker like that is suspect
 SAME_MS = (
     2000  # a suggestion this close to what Plex serves is not worth a decision: nobody would notice the difference
 )
@@ -188,9 +192,25 @@ def _decisions(version_id, meta, result, duration_ms):
                 "dissent": [display_names((s["name"],)) for s in check.get("dissent", ())],
                 "range_ids": [r.id for r in candidates],
                 "revision": result.result_revision,
+                # what ``_contradicts`` reads, dropped before the item leaves ``_scan``
+                "_support": _support(best, check),
+                "_keeps": [
+                    (r.start_ms, r.end_ms)
+                    for r in result.ranges
+                    if r.action == "keep" and r.review_status != "rejected" and _protected(r)
+                ],
             }
         )
     return items
+
+
+def _support(best, check):
+    """How many independent sources stand behind a suggestion: those that agree in the cross-check other than Plex's
+    own marker (which is what a suggestion is set against, not evidence against it), plus the comparison with other
+    episodes. A span Reprise confirmed itself found the same picture and the same sound: two."""
+    if check:
+        return sum(1 for s in check.get("signals", ()) if s.get("role") != PLEX_ROLE) + bool(check.get("compared"))
+    return 1 if best.origin in SUGGESTION_ORIGINS else 2
 
 
 def _corrections(version_id, meta, result, duration_ms, rows):
@@ -322,6 +342,30 @@ def _superseded(item, markers, hidden, written):
     )
 
 
+def _contradicts(item, plex, *, move_ms=NEAR_MS):
+    """Whether Reprise has strong evidence that the skip Plex serves is wrong, so the owner is worth asking:
+
+    * a span that two or more independent sources agree on (see ``_support``) is more than ``move_ms`` away at an edge;
+    * the marker cuts more than ``move_ms`` out of a scene the owner protected (story);
+    * the marker breaks what Reprise itself would never send: credits under 10 seconds or starting in the first half,
+      or an intro ending in the second half."""
+    kind, duration = item["kind"], item["duration_ms"]
+    start, end = plex["start_ms"], min(plex["end_ms"], duration) if duration else plex["end_ms"]
+    if kind == "credits" and (end - start < MIN_CREDITS_MS or (duration and start < duration / 2)):
+        return True
+    if kind == "intro" and duration and end > duration / 2:
+        return True
+    if _overlapping(start, end, item["_keeps"]) > move_ms:
+        return True
+    moved = max(abs(item["start_ms"] - plex["start_ms"]), abs(item["end_ms"] - plex["end_ms"]))
+    return moved > move_ms and item["_support"] >= 2
+
+
+def _overlapping(start, end, spans):
+    """Milliseconds of ``[start, end)`` inside ``spans`` (which do not overlap in practice)."""
+    return sum(max(0, min(end, b) - max(start, a)) for a, b in spans)
+
+
 def _prune(service, groups, rows):
     """Take out of ``groups`` what Plex already settles, and return Plex's answer for the rest. A suggestion Plex serves
     to within ``SAME_MS`` is no decision (confirming it would change nothing that matters), nor is one nobody is sure of
@@ -352,9 +396,11 @@ def _prune(service, groups, rows):
             return verdict["change"] == "same"
         if _negligible(verdict):
             return True
-        return item["bucket"] == NEEDS and _superseded(
-            item, markers.get(version_id), hidden.get(version_id, ()), written.get(version_id, ())
-        )
+        if item["bucket"] != NEEDS:
+            return False
+        if verdict["change"] == "moved" and not _contradicts(item, verdict["plex"]):
+            return True  # Plex has its own skip and nothing strong says it is wrong: it stays as it is
+        return _superseded(item, markers.get(version_id), hidden.get(version_id, ()), written.get(version_id, ()))
 
     for group in groups.values():
         for bucket in (SURE, NEEDS):
@@ -416,6 +462,10 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None):
         group["ready"].sort(key=lambda i: i["episode"] or 0)
     if plex:
         groups.plex = _prune(service, groups, rows)
+    for group in groups.values():
+        for item in (*group[SURE], *group[NEEDS]):
+            item.pop("_support", None)
+            item.pop("_keeps", None)
     return groups
 
 
