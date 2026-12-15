@@ -837,6 +837,7 @@ def test_approve_confident_with_a_list_leaves_the_others_alone(lab):
 def test_a_real_season_message_then_its_button_approves_and_sends_what_it_listed_then_it_is_spent(lab):
     ones = sure_episodes(lab, (1, 2))
     analyse(lab, lab.episode(9), ("intro", 6_000, 21_000, localvision.MEDIUM))
+    lab.plex_markers["9"] = [{"kind": "intro", "start_ms": 5_000, "end_ms": 60_000}]  # strong evidence against Plex's
     notifier = Notifier(lab.service, lab.alerts, clock=lab.clock, secret=lambda: SECRET, every=0)
 
     assert notifier.run() == 1
