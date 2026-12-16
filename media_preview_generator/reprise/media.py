@@ -956,10 +956,13 @@ class NativeFrameReader:
         return was_paused
 
     def _read_frame(self):
-        payload = bytearray()
+        # One buffer for the whole frame: growing one chunk by chunk left a hole in memory behind every frame.
+        payload = bytearray(self.size)
+        view = memoryview(payload)
+        got = 0
         fd = self.proc.stdout.fileno()
         last_progress = time.monotonic()
-        while len(payload) < self.size:
+        while got < self.size:
             if self._control():
                 last_progress = time.monotonic()
             if self.worker_error:
@@ -969,10 +972,10 @@ class NativeFrameReader:
                 if time.monotonic() - last_progress > _NATIVE_PROTOCOL_TIMEOUT:
                     raise DecodeError("Native frame payload stalled")
                 continue
-            chunk = os.read(fd, min(1024 * 1024, self.size - len(payload)))
-            if not chunk:
+            count = os.readv(fd, [view[got : got + min(1024 * 1024, self.size - got)]])
+            if not count:
                 raise DecodeError("Truncated native frame payload")
-            payload.extend(chunk)
+            got += count
             last_progress = time.monotonic()
         return bytes(payload)
 

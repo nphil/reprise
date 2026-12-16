@@ -36,6 +36,7 @@ from . import (
     container_limits,
     gpu_pairs,
     localvision,
+    memory,
     registration,
     scan_cache,
 )
@@ -879,6 +880,7 @@ def _scan(item, stream, start, end, cancel, pause, threads, *, ffmpeg_path=None,
         item, stream, start, end, cancel, pause, threads, ffmpeg_path=ffmpeg_path, reduce=True
     ) as frames:
         for frame in frames:
+            memory.check()
             if cancel():
                 raise decoder.Cancelled("Analysis cancelled")
             if frame.interpretation_flags:
@@ -986,6 +988,7 @@ def _video_support(
             b = next(right, None)
             declarations = other_declarations = None
             for a in left:
+                memory.check()
                 signature = verify.frame_declarations(a)
                 if declarations is not None and signature != declarations:
                     raise decoder.DecodeError("Native declarations changed during verification")
@@ -1109,6 +1112,40 @@ def _fit_frames(target, reference, video, ref_video, start, clock, hold, cancel,
     return samples
 
 
+def _measured_fit(
+    missing, target, reference, video, ref_video, clock, slack, cancel, pause, threads, ffmpeg_path
+) -> registration.Fit | None:
+    """The fit (``registration.estimate``) of instants spread over ``missing``, or None when there is none. The frames
+    of the instants are held only here: one of the few picture fits running at once (``memory.fit_slot``), taking
+    instants until the frames held reach ``memory.FIT_FRAME_BYTES`` (full-HD frames never reach it before the last
+    instant), and freeing them all when it returns, not when the long pass that follows is done."""
+    with memory.fit_slot(cancel):
+        samples: list[registration.Sample] = []
+        held = 0
+        for number, start in enumerate(_fit_instants(missing)):
+            memory.check()
+            found = _fit_frames(
+                target,
+                reference,
+                video,
+                ref_video,
+                start,
+                clock,
+                slack,
+                cancel,
+                pause,
+                threads,
+                ffmpeg_path=ffmpeg_path,
+            )
+            samples += found
+            if number == 0 and registration.estimate(samples) is None:
+                return None
+            held += sum(registration.sample_bytes(sample) for sample in found)
+            if held >= memory.FIT_FRAME_BYTES:
+                break
+        return registration.estimate(samples)
+
+
 def _fitted_picture(
     target,
     reference,
@@ -1139,14 +1176,7 @@ def _fitted_picture(
     if not missing:
         return picture, None, []
     slack = max(hold, Fraction(FITTED["jitter_ms"]))
-    samples = []
-    for number, start in enumerate(_fit_instants(missing)):
-        samples += _fit_frames(
-            target, reference, video, ref_video, start, clock, slack, cancel, pause, threads, ffmpeg_path=ffmpeg_path
-        )
-        if number == 0 and registration.estimate(samples) is None:
-            return picture, None, []
-    fit = registration.estimate(samples)
+    fit = _measured_fit(missing, target, reference, video, ref_video, clock, slack, cancel, pause, threads, ffmpeg_path)
     if fit is None:
         return picture, None, []
     start = max(within[0], missing[0][0] - verify.CHANGE_GUARD_MS)
@@ -1593,6 +1623,7 @@ def _analyze(
                     )
                     for count, (clock, hold) in enumerate(proposals):
                         progress[position] = SCAN_SHARE + (1 - SCAN_SHARE) * count / len(proposals)
+                        memory.check()
                         slack = hold + HINT_TICK_MS
                         lo = max(Fraction(ts), clock.back(0), hints[0][0], clock.back(rh[0][0]))
                         hi = min(Fraction(te), clock.back(ref.duration_ms), hints[-1][0], clock.back(rh[-1][0]))
@@ -2136,12 +2167,15 @@ def analyze(
         "online": online,
         "movie": movie,
     }
-    with acceleration.compare_lease(), decoder.audio_regions():
-        draft = _analyze(media, candidates, references, **options)
-        if draft.status != "failed" or not (
-            any(window.source == PLEX_SOURCE for window in candidates) or (online or {}).get(media.id)
-        ):
-            return draft
-        headline = COMPARISON_FAILED if draft.reasons[:1] == (UNCOMPARABLE_MEDIA,) else COMPARISON_UNREADABLE
-        retry = _analyze(media, candidates, [], comparison_failure=(headline, *draft.reasons[1:]), **options)
-        return retry if retry.status in ("complete", "cancelled") else draft
+    try:
+        with acceleration.compare_lease(), decoder.audio_regions():
+            draft = _analyze(media, candidates, references, **options)
+            if draft.status != "failed" or not (
+                any(window.source == PLEX_SOURCE for window in candidates) or (online or {}).get(media.id)
+            ):
+                return draft
+            headline = COMPARISON_FAILED if draft.reasons[:1] == (UNCOMPARABLE_MEDIA,) else COMPARISON_UNREADABLE
+            retry = _analyze(media, candidates, [], comparison_failure=(headline, *draft.reasons[1:]), **options)
+            return retry if retry.status in ("complete", "cancelled") else draft
+    finally:
+        memory.trim()  # what the analysis freed goes back to the system, not into holes between the next one's frames

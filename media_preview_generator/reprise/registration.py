@@ -81,8 +81,34 @@ class Sample(NamedTuple):
 
 
 def _luma(frame):
-    """A frame's luma on the 8-bit scale, as float64."""
-    return canonical.plane_array(frame.planes[0]).astype(np.float64) * (2.0 ** (8 - frame.bit_depth))
+    """A frame's luma on the 8-bit scale, as float64 (scaled in place: one array, not two)."""
+    luma = canonical.plane_array(frame.planes[0]).astype(np.float64)
+    luma *= 2.0 ** (8 - frame.bit_depth)
+    return luma
+
+
+def sample_bytes(sample):
+    """The bytes the two decoded frames of ``sample`` hold."""
+    return sum(plane.data.nbytes for frame in sample for plane in frame.planes)
+
+
+def _read(luma):
+    """What a fit is measured from in one frame, per axis (columns, then rows): ``(content range, edge profile)``."""
+    return tuple((_content(luma, axis), _profile(luma, axis)) for axis in (1, 0))
+
+
+def _measure(sample):
+    """``(target reading, reference reading)`` of one pair (see ``_read``), or None when either frame is dark. A frame's
+    luma, which is eight times the size of its picture's bytes, lives only while it is read: holding every pair's at
+    once took more than a gigabyte for one fit of full-HD frames."""
+    luma = _luma(sample.target)
+    if luma.mean() < FIT["dark_level"]:
+        return None
+    target = _read(luma)
+    luma = _luma(sample.reference)
+    if luma.mean() < FIT["dark_level"]:
+        return None
+    return target, _read(luma)
 
 
 def _content(luma, axis):
@@ -242,20 +268,19 @@ def estimate(samples: Sequence[Sample]):
     agreeing under the fit."""
     usable = []
     for sample in samples:
-        a, b = _luma(sample.target), _luma(sample.reference)
-        if a.mean() < FIT["dark_level"] or b.mean() < FIT["dark_level"]:
-            continue
-        usable.append((sample, a, b))
+        measured = _measure(sample)
+        if measured is not None:
+            usable.append((sample, *measured))
     if len(usable) < FIT["min_pairs"]:
         return None
     fits, bounds = [], []
-    for axis in (1, 0):
-        content = [(_content(a, axis), _content(b, axis)) for _, a, b in usable]
+    for number in range(2):  # the columns, then the rows (see ``_read``)
+        content = [(mine[number][0], theirs[number][0]) for _, mine, theirs in usable]
         keep = [(i, c) for i, c in enumerate(content) if c[0] is not None and c[1] is not None]
         if len(keep) < FIT["min_pairs"]:
             return None
         both = tuple(tuple(np.median([c[side][k] for _, c in keep]) for k in (0, 1)) for side in (0, 1))
-        found = _fit_axis([(_profile(usable[i][1], axis), _profile(usable[i][2], axis), c[0], c[1]) for i, c in keep])
+        found = _fit_axis([(usable[i][1][number][1], usable[i][2][number][1], c[0], c[1]) for i, c in keep])
         if found is None:
             return None
         fits.append(found)

@@ -232,6 +232,15 @@ ENV PUID=1000 \
 # Tell s6-overlay to preserve environment variables
 ENV S6_KEEP_ENV=1
 
+# Memory the analyses free goes back to the system. By default glibc gives every thread its own heap and keeps blocks
+# of up to 32 MB (a decoded frame, a picture's arrays) in them once freed, so nine searches on a hundred threads leave
+# holes that are not reused and the worker's memory only goes up. At most 4 heaps, and every block of 1 MB or more
+# (all the frames and arrays) mapped on its own so that freeing it unmaps it. In a test of nine threads holding and
+# measuring full-HD frames, 897 MB stayed held afterwards by default and 135 MB with these.
+ENV MALLOC_ARENA_MAX=4 \
+    MALLOC_MMAP_THRESHOLD_=1048576 \
+    MALLOC_TRIM_THRESHOLD_=4194304
+
 # Web UI port only. A node (MODE=node) is published with -p 9494:9494 instead: with a second exposed port, reverse
 # proxies that route to a container's only exposed port (nginx-proxy given just VIRTUAL_HOST) pick port 80 -> 502.
 EXPOSE 8080

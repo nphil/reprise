@@ -21,7 +21,7 @@ from loguru import logger
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
 from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
-from . import artwork, boundary, chapters, consensus, jump_preview, patterns, recovery, scan_cache
+from . import artwork, boundary, chapters, consensus, jump_preview, memory, patterns, recovery, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .identity import currency, media_version
 from .models import (
@@ -2695,6 +2695,11 @@ class RepriseService:
                     + json.dumps({k: [asdict(w) for w in v] for k, v in sorted(online_windows.items())})
                 ).encode()
             ).hexdigest()
+            try:
+                memory.check()  # an episode does not start in a container that is already nearly out of memory
+            except memory.MemoryLimit as exc:
+                self.job_manager.complete_job(job_id, error=str(exc))
+                return
             with recovery.LOCK:
                 if is_shutting_down():
                     return  # the stop came while this episode was prepared: nothing was started, nothing to undo
@@ -2777,6 +2782,18 @@ class RepriseService:
                         return
                     if getattr(self, "autopilot", None) is not None:
                         self._warm_after_analysis(mid)
+            except memory.MemoryLimit as exc:
+                # The container is nearly out of memory: this analysis stops with that reason and the job fails with it,
+                # instead of the kernel stopping the whole app. The episodes after it are not started; they are
+                # analysed again by the next run, as any other episode that was not analysed.
+                if is_shutting_down():
+                    stop_here(aid, mid)
+                    return
+                if not recorded_failure:
+                    self.store.fail_analysis(aid, "failed", str(exc))
+                    self._record_outcome(job_id, mid, "failed", str(exc))
+                self.job_manager.complete_job(job_id, error=str(exc))
+                return
             except Exception:
                 if is_shutting_down():
                     stop_here(aid, mid)

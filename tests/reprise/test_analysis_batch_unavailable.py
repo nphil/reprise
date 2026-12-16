@@ -1,4 +1,5 @@
-"""An analysis batch whose episode went missing or changed on disk carries on with the others."""
+"""An analysis batch whose episode went missing or changed on disk carries on with the others; one that finds the
+container nearly out of memory stops with that reason."""
 
 import threading
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.reprise import memory
 from media_preview_generator.reprise import service as service_module
 from media_preview_generator.reprise.service import RepriseService
 
@@ -228,3 +230,41 @@ def test_the_finished_job_says_which_episode_was_left_out(batch):
     assert data["warning"] == jobs.completed[0]["warning"]
     assert data["analysis"]["skipped_items"][0]["episode"] == "Community S03E18 Basic Lupine Urology"
     assert "1 episode could not be analyzed" in data["outcome"]["message"]
+
+
+def test_an_analysis_that_runs_the_container_out_of_memory_fails_the_job_with_the_reason(batch):
+    def full(version):
+        if version.id == "e18":
+            raise memory.MemoryLimit("Reprise stopped this analysis because the container was nearly out of memory")
+
+    batch.state.on_analyze = full
+
+    run(batch)  # not raised: the app and its other jobs go on
+
+    assert batch.state.analyzed == ["e17"]  # e18 raised before it counted, e19 never started
+    (done,) = batch.job_manager.completed
+    assert done == {
+        "error": "Reprise stopped this analysis because the container was nearly out of memory",
+        "warning": None,
+    }
+    batch.store.fail_analysis.assert_called_once_with("a-e18", "failed", done["error"])
+    batch.store.release_analysis.assert_called_with("a-e18")
+    assert batch.job_manager.config["analysis_outcomes"]["e18"]["message"] == done["error"]
+    assert not batch.job_manager.cancelled
+
+
+def test_an_episode_does_not_start_in_a_container_that_is_nearly_out_of_memory(batch, monkeypatch):
+    asked = []
+
+    def check():
+        asked.append(1)
+        if len(asked) == 2:
+            raise memory.MemoryLimit("nearly out of memory")
+
+    monkeypatch.setattr(memory, "check", check)
+
+    run(batch)
+
+    assert batch.state.analyzed == ["e17"]
+    assert batch.store.begin_analysis.call_count == 1  # e18 was not begun, so no attempt of it is counted
+    assert batch.job_manager.completed == [{"error": "nearly out of memory", "warning": None}]
