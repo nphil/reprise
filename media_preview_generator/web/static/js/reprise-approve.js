@@ -713,7 +713,7 @@
     if (item.story) {
       const now = 'Plex now skips ' + fmt(item.story.start_ms) + ' to ' + fmt(item.story.end_ms) + ' as credits. ';
       if (item.start_ms === item.story.start_ms && item.end_ms === item.story.end_ms) return now + 'Reprise has no other credits skip to offer here. Keeping Plex unchanged leaves it and stops asking.';
-      return now + 'Approving sends the skip shown here, which replaces it. Keeping Plex unchanged leaves that skip and stops asking.';
+      return now + 'Approving and sending replaces every credits skip Plex has here with the one shown, so the skip over the story goes. Keeping Plex unchanged leaves that skip and stops asking.';
     }
     if (item.plex) return 'Plex now skips ' + fmt(item.plex.start_ms) + ' to ' + fmt(item.plex.end_ms) + '. Keeping Plex unchanged won’t remove that skip.';
     if (item.change === 'new') return 'Plex has no ' + KIND[item.kind].toLowerCase() + ' skip.';

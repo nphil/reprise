@@ -8,7 +8,8 @@ jobs database like the rest of the job), so a restart picks the job up where it 
 * ``attempts`` - per episode, how many times its analysis started without finishing;
 * ``running`` - the episode being analyzed right now; still set after a restart, it was cut off;
 * ``counts`` - how the finished episodes ended: ``results``, ``file`` (left out), ``refused`` and ``set_aside``;
-* ``resumes`` - every automatic resume with the number of episodes finished by then, so a restart loop shows;
+* ``resumes`` - every automatic resume with the number of episodes finished by then, and whether the job got a worker
+  and began (``began``), so a restart loop shows but a job that only waited for a worker through restarts does not;
 * ``recovery`` / ``paused`` / ``blocked`` / ``waiting_since`` - what the owner is told: waiting, resumed or paused.
 
 Everything here is a pure function of that dict and a clock the caller passes in, so the limits that stop a useless
@@ -196,9 +197,11 @@ def verdict(queue: dict[str, Any], config: dict[str, Any] | None, now: datetime)
 
     Analysis that keeps dying without finishing an episode is a loop: after :data:`LOOP_RESUMES` resumes inside
     :data:`LOOP_WINDOW` with nothing finished since, it stops. Before the episodes are known (the library is still
-    being read) a job is only run once more by itself.
+    being read) a job is only run once more by itself. Only a resume that got as far as starting work counts (see
+    :func:`begun`): a job that waited for a free worker through a restart, or through several, was never run, so it
+    did not keep stopping.
     """
-    resumes = queue.get("resumes") or []
+    resumes = [entry for entry in queue.get("resumes") or [] if entry.get("began")]
     if not analyzing(config):
         return "kept_stopping" if resumes else None
     done = finished(queue)
@@ -210,6 +213,15 @@ def verdict(queue: dict[str, Any], config: dict[str, Any] | None, now: datetime)
         and timedelta(0) <= now - at <= LOOP_WINDOW
     ]
     return "kept_stopping" if len(stuck) >= LOOP_RESUMES else None
+
+
+def begun(queue: dict[str, Any]) -> dict[str, Any]:
+    """The job got a worker and started its work: its latest automatic resume now counts toward the loop guard."""
+    resumes = list(queue.get("resumes") or [])
+    if not resumes or resumes[-1].get("began"):
+        return queue
+    resumes[-1] = {**resumes[-1], "began": True}
+    return {**queue, "resumes": resumes}
 
 
 def record_resume(queue: dict[str, Any], now: datetime) -> dict[str, Any]:

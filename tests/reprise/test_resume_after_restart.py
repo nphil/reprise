@@ -450,12 +450,61 @@ def test_automatic_mode_hears_of_a_restart_loop_and_can_never_hold_up_the_pause(
 def test_resumes_that_finish_episodes_or_are_long_past_do_not_count_as_a_loop():
     config = {"media_version_ids": ["a", "b", "c"]}
     at = NOW
-    stuck = {"resumes": [{"at": (at + timedelta(minutes=n)).isoformat(), "completed": 0} for n in range(3)]}
+    stuck = {
+        "resumes": [{"at": (at + timedelta(minutes=n)).isoformat(), "completed": 0, "began": True} for n in range(3)]
+    }
     assert recovery.verdict(stuck, config, at + timedelta(minutes=5)) == "kept_stopping"
     assert recovery.verdict(stuck, config, at + timedelta(minutes=30)) is None  # all older than the window
     progressed = {**stuck, "counts": {recovery.RESULT: 1}}
     assert recovery.verdict(progressed, config, at + timedelta(minutes=5)) is None  # an episode finished since
     assert recovery.verdict({"resumes": stuck["resumes"][:2]}, config, at + timedelta(minutes=5)) is None
+
+
+def test_resumes_that_never_got_a_worker_do_not_count_as_stopping():
+    at = NOW
+    waited = [{"at": (at + timedelta(minutes=n)).isoformat(), "completed": 0} for n in range(4)]  # never began
+    analyzing, library = {"media_version_ids": ["a"]}, {"library_analysis_request": {"library_id": "1"}}
+    assert recovery.verdict({"resumes": waited}, analyzing, at + timedelta(minutes=5)) is None
+    assert recovery.verdict({"resumes": waited}, library, at + timedelta(minutes=5)) is None
+    assert recovery.verdict({"resumes": [{**waited[0], "began": True}]}, library, at + timedelta(minutes=5)) == (
+        "kept_stopping"
+    )
+    began = recovery.begun({"resumes": waited[:2]})
+    assert [entry.get("began") for entry in began["resumes"]] == [None, True]
+    assert recovery.begun(began) is began and recovery.begun({}) == {}
+
+
+def library_job(plant):
+    """A job that reads its library first (it knows no episodes yet), as the hourly "new files" jobs do."""
+    plant.add_episodes(1)
+    request = {"server_id": "server", "library_id": "library"}
+    return plant.manager.create_job(
+        library_name="Reprise: new files", kind="reprise", config={"library_analysis_request": request}
+    )
+
+
+def test_a_job_that_waited_for_a_worker_through_restarts_is_resumed_not_paused(plant):
+    job = library_job(plant)  # queued behind others: no worker ever takes it, restart after restart
+
+    for number in range(4):
+        assert plant.restart() == [job.id]
+        assert plant.service.resume_after_restart(SETTLED + timedelta(minutes=number)) == ([job.id], [])
+
+    assert plant.started == [job.id] * 4
+    assert plant.info(job.id)["recovery"]["state"] == "resumed" and not plant.info(job.id)["pause_requested"]
+
+
+def test_a_library_job_that_got_a_worker_and_died_reading_is_still_paused_when_it_keeps_dying(plant, monkeypatch):
+    job = library_job(plant)
+    monkeypatch.setattr(RepriseService, "_run_refresh", lambda *args, **kwargs: (_ for _ in ()).throw(SystemExit))
+    for number in range(2):  # waits for a worker through two restarts: nothing counts against it
+        assert plant.restart() == [job.id]
+        assert plant.service.resume_after_restart(SETTLED + timedelta(minutes=number)) == ([job.id], [])
+    plant.crash(job.id)  # then it gets a worker and the process dies while it reads the library
+
+    assert plant.restart() == [job.id]
+    assert plant.service.resume_after_restart(SETTLED + timedelta(minutes=5)) == ([], [])
+    assert plant.info(job.id)["recovery"]["reason"] == "kept_stopping"
 
 
 def test_a_stop_given_back_leaves_the_attempt_count_where_it_was():

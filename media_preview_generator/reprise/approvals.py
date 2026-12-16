@@ -255,7 +255,11 @@ def _story_items(version_id, meta, result, duration_ms, flags, items, owned):
     others = [r for r in ranges if (r.start_ms, r.end_ms) not in spans and r.end_ms > r.start_ms]
     if others:
         best = max(others, key=lambda r: (r.end_ms, r.end_ms - r.start_ms))
-        start, end, tail = best.start_ms, best.end_ms, "Approving sends the credits skip shown here, which replaces it."
+        start, end, tail = (
+            best.start_ms,
+            best.end_ms,
+            "Approving and sending replaces every credits skip Plex has here with the one shown, so the skip over the story goes.",
+        )
     elif flag["from_ms"] is not None and flag["from_ms"] - covering[0].start_ms >= MIN_CREDITS_MS:
         start, end = covering[0].start_ms, flag["from_ms"]
         tail = "Approving ends the credits skip where the story starts."

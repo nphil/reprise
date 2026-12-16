@@ -2388,6 +2388,7 @@ class RepriseService:
         )
 
         job = self.job_manager.get_job(job_id)
+        self._queue_set(job_id, recovery.begun)
         from ..web.settings_manager import get_settings_manager
 
         ffmpeg_path = ffmpeg_binary()

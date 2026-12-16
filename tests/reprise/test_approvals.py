@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from flask import Flask
 
+from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.reprise import approvals, localvision, plexbackup
@@ -22,6 +23,7 @@ from tests.reprise.test_autosend import (
     Flaky,
     Lab,
     _marker_times,
+    _payload,
     _plex,
     confirmed,
     detector_keep,
@@ -1082,3 +1084,80 @@ def test_the_story_check_looks_at_skips_inside_the_episode_first_and_not_at_one_
         second.vid, 30_000, 40_000, DURATION, story=False, basis="picture", from_ms=None, seen=0, now=T0
     )
     assert [v for v, *_ in lab.store.story_under_todo(2_500)] == [first.vid]
+
+
+def plex_holds_credits(lab, *spans):
+    """Plex's real database file holds exactly these credits skips for episode 1, the way Plex itself stores them (one
+    row each and one entry each in the part's payload)."""
+    markers = [Marker(MarkerType.CREDITS, start, end, ("plex",)) for start, end in spans]
+    with _plex(lab.plex) as db:
+        db.execute("DELETE FROM taggings WHERE metadata_item_id=1 AND text='credits'")
+        for index, marker in enumerate(markers):
+            start, end, extra = plex_db._stored_row(marker, DURATION)
+            db.execute(
+                "INSERT INTO taggings (metadata_item_id,tag_id,[index],text,time_offset,end_time_offset,extra_data) "
+                "VALUES (1,12,?,?,?,?,?)",
+                (index, "credits", start, end, extra),
+            )
+        current = db.execute("SELECT extra_data FROM media_parts WHERE id=1").fetchone()[0]
+        fields, url_form = plex_db.decode_extra_data(current)
+        fields["pv:credits"] = plex_db._part_payload(MarkerType.CREDITS, markers, DURATION)
+        db.execute(
+            "UPDATE media_parts SET extra_data=? WHERE id=1", (plex_db.encode_extra_data(fields, url_form=url_form),)
+        )
+
+
+def served_credits(lab):
+    """The credits skips Plex's database serves for episode 1 now, as ``(start_ms, end_ms)``."""
+    rows = _marker_times(lab.plex, "credits")
+    served = [
+        plex_db._served_times(MarkerType.CREDITS, start, end, end >= DURATION - plex_db.CREDITS_SERVE_SHIFT_MS)
+        for start, end in rows
+    ]
+    return sorted(served)
+
+
+def test_approving_a_story_item_sends_plex_the_one_credits_skip_and_the_one_over_the_story_is_gone(lab):
+    ep = story_episode(lab)
+    plex_holds_credits(lab, (30_000, 40_000), (80_000, DURATION))
+    flag_story(lab, ep)
+    assert len(served_credits(lab)) == 2
+
+    approvals.decide(lab.service, ep.vid, lab.revision(ep), "credits", "skip", start_ms=80_000, end_ms=DURATION)
+    done = approvals.send(lab.service, "Community", 1, "approved")
+
+    assert [s["label"] for s in done["sent"]] == ["S01E01"] and done["failed"] == []
+    assert served_credits(lab) == [(80_000, DURATION)]
+
+
+def test_keeping_plexs_skip_leaves_both_credits_skips_in_plex_and_nothing_is_sent(lab):
+    ep = story_episode(lab)
+    plex_holds_credits(lab, (30_000, 40_000), (80_000, DURATION))
+    flag_story(lab, ep)
+    before = lab.rows()
+
+    approvals.decide(lab.service, ep.vid, lab.revision(ep), "credits", "keep")
+
+    assert [s["label"] for s in approvals.season_plan(lab.service, "Community", 1)["ready"]] == []
+    with pytest.raises(ReviewRefused):
+        approvals.send(lab.service, "Community", 1, "approved")
+    assert served_credits(lab) == [(30_000, 40_000), (80_000, DURATION)] and lab.rows() == before
+
+
+def test_the_story_skip_is_replaced_after_a_backup_and_undo_puts_it_back(lab):
+    ep = story_episode(lab)
+    plex_holds_credits(lab, (30_000, 40_000), (80_000, DURATION))
+    flag_story(lab, ep)
+    before = lab.rows()
+    approvals.decide(lab.service, ep.vid, lab.revision(ep), "credits", "skip", start_ms=80_000, end_ms=DURATION)
+    assert served_credits(lab) == [(30_000, 40_000), (80_000, DURATION)]  # approving alone writes nothing
+
+    done = approvals.send(lab.service, "Community", 1, "approved")
+
+    assert done["backup"] is not None and len(lab.backups.calls) == 1
+    assert served_credits(lab) == [(80_000, DURATION)]
+    assert [p for p in [_payload(lab.plex, "pv:credits")] if p.count("startTimeOffset") == 1]
+
+    approvals.undo(lab.service, done["sent"])
+
+    assert served_credits(lab) == [(30_000, 40_000), (80_000, DURATION)] and lab.rows() == before
