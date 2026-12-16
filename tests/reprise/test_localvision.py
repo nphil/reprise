@@ -148,6 +148,16 @@ def test_an_episode_that_shares_nothing_with_its_neighbours_gets_no_span(model):
     assert check(model, one_of_a_kind) == {}
 
 
+def test_neighbours_whose_narrowest_edges_do_not_overlap_give_no_span_instead_of_a_backwards_one(model):
+    # JJK S1E11: one neighbour shows the credits, the other only a closing logo at the very end. The narrowest start
+    # (the logo's) then lay after the narrowest end (the credits'), and the backwards span failed the whole job.
+    logo = (DURATION - 5000, DURATION, 9000, "credits")
+    source = season(credits_in=("r1",))
+    source.shows["/e.mkv"] = [(*CREDITS, 5000, "credits"), (CREDITS[1], DURATION - 5000, None, "preview"), logo]
+    source.shows["/r2.mkv"] = [(1450000 - 5000, 1450000, 9000, "credits")]
+    assert "credits" not in check(model, source, ["credits"])
+
+
 def test_a_stretch_only_one_neighbour_shows_is_still_found_but_is_not_high_confidence(model):
     verdict = check(model, season(intro_in=("r1",)), ["intro"])["intro"]
     assert abs(verdict.start_ms - INTRO[0]) <= 500 and abs(verdict.end_ms - INTRO[1]) <= 500
@@ -393,6 +403,14 @@ def test_a_new_verdict_is_an_approve_only_suggestion_with_its_confidence_and_rea
 def test_labels_only_suggestions_say_how_many_frames_the_model_looked_at():
     [evidence] = join(verdicts={"credits": verdict(confidence=localvision.LOW, method="labels")}).evidence
     assert "looked at 2 frames" in evidence.reason and evidence.metrics["local_model"]["method"] == "labels"
+
+
+def test_a_verdict_the_file_cannot_hold_adds_nothing_and_never_fails_the_draft():
+    backwards, past_the_end = verdict(start=1431418, end=1409870), verdict(start=1335000, end=DURATION + 1)
+    for bad in (backwards, past_the_end):
+        assert join(verdicts={"credits": bad}).evidence == ()
+    kept = join(verdicts={"credits": backwards, "intro": verdict("intro", 20000, 80000)})
+    assert [r.kind for r in kept.ranges] == ["intro"]
 
 
 def test_an_owner_span_or_a_finding_that_agrees_is_left_alone():

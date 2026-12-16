@@ -384,6 +384,8 @@ def with_local_model(draft, media, verdicts):
     ranges, evidence, reasons = list(draft.ranges), list(draft.evidence), list(draft.reasons)
     tracks = _signature_tracks(media)
     for kind, verdict in verdicts.items():
+        if not 0 <= verdict.start_ms < verdict.end_ms <= media.duration_ms:
+            continue  # a span the file cannot hold is the model check's slip, never a reason to fail the analysis
         skips = [r for r in ranges if r.kind == kind and r.action == "skip"]
         if any(is_owner_span(r) for r in skips):
             continue
@@ -488,7 +490,11 @@ def with_cross_check(draft, media, picks, kinds, known=(), stories=None):
         pick = picks.get(kind)
         skips = [r for r in ranges if r.kind == kind and r.action == "skip"]
         decided = [*skips, *(r for r in known if r.kind == kind and r.action == "skip")]
-        if pick is None or any(is_owner_span(r) for r in decided):
+        if (
+            pick is None
+            or not 0 <= pick.start_ms < pick.end_ms <= media.duration_ms
+            or any(is_owner_span(r) for r in decided)
+        ):
             continue
         if any(
             r.review_status == "rejected" and consensus.same_span(r.start_ms, r.end_ms, pick.start_ms, pick.end_ms)

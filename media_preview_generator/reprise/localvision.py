@@ -645,6 +645,10 @@ def _compare(ctx: _Ctx, kind: str) -> _Found | None | str:
         vm.agree([p.start for p in shared], "min", AGREE_MS, need),
         vm.agree([p.end for p in shared], "max", AGREE_MS, need),
     )
+    if end - start < MIN_SPAN_MS:
+        return (
+            None  # the neighbours' narrowest edges do not overlap (one shows the credits, another only a closing logo)
+        )
     at_start = [p for p in shared if abs(p.start - start) <= AGREE_MS]
     at_end = [p for p in shared if abs(p.end - end) <= AGREE_MS]
     return _Found(
