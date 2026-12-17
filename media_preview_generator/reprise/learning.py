@@ -186,7 +186,7 @@ class Learner:
             for proposal in corrections.propose(replay.case_from_json(json.loads(data))):
                 approved = tuple(truth[proposal.kind])
                 reason = corrections.reason(
-                    proposal.kind, approved, (proposal.start_ms, proposal.end_ms), proposal.names
+                    proposal.kind, approved, (proposal.start_ms, proposal.end_ms), proposal.names, proposal.story
                 )
                 if store.add_correction(
                     version_id,

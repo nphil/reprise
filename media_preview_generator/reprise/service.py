@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import signal
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -2173,7 +2174,12 @@ class RepriseService:
         meta = bindings[0][2]
         kinds = ("credits",) if meta.get("kind") == "movie" else ("intro", "credits")
         duration = version.duration_ms
-        layout = chapters.layout(chapters.read(paired_ffprobe(ffmpeg_path), version.canonical_path), duration)
+        marks = chapters.read(paired_ffprobe(ffmpeg_path), version.canonical_path)
+        layout = chapters.layout(marks, duration)
+        try:  # the "To approve" list reads the file's chapters from here, never from the file
+            self.store.put_chapters(version.id, duration, marks)
+        except sqlite3.Error as exc:
+            logger.warning("Could not keep the chapters of {}: {}", version.id[:8], type(exc).__name__)
         show = patterns.show_of(bindings[0][1], meta)
         learner = self.learner
         # Plex's marker that is only the echo of what Reprise itself sent is no independent witness.
@@ -2196,6 +2202,7 @@ class RepriseService:
             draft.evidence,
             self._cut_reader(version),
             learner.lessons(show) if learner else (),
+            marks,
         )
         if learner:
             for kind in learner.paused(show):

@@ -21,13 +21,24 @@ def span_limit(
 ) -> str | None:
     """Why Plex cannot hold a skip exactly where it sits in the file, or None: the last two seconds cannot be
     projected safely, and a credits skip cannot start in the first two. The one exception is a credits skip the owner
-    set to end exactly at the file's end: Plex holds that exactly, as its final credits marker."""
-    final_credits = owner and kind == "credits" and end_ms == duration_ms and not terminal
+    set to run to the file's end, or to within two seconds of it: Plex holds that exactly, as its final credits marker
+    (``final_credits_end`` is where it ends)."""
+    final_credits = (
+        owner and kind == "credits" and duration_ms - END_MARGIN_MS <= end_ms <= duration_ms and not terminal
+    )
     if not final_credits and (terminal or end_ms >= duration_ms - END_MARGIN_MS):
         return "Plex can't safely skip the last two seconds of an episode"
     if kind == "credits" and start_ms < END_MARGIN_MS:
         return "Plex can't start the credits in the first two seconds"
     return None
+
+
+def final_credits_end(kind: str, end_ms: int, duration_ms: int, owner: bool) -> int:
+    """Where an owner's credits skip really ends: credits the owner ends within two seconds of the file's end run to
+    the end of it, because Plex has no way to hold those last seconds apart from the credits."""
+    if owner and kind == "credits" and 0 < duration_ms - end_ms <= END_MARGIN_MS:
+        return duration_ms
+    return end_ms
 
 
 def protects(r: DecisionRange) -> bool:

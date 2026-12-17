@@ -29,7 +29,7 @@ from .models import (
     ReviewRefused,
     is_owner_span,
 )
-from .policy import blocked_sentence, owner_blockers, span_limit
+from .policy import blocked_sentence, final_credits_end, owner_blockers, span_limit
 from .recovery import INTERRUPTED_REASON
 from .uniqueness import COMPARISON_KEY
 from .verification_profile import ACCEPTED_POLICY_VERSIONS, POLICY_VERSION, is_accepted_policy, is_current_profile
@@ -188,6 +188,7 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_online_answers (source TEXT NOT NULL, lookup_key TEXT NOT NULL, status TEXT NOT NULL, candidates TEXT NOT NULL, parser_version INTEGER NOT NULL, fetched_at TEXT NOT NULL, PRIMARY KEY(source,lookup_key))",
                 "CREATE TABLE IF NOT EXISTS reprise_repairs (name TEXT PRIMARY KEY)",
                 "CREATE TABLE IF NOT EXISTS reprise_cross_checks (version_id TEXT PRIMARY KEY, logic TEXT NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS reprise_chapters (version_id TEXT PRIMARY KEY, duration_ms INTEGER NOT NULL, chapters TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_upgrade_checks (version_id TEXT PRIMARY KEY, policy_version TEXT NOT NULL, at REAL NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_truth_cases (version_id TEXT PRIMARY KEY, show_key TEXT NOT NULL, truth TEXT NOT NULL, confirmed_at REAL NOT NULL, data TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_corrections (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, approved_start INTEGER NOT NULL, approved_end INTEGER NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, created_at REAL NOT NULL, decided_at REAL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
@@ -1275,6 +1276,34 @@ class RepriseStore:
             row = c.execute("SELECT at,logic,report FROM reprise_replay_scores ORDER BY id DESC LIMIT 1").fetchone()
         return None if row is None else {"at": row["at"], "logic": row["logic"], **json.loads(row["report"])}
 
+    def put_chapters(self, media_version_id, duration_ms, marks):
+        """Keep the file's chapters, ``[(title, start_ms, end_ms)]`` (empty when it has none), as the cross-check read them:
+        the "To approve" list reads them from here and never opens a file."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO reprise_chapters VALUES (?,?,?) ON CONFLICT(version_id) DO UPDATE SET "
+                "duration_ms=excluded.duration_ms, chapters=excluded.chapters",
+                (media_version_id, duration_ms, json.dumps([list(m) for m in marks])),
+            )
+
+    def chapters_of(self, version_ids):
+        """``{version_id: [(title, start_ms, end_ms)]}`` for the files whose chapters ``put_chapters`` kept, only while
+        the kept duration is still the file's."""
+        found = {}
+        ids = list(version_ids)
+        for at in range(0, len(ids), 400):
+            chunk = ids[at : at + 400]
+            marks = ",".join("?" * len(chunk))
+            with self.marker_store._reading() as c:
+                rows = c.execute(
+                    "SELECT k.version_id, k.chapters FROM reprise_chapters k JOIN reprise_media_versions v ON v.id=k.version_id "
+                    f"WHERE k.version_id IN ({marks}) AND k.duration_ms=json_extract(v.data,'$.duration_ms')",
+                    chunk,
+                ).fetchall()
+            for version_id, data in rows:
+                found[version_id] = [(str(t), int(a), int(b)) for t, a, b in json.loads(data)]
+        return found
+
     def mark_cross_checked(self, media_version_id, logic):
         """Record that the cross-check rules ``logic`` have looked at this file."""
         with self.transaction() as c:
@@ -1759,7 +1788,11 @@ class RepriseStore:
                 if existing and is_owner_span(original) and not is_owner_span(updated):
                     raise ReviewRefused("A skip you set stays a skip: reject it, or set it again.")
                 if is_owner_span(updated):
-                    updated = replace(updated, locked=True)
+                    updated = replace(
+                        updated,
+                        locked=True,
+                        end_ms=final_credits_end(updated.kind, updated.end_ms, version.duration_ms, True),
+                    )
                     if updated.kind not in ("intro", "credits"):
                         raise ReviewRefused("Only an intro or credits skip can be set exactly.")
                     if updated.review_status == "approved" and (not existing or updated != original):

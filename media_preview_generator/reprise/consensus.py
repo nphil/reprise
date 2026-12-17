@@ -31,13 +31,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import chapters, localvision
+from . import chapters, localvision, reviewrules
 from .models import SUGGESTION_ORIGINS, CandidateWindow, Lesson
 
 SOURCE_NAME = "Cross-check"  # as a suggestion's ``suggested_by``
 DISPLAY_NAME = "Cross-checked"  # what the owner reads in its place
 SOURCE_REASON = "several sources that agree"  # the same, in the sentence "Suggested by ..."
-LOGIC = "cross-check-3"  # changes whenever the rules below do: episodes are looked at again with the new ones
+LOGIC = "cross-check-4"  # changes whenever the rules below do: episodes are looked at again with the new ones
 
 CHAPTER, ONLINE, VISION, PLEX = "chapter", "online", "vision", "plex"
 RANK = {CHAPTER: 0, ONLINE: 1, VISION: 2, PLEX: 3}  # whose edges a span takes when several agree
@@ -124,6 +124,7 @@ def decide(
     unconfirmed: Sequence[tuple[int, int]] = (),
     cuts: Callable[[int, int], Sequence[int]] | None = None,
     lessons: Sequence[Lesson] = (),
+    marks: Sequence[tuple[str, int, int]] = (),
 ) -> Pick | None:
     """The span the sources agree on for ``kind``, or None when no two of them (the comparison counting as one) agree.
 
@@ -131,7 +132,8 @@ def decide(
     story resumes after the ending when the chapters show it (nothing the credits cover may reach past it);
     ``confirmed`` are the stretches the comparison with other episodes confirmed and ``unconfirmed`` those it could not
     (for an intro, much of the span unconfirmed keeps it from being sure); ``cuts(lo, hi)`` returns the hard cuts of the
-    picture between two times; ``lessons`` are what the show taught (see ``patterns``)."""
+    picture between two times; ``lessons`` are what the show taught (see ``patterns``); ``marks`` are the file's chapters
+    (title, start, end), whose named boundaries the edges are put on in the end (see ``reviewrules.snap_to_chapters``)."""
     credits = kind == "credits"
     notes: list[str] = []
     opinions: list[Source] = []
@@ -251,6 +253,12 @@ def decide(
         and not short
         and not any(s.role != PLEX for s in capped)
     )
+    if marks:
+        start, end, moved = reviewrules.snap_to_chapters(start, end, marks, duration_ms=duration_ms)
+        if moved:
+            notes.extend(moved)
+            final = credits and end >= duration_ms
+            sure = sure and end - start >= MIN_SURE_MS[kind]
     return Pick(kind, start, end, final, sure, tuple(agree), compared, dissent, tuple(notes), learned)
 
 
@@ -477,14 +485,15 @@ def picks(
     evidence,
     cuts: Callable[[int, int], Sequence[int]] | None = None,
     lessons: Sequence[Lesson] = (),
+    marks: Sequence[tuple[str, int, int]] = (),
 ) -> tuple[dict[str, Pick], dict[str, int]]:
     """``({kind: Pick}, {kind: where a story chapter follows})``: the spans the sources agree on for each of ``kinds``.
 
     The sources are the file's chapters (``layout``, see ``chapters.layout``), Plex's markers (``plex``), the online
     databases' windows (``online``, see ``online.OnlineLookups.windows``) and what the draft's ``ranges`` and
     ``evidence`` say (the local vision model and the comparison with other episodes, see :func:`drafted`), with the hard
-    ``cuts`` of the picture to put the edges on and what the owner's confirmed episodes of the show taught (``lessons``,
-    see ``patterns``). Nothing but these arguments is read, so what the live pass decides can be decided again from what
+    ``cuts`` of the picture to put the edges on, the file's chapter ``marks`` to put them on in the end, and what the
+    owner's confirmed episodes of the show taught (``lessons``, see ``patterns``). Nothing but these arguments is read, so what the live pass decides can be decided again from what
     was saved (see ``replay``)."""
     found: dict[str, Pick] = {}
     stories: dict[str, int] = {}
@@ -512,6 +521,7 @@ def picks(
             unconfirmed=heard.unconfirmed,
             cuts=cuts,
             lessons=lessons,
+            marks=marks,
         )
         if pick is not None:
             found[kind] = pick

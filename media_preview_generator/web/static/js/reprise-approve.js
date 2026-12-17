@@ -894,6 +894,7 @@
       control.addEventListener('click', () => pick(side)); switcher.append(control);
     }
     controls.append(switcher); card.append(controls);
+    if (item.human) card.append(el('p', 'ap-why', item.human));   // the one plain sentence: why this needs a person
     if (item.reason) card.append(el('p', 'ap-reason lu-muted', item.reason));
     if (item.agreement?.length) card.append(el('p', 'lu-cap lu-muted', 'Agree: ' + item.agreement.join(', ')));
     if (item.dissent?.length) card.append(el('p', 'lu-cap lu-muted', 'Different timing: ' + item.dissent.join(', ')));

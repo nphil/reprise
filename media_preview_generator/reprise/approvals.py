@@ -5,24 +5,27 @@ what the owner approved, decide one suggestion, undo any of them). A decision is
 publication calls the Library uses, so each keeps the checks it has there. Three groups of work wait for the owner,
 and only the first can ever be approved in bulk:
 
-* **sure**: the local vision model's High-confidence suggestions, exactly what ``RepriseService.approve_confident``
-  approves. A Medium or Low one is never in this group.
-* **needs you**: every other skip Reprise suggested that would change Plex (the file's chapter marks, an online
-  database, a skip found by comparing episodes that was not sent by itself). A Medium or Low guess of the local model
-  that nothing else backs is not a question for the owner: it is kept with the analysis but not listed, and the kind
-  is listed when a second source agrees or the model becomes High. Plex's own marker is not one of them: confirming it
-  would change nothing. Nor is a suggestion Plex already serves, and nor is one where Plex already serves a skip of
-  that kind that differs and nothing strong says Plex is wrong (``_contradicts``): Plex's own skip stays as it is, the
-  suggestion is kept with the analysis and is listed if strong evidence appears or it becomes a sure match. Where Plex
-  has no skip of the kind at all, an unsure suggestion is not listed either: the episode has none until it is sure.
+* **needs you** and **sure**: a proposal is a card only when ``reviewrules.screen`` says it is a question for the owner
+  (a Plex or Reprise skip that covers story, at least two independent sources that are not the AI model agreeing on a
+  different stretch than the skip Plex has, a correction of the owner's own skip, or a sure skip an owner lock or
+  hold blocks). Everything else is held without a word: it stays with the analysis, is visible on the episode's own
+  page and counted in ``_Groups.held`` (an AI-only or single-source guess on a stretch Plex already has, a credits
+  skip under 10 s or an intro under 8 s, the refinement of Plex's own skip that Reprise is still learning to apply
+  by itself, a partial piece of what the season shows, a sure one Reprise sends by itself). A Medium or Low guess of
+  the local model that nothing else backs is not listed either. Each card carries ``rule`` and ``human``, one plain
+  sentence on why it needs a person. Plex's own marker is never a card: confirming it would change nothing, and nor is
+  a suggestion Plex already serves. Where Plex has no skip of the kind at all, an unsure suggestion is not listed:
+  the episode has none until it is sure. Files Plex lists under one episode (a second audio track, a 1080p next to a
+  4K) are one card per kind: ``copies`` names the other files, and deciding the card decides them all (see ``decide``).
   A **correction** is one of these too: Reprise's proposal to change a skip the owner already approved (see
-  ``corrections``). It shows both versions, changes the approval only if the owner approves it, and never reaches Plex
-  by itself.
+  ``corrections``), shown only when an edge differs by more than 5 s or the approval covers story. It shows both
+  versions, changes the approval only if the owner approves it, and never reaches Plex by itself.
   A **story item** is the one exception to "Plex's own marker is not a decision": when the story check (see
   ``storyunder``) found that a credits skip Plex serves covers a scene of the story, the episode is listed with the
-  reason, the credits skip Reprise would send instead (its own pick, else another credits skip of Plex's) and never in
-  the bulk approval. It stays until Plex stops serving that skip or the owner keeps Plex's skip (which is remembered,
-  and undone by ``undo``). Nothing is sent without the owner approving it.
+  reason, the credits skip Reprise would send instead (the stretch between the last story part and a post-credits
+  scene when the chapters show one, else its own pick, else another credits skip of Plex's) and never in the bulk
+  approval. It stays until Plex stops serving that skip or the owner keeps Plex's skip (which is remembered, and
+  undone by ``undo``). Nothing is sent without the owner approving it.
 * **ready**: skips the owner approved that Plex does not have yet. A skip Plex already serves exactly is not waiting,
   whether Reprise sent it, an older version of Reprise did, or Plex found it itself.
 
@@ -39,17 +42,18 @@ import sqlite3
 import statistics
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 
 from loguru import logger
 
 from ..markers.publishers import plex_db
+from . import chapters, patterns, plexbackup, queuewatch, reviewrules
 from . import corrections as corrections_of
-from . import plexbackup, queuewatch
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
 from .consensus import PLEX as PLEX_ROLE
 from .consensus import SOURCE_NAME as CROSS_CHECK
+from .consensus import VISION as VISION_ROLE
 from .identity import one_look
 from .localvision import display_names
 from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
@@ -144,9 +148,10 @@ def _brief(text, limit=240):
     return text[: end + 1] if end > 0 else text[: limit - 1].rstrip() + "…"
 
 
-def _decisions(version_id, meta, result, duration_ms, flags=()):
+def _decisions(version_id, meta, result, duration_ms, flags=(), marks=()):
     """The decisions one analysis leaves for the owner, one per kind: ``[item]``. See the module docstring. ``flags`` are
-    the credits skips of Plex's found to cover story (``store.story_under_open``)."""
+    the credits skips of Plex's found to cover story (``store.story_under_open``); ``marks`` the file's chapters as the
+    cross-check kept them (``store.chapters_of``)."""
     if not _current(result):
         return []
     from .localvision import MEDIUM
@@ -200,8 +205,12 @@ def _decisions(version_id, meta, result, duration_ms, flags=()):
                 "dissent": [display_names((s["name"],)) for s in check.get("dissent", ())],
                 "range_ids": [r.id for r in candidates],
                 "revision": result.result_revision,
-                # what ``_contradicts`` reads, dropped before the item leaves ``_scan``
+                # what ``reviewrules.screen`` reads, dropped before the item leaves ``_scan``
                 "_support": _support(best, check),
+                "_sources": _independent(best, check),
+                "_compared": bool(check.get("compared")) or (not check and best.origin not in SUGGESTION_ORIGINS),
+                "_ai": best.suggested_by == (LOCAL_MODEL,),
+                "_blocked": bool(owner_blockers(result.ranges, best)),
                 "_keeps": [
                     (r.start_ms, r.end_ms)
                     for r in result.ranges
@@ -209,7 +218,7 @@ def _decisions(version_id, meta, result, duration_ms, flags=()):
                 ],
             }
         )
-    return _story_items(version_id, meta, result, duration_ms, flags, items, owned)
+    return _story_items(version_id, meta, result, duration_ms, flags, items, owned, marks)
 
 
 def _stamp(ms):
@@ -220,7 +229,7 @@ def _stamp(ms):
     return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
 
-def _story_items(version_id, meta, result, duration_ms, flags, items, owned):
+def _story_items(version_id, meta, result, duration_ms, flags, items, owned, marks=()):
     """``items`` with the question about Plex's credits skip that covers story, when there is one: Plex's own markers
     are never a decision, but one that Reprise found (see ``storyunder``) to cut story is. The question is the episode's
     credits item (Reprise's own suggestion when it has one, else the other credits skip of Plex's, else the one that cuts
@@ -249,11 +258,17 @@ def _story_items(version_id, meta, result, duration_ms, flags, items, owned):
     own = next((i for i in items if i["kind"] == "credits"), None)
     if own is not None:
         own["story"] = story
+        own["rule"], own["human"] = reviewrules.STORY, reviewrules.WHY[reviewrules.STORY]
         own["bucket"] = NEEDS  # never in the bulk approval of the sure ones: the owner reads why first
         own["reason"] = _brief(f"{reason} {own['reason']}".strip())
         return items
-    others = [r for r in ranges if (r.start_ms, r.end_ms) not in spans and r.end_ms > r.start_ms]
-    if others:
+    others = [r for r in ranges if (r.start_ms, r.end_ms) not in spans and r.end_ms - r.start_ms >= MIN_CREDITS_MS]
+    gap = chapters.credits_gap(marks, duration_ms) if marks else None
+    if gap is not None and covering[0].start_ms < gap[1] and covering[0].end_ms > gap[1]:
+        # the chapters read story, credits, then a post-credits scene (an Epilogue, a Part C): the credits are that stretch
+        start, end = gap
+        tail = "Approving sends only the credits, the stretch before the next scene, so the scene stays."
+    elif others:
         best = max(others, key=lambda r: (r.end_ms, r.end_ms - r.start_ms))
         start, end, tail = (
             best.start_ms,
@@ -285,8 +300,24 @@ def _story_items(version_id, meta, result, duration_ms, flags, items, owned):
             "range_ids": [r.id for r in covering],
             "revision": result.result_revision,
             "story": story,
+            "rule": reviewrules.STORY,
+            "human": reviewrules.WHY[reviewrules.STORY],
         },
     ]
+
+
+def _independent(best, check):
+    """The stretches of the independent sources behind a suggestion that are not the AI model and not Plex's own marker
+    (the file's chapters, each online database, and the comparison with other episodes, at the suggestion's own
+    stretch): what ``reviewrules.Proposal.sources`` is made of. A skip the comparison confirmed on its own is one."""
+    if not check:
+        return [] if best.origin in SUGGESTION_ORIGINS else [(best.start_ms, best.end_ms)]
+    found = [
+        (s["start_ms"], s["end_ms"]) for s in check.get("signals", ()) if s.get("role") not in (PLEX_ROLE, VISION_ROLE)
+    ]
+    if check.get("compared"):
+        found.append((best.start_ms, best.end_ms))
+    return found
 
 
 def _support(best, check):
@@ -313,6 +344,16 @@ def _corrections(version_id, meta, result, duration_ms, rows):
             continue
         if owner_blockers(result.ranges, replace(owned[0], start_ms=row["start_ms"], end_ms=row["end_ms"])):
             continue
+        if not (
+            row["reason"].startswith(corrections_of.MANUAL_PREFIX)  # asked for by the owner or an agent: always shown
+            or corrections_of.STORY_NOTE in row["reason"]
+            or reviewrules.correction_wanted(
+                (row["approved_start"], row["approved_end"]),
+                (row["start_ms"], row["end_ms"]),
+                sources=reviewrules.REFINE_MIN_SOURCES,
+            )
+        ):
+            continue  # two independent sources, and an edge more than 5 s off, or story: else the approval stands
         items.append(
             {
                 "media_version_id": version_id,
@@ -322,6 +363,8 @@ def _corrections(version_id, meta, result, duration_ms, rows):
                 "kind": row["kind"],
                 "bucket": NEEDS,
                 "type": "correction",
+                "rule": reviewrules.CORRECTION,
+                "human": reviewrules.WHY[reviewrules.CORRECTION],
                 "start_ms": row["start_ms"],
                 "end_ms": row["end_ms"],
                 "approved": {"start_ms": row["approved_start"], "end_ms": row["approved_end"]},
@@ -391,6 +434,7 @@ class _Groups(defaultdict):
     errors)`` as ``_plex_view`` returns them (None when Plex was not asked)."""
 
     plex = None
+    held: Counter = Counter()  # how many suggestions ``reviewrules`` kept quiet, by rule
 
 
 def _empty():
@@ -453,31 +497,12 @@ def _superseded(item, markers, hidden, written):
     )
 
 
-def _contradicts(item, plex, *, move_ms=NEAR_MS):
-    """Whether Reprise has strong evidence that the skip Plex serves is wrong, so the owner is worth asking:
-
-    * a span that two or more independent sources agree on (see ``_support``) is more than ``move_ms`` away at an edge;
-    * the marker cuts more than ``move_ms`` out of a scene the owner protected (story);
-    * the marker breaks what Reprise itself would never send: credits under 10 seconds or starting in the first half,
-      or an intro ending in the second half."""
-    kind, duration = item["kind"], item["duration_ms"]
-    start, end = plex["start_ms"], min(plex["end_ms"], duration) if duration else plex["end_ms"]
-    if kind == "credits" and (end - start < MIN_CREDITS_MS or (duration and start < duration / 2)):
-        return True
-    if kind == "intro" and duration and end > duration / 2:
-        return True
-    if _overlapping(start, end, item["_keeps"]) > move_ms:
-        return True
-    moved = max(abs(item["start_ms"] - plex["start_ms"]), abs(item["end_ms"] - plex["end_ms"]))
-    return moved > move_ms and item["_support"] >= 2
-
-
 def _overlapping(start, end, spans):
     """Milliseconds of ``[start, end)`` inside ``spans`` (which do not overlap in practice)."""
     return sum(max(0, min(end, b) - max(start, a)) for a, b in spans)
 
 
-def _prune(service, groups, rows, flags=None):
+def _prune(service, groups, rows, flags=None, *, screen=True):
     """Take out of ``groups`` what Plex already settles, and return Plex's answer for the rest. A suggestion Plex serves
     to within ``SAME_MS`` is no decision (confirming it would change nothing that matters), nor is one nobody is sure of
     that only restates a skip already sent and still served exactly (``_superseded``); an approved skip Plex serves
@@ -491,8 +516,24 @@ def _prune(service, groups, rows, flags=None):
     }
     view = _plex_view(service, versions.items()) if versions else ({}, {}, set())
     markers, hidden, _ = view
-    unsure = {item["media_version_id"] for group in groups.values() for item in group[NEEDS]}
+    unsure = {
+        item["media_version_id"] for group in groups.values() for bucket in (SURE, NEEDS) for item in group[bucket]
+    }
     written = service.store.written_spans_by_episode(sorted(unsure)) if unsure else {}
+
+    lengths = {}
+
+    def season_ms(item):
+        """The owner's approved lengths of this kind in this season's other episodes (for ``reviewrules``)."""
+        version_id = item["media_version_id"]
+        row = rows[version_id]
+        key = (row["server_id"], row["metadata"].get("show_key"), row["metadata"].get("season"), version_id)
+        if key not in lengths:
+            owned = service.store.owned_answers(
+                patterns.show_of(row["server_id"], row["metadata"]), row["metadata"].get("season"), version_id
+            )
+            lengths[key] = {kind: tuple(e - s for s, e, _ in spans) for kind, spans in owned.items()}
+        return lengths[key].get(item["kind"], ())
 
     def settled(item):
         version_id = item["media_version_id"]
@@ -509,13 +550,47 @@ def _prune(service, groups, rows, flags=None):
             return verdict["change"] == "same"
         if _negligible(verdict):
             return True
-        if item["bucket"] != NEEDS:
+        if _superseded(item, markers.get(version_id), hidden.get(version_id, ()), written.get(version_id, ())):
+            return item["bucket"] == NEEDS
+        if verdict["change"] == "unknown" or not screen:
+            return False  # Plex could not be read for this episode: it stays listed as it was
+        marker = verdict["plex"]
+        duration = item["duration_ms"]
+        own = marker is not None and any(
+            kind == item["kind"]
+            and abs(start - marker["start_ms"]) <= NEAR_MS
+            and abs(end - marker["end_ms"]) <= NEAR_MS
+            for kind, start, end in written.get(version_id, ())
+        )
+        proposal = reviewrules.Proposal(
+            item["kind"],
+            item["start_ms"],
+            item["end_ms"],
+            duration,
+            sure=item["bucket"] == SURE,
+            ai_only=item["_ai"],
+            compared_only=item["_compared"] and len(item["_sources"]) <= 1,
+            sources=tuple(item["_sources"]),
+            story=marker is not None
+            and _overlapping(
+                marker["start_ms"], min(marker["end_ms"], duration) if duration else marker["end_ms"], item["_keeps"]
+            )
+            > NEAR_MS,
+            blocked=item["_blocked"],
+            marker=None
+            if marker is None
+            else (marker["start_ms"], min(marker["end_ms"], duration) if duration else marker["end_ms"]),
+            own_marker=own,
+            season_ms=season_ms(item),
+        )
+        answer = reviewrules.screen(proposal)
+        if answer.raised:
+            item["rule"], item["human"] = answer.rule, reviewrules.WHY[answer.rule]
+            if answer.rule == reviewrules.BLOCKED:
+                item["bucket"] = NEEDS  # never in the bulk approval: something the owner holds is in the way
             return False
-        if verdict["change"] == "new":
-            return True  # Plex has no skip of this kind: the episode has none until a suggestion becomes sure
-        if verdict["change"] == "moved" and not _contradicts(item, verdict["plex"]):
-            return True  # Plex has its own skip and nothing strong says it is wrong: it stays as it is
-        return _superseded(item, markers.get(version_id), hidden.get(version_id, ()), written.get(version_id, ()))
+        groups.held[answer.rule] += 1
+        return True
 
     for group in groups.values():
         for bucket in (SURE, NEEDS):
@@ -533,7 +608,7 @@ def _prune(service, groups, rows, flags=None):
     return view
 
 
-def _scan(service, show=None, season=None, *, plex=True, rows=None):
+def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True):
     """Everything waiting, grouped: ``{(show, season): {"sure": [...], "needs": [...], "ready": [...], "already": [...]}}``.
     Only the episodes that hold a proposed or an approved skip are read, then Plex is asked once (in batches) what it
     serves for them and what it already has is taken out (see ``_prune``); ``plex=False`` leaves that out."""
@@ -550,12 +625,14 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None):
         return season is None or meta.get("season") == season
 
     groups = _Groups(_empty)
+    groups.held = Counter()
     proposed = {v for v in store.versions_with_skips("proposed") if wanted(v)}
     approved = {v for v in store.versions_with_skips("approved") if wanted(v)}
     settled = publisher.settled_states(sorted(approved)) if publisher is not None and approved else {}
     queued = {q["media_version_id"] for q in publisher.queued_sends()} if publisher is not None and approved else set()
     corrections = store.open_corrections() if approved else {}
     flags = store.story_under_open(sorted(proposed | approved))
+    marks = store.chapters_of(sorted(proposed))
     with one_look():
         loaded = store.read_results(sorted(proposed | approved))
         for version_id in sorted(loaded):
@@ -563,7 +640,9 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None):
             version, result = loaded[version_id]
             key = (str(meta["show_title"]), meta.get("season"))
             if version_id in proposed:
-                for item in _decisions(version_id, meta, result, version.duration_ms, flags.get(version_id, ())):
+                for item in _decisions(
+                    version_id, meta, result, version.duration_ms, flags.get(version_id, ()), marks.get(version_id, ())
+                ):
                     groups[key][item["bucket"]].append(item)
             if version_id in approved:
                 if version_id in corrections:
@@ -578,12 +657,35 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None):
         group[NEEDS].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
         group["ready"].sort(key=lambda i: i["episode"] or 0)
     if plex:
-        groups.plex = _prune(service, groups, rows, flags)
+        groups.plex = _prune(service, groups, rows, flags, screen=screen)
+    _merge_copies(store, groups)
     for group in groups.values():
         for item in (*group[SURE], *group[NEEDS]):
-            item.pop("_support", None)
-            item.pop("_keeps", None)
+            for private in [k for k in item if k.startswith("_")]:
+                del item[private]
     return groups
+
+
+def _merge_copies(store, groups):
+    """One card per episode and kind: files Plex lists under one episode (a second audio track, a 1080p next to a 4K) share
+    one set of skips, so a card that is there for several of them is shown once, for the copy that needs the owner (else
+    the lowest id), with the others named in ``copies``. Deciding it decides them all (see ``decide``)."""
+    ids = {i["media_version_id"] for g in groups.values() for bucket in (SURE, NEEDS) for i in g[bucket]}
+    keys = store.episode_keys(ids) if ids else {}
+    for group in groups.values():
+        cards = {}
+        for bucket in (NEEDS, SURE):  # a copy the owner has to look at stands for a sure one
+            for item in sorted(group[bucket], key=lambda i: i["media_version_id"]):
+                key = (keys.get(item["media_version_id"], item["media_version_id"]), item["kind"])
+                card = cards.get(key)
+                if card is None:
+                    cards[key] = {**item, "copies": []}
+                    continue
+                card["copies"].append(item["media_version_id"])
+        group[SURE] = [c for c in cards.values() if c["bucket"] == SURE]
+        group[NEEDS] = [c for c in cards.values() if c["bucket"] == NEEDS]
+        for bucket in (SURE, NEEDS):
+            group[bucket].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
 
 
 def sending(service):
@@ -620,9 +722,6 @@ def queue(service):
     groups = _scan(service, rows=rows)
     autopilot = getattr(service, "autopilot", None)
     plays = autopilot.state.plays() if autopilot is not None else {}
-    keys = service.store.episode_keys(
-        {i["media_version_id"] for g in groups.values() for bucket in (SURE, NEEDS) for i in g[bucket]}
-    )
     seasons = []
     for (show, number), group in groups.items():
         episodes = {i["media_version_id"] for bucket in (SURE, NEEDS, "ready") for i in group[bucket]}
@@ -636,13 +735,7 @@ def queue(service):
                 SURE: len(group[SURE]),
                 NEEDS: len(group[NEEDS]),
                 "ready": len(group["ready"]),
-                "items": len(
-                    {
-                        (keys.get(i["media_version_id"], i["media_version_id"]), i["kind"])
-                        for bucket in (SURE, NEEDS)
-                        for i in group[bucket]
-                    }
-                ),
+                "items": len(group[SURE]) + len(group[NEEDS]),  # one card each (``_merge_copies``): the number he sees
                 "plays": watched[0],
                 "kinds": {k: sum(1 for i in group[SURE] if i["kind"] == k) for k in KINDS},
                 "_viewed": watched[1],
@@ -965,12 +1058,18 @@ def decide(
     end_ms=None,
     span_id=None,
     range_ids=(),
+    copies=None,
 ):
     """Settle one suggestion. ``skip`` sets the owner's own exact skip at ``start_ms``-``end_ms`` (what the owner saw,
     or moved); ``keep`` rejects the suggestions of this kind; ``restore`` takes either back (the ``undo`` that every
     answer carries). A correction is settled by ``correct`` (replace the approval with the proposal, or with
     ``start_ms``-``end_ms`` when the owner moved it) or ``keep_approval``; see ``_decide_correction``. Returns the new
-    revision and the ``undo`` that reverses exactly this decision."""
+    revision and the ``undo`` that reverses exactly this decision.
+
+    Plex keeps one set of skips per episode whichever copy plays (a second audio track, a 1080p next to a 4K), so the
+    same answer is given to every other copy of the episode: ``undo["copies"]`` says what each took, and the ``restore``
+    that carries it back takes ``copies`` along. ``copies`` is None for a decision made here (it is passed on to the
+    other copies) and a list for a ``restore`` (it is taken back on those)."""
     if kind not in KINDS:
         raise ReviewRefused("Only an intro or a credits skip can be decided here.")
     if decision in CORRECTION_DECISIONS:
@@ -1049,7 +1148,37 @@ def decide(
         undo["span_id"] = made[0].id if made else None
         answer.update(start_ms=start_ms, end_ms=end_ms, span_id=undo["span_id"])
     answer["undo"] = undo
+    if decision == "restore":
+        for other in copies or ():
+            _on_copy(
+                service,
+                other["media_version_id"],
+                kind,
+                "restore",
+                span_id=other.get("span_id"),
+                range_ids=other.get("range_ids", ()),
+            )
+    elif copies is None:
+        undo["copies"] = [
+            {"media_version_id": other, "span_id": done["span_id"], "range_ids": done["range_ids"]}
+            for other in service.store.other_copies(media_version_id)
+            if (done := _on_copy(service, other, kind, decision, start_ms=start_ms, end_ms=end_ms)) is not None
+        ]
     return answer
+
+
+def _on_copy(service, media_version_id, kind, decision, **given):
+    """The same decision for another copy of the episode, at that copy's own current revision: its ``undo`` entry, or
+    None when the copy has nothing to decide (no result yet, nothing left of this kind to keep) or moved on meanwhile.
+    A copy that cannot take it never stops the answer for the one the owner clicked."""
+    stored = service.store.get_result(media_version_id)
+    if stored is None:
+        return None
+    try:
+        return decide(service, media_version_id, stored.result_revision, kind, decision, copies=(), **given)["undo"]
+    except (ReviewRefused, RevisionConflict, KeyError) as exc:
+        logger.info("Copy {} of an episode did not take the same answer: {}", media_version_id[:8], type(exc).__name__)
+        return None
 
 
 def _story_ranges(service, media_version_id, stored, kind):
@@ -1178,7 +1307,9 @@ def add_correction(
 
 
 RELOOK_SOURCE = "Looked at again"
-RELOOK_DIFFERS_MS = 3000  # a skip the new look confirms must differ from the approved one by more than this
+RELOOK_DIFFERS_MS = (
+    reviewrules.OWNER_EDGE_MS
+)  # a skip the new look confirms must differ from the approved one by more than this
 RELOOK_NOTE = "Found when Reprise looked at this episode again: the sound and the picture both match there."
 
 
@@ -1322,8 +1453,10 @@ def send(service, show, season, scope, *, to_plex=True, now=None, only=None):
         raise ReviewRefused("Say whether to approve the sure ones or to send the ones you approved.")
     rows = _tv_rows(service)
     title = _pick_show(sorted({str(r["metadata"]["show_title"]) for r in rows.values()}), show)
-    group = _scan(service, title, season).get((title, season)) or _empty()
+    group = _scan(service, title, season, screen=False).get((title, season)) or _empty()
     wanted = None if only is None else set(only)
+    if wanted is not None and scope == "sure":  # a card stands for every copy of its episode (see ``_merge_copies``)
+        wanted |= {c for i in group[SURE] if i["media_version_id"] in wanted for c in i["copies"]}
     ids = {i["media_version_id"] for i in group[SURE if scope == "sure" else "ready"]}
     todo = sorted(ids if wanted is None else ids & wanted, key=lambda v: (rows[v]["metadata"].get("episode") or 0, v))
     already = []

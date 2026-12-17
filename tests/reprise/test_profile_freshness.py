@@ -366,9 +366,9 @@ def approved_intro(case):
 
 @pytest.mark.parametrize(
     ("start", "end", "suggested"),
-    [(14500, 20000, True), (10000, 23500, True), (12900, 20000, False), (10000, 22999, False)],
+    [(15500, 20000, True), (10000, 25500, True), (14900, 20000, False), (10000, 24999, False)],
 )
-def test_a_new_look_suggests_a_correction_only_when_it_differs_from_the_approval_by_over_three_seconds(
+def test_a_new_look_suggests_a_correction_only_when_it_differs_from_the_approval_by_over_five_seconds(
     case, start, end, suggested
 ):
     from media_preview_generator.reprise.approvals import suggest_corrections

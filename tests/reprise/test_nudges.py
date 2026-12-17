@@ -20,7 +20,7 @@ from media_preview_generator.reprise.service import NOT_SURE_ANY_MORE
 from media_preview_generator.reprise.store import RepriseStore
 from media_preview_generator.web.routes.api_reprise_notify import create_notify_blueprint
 from tests.reprise.test_alerts import TOKEN, Clock, FakePost
-from tests.reprise.test_approvals import SURE_CREDITS, analyse, ranges_of
+from tests.reprise.test_approvals import SURE_CREDITS, analyse, every_suggestion_is_a_card, ranges_of  # noqa: F401
 from tests.reprise.test_autosend import DURATION, Lab, _marker_times
 
 SECRET = "webhook-secret-one"

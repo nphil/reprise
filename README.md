@@ -328,14 +328,24 @@ Only the kind it is sure about is replaced: sure credits leave Plex's intro exac
 
 ### Keeping Review short
 
-Review is meant to hold only what Reprise is genuinely unsure of, so you can skip it for weeks. It leaves out by itself:
+Review is meant to hold only the true edge cases, so you can skip it for weeks (162 cards became about 20 on the list it was measured on). A card is there for one of four reasons, and says which in one plain sentence:
 
-- guesses that only the AI model made (Medium or Low) and that nothing else backs: no matching picture or sound in other episodes, no chapter mark, no online database. Reprise keeps them and lists the episode again as soon as a second source agrees, or the model becomes sure. An episode with no skip is the default;
-- a suggestion nobody is sure of for a kind where **Plex has no skip at all**: the episode has no skip until Reprise becomes sure, and then the normal automatic sending applies. It is kept and looked at again on every pass;
-- a different skip when **Plex already has one of that kind**: Plex's own skip stays as it is. Reprise only asks when it has strong evidence that Plex is wrong: two or more independent sources (the comparison with other episodes counts as one; Plex's own marker is not evidence against itself) agree on a span more than 3 seconds away, Plex's skip cuts more than 3 seconds out of a scene you protected, Plex's credits are under 10 seconds or start in the first half, or Plex's intro ends in the second half. The suggestion is kept and comes back when such evidence appears or it becomes a sure match;
-- skips that Plex already serves to within 2 seconds (nobody would notice the difference);
-- a suggestion nobody is sure of that only restates a skip Reprise or you already sent and Plex still serves exactly, to within 3 seconds;
-- the sure ones it sends by itself, including every copy of an episode that has several.
+- **it covers story**: a skip Plex serves, or Reprise would send, runs over a scene of the story (Plex's credits skip over a scene, or over a scene you protected);
+- **two sources disagree with Plex**: at least two independent sources that are not the AI model (the file's chapters, an online database, the comparison with other episodes) agree on a *different* stretch than the skip Plex has;
+- **a correction of your own skip**: two or more such sources agree on a stretch more than 5 seconds from where you approved, or your skip covers story;
+- **something you kept or locked is in the way** of a skip Reprise is sure of.
+
+Everything else is kept with the episode's analysis, still visible on the episode's own page, but never put to you:
+
+- one card per episode and kind: an episode with two audio tracks or two versions is one card, and your answer applies to all its files;
+- a guess only the AI model (or one source) made on a stretch Plex already has: Plex's skip stays;
+- credits under 10 seconds and intros under 8 seconds;
+- a refinement of Plex's own skip (two or more sources that are not the AI model agree within 2 seconds, it overlaps Plex's skip by 60 percent, it is as long as the season's usual one to within 3 seconds, and no story is involved) is held while Reprise watches how often that would have matched you (see the checks below), and once that check has earned it, Reprise applies it itself;
+- a piece the comparison with other episodes confirmed that is shorter than 70 percent of what the season's own approved skips show (for example partial ending pieces); where the season's length is known an extension needs an analysis that checks the other edge, so a lone piece is only held;
+- a suggestion nobody is sure of where **Plex has no skip at all**, and a sure one Reprise sends by itself;
+- skips that Plex already serves to within 2 seconds, and a suggestion that only restates a skip Reprise or you already sent.
+
+A skip never runs into a chapter named for the story (Part A, Scene 3, Avant, Prologue, Epilogue) because of a rounding difference: an edge within 2 to 4 seconds of where such a chapter starts or ends moves onto that boundary (Summer Time Rendering S1E1: the intro ends at 6:16.9, where Part A starts, not at 6:20.5). Where the chapters read story part, then the credits (named or not), then a post-credits Epilogue or Part C, the credits are that middle stretch and not final, and Plex's own marker is only questioned over the story scene.
 
 An episode that has two copies counts once in the figure at the top of the page, which reads like **"12 items need you (down from 30 last week)"**. The most-watched shows come first (by Plex's play counts, then most recently watched), so a short look covers what matters most. Every six hours Reprise writes the figure down (it shows in **How often Reprise was right**, and `GET /api/reprise/accuracy` returns it as `queue`). If the pile grows by a quarter and at least 20 items in a week, you get one alert, "Review is filling up", which closes when it stops growing.
 
@@ -374,7 +384,7 @@ You get one alert per problem, never one per file, and a plain "fixed" message w
 
 ### Checks that only watch until they have earned it
 
-Reprise also checks its own work against the picture and the sound of the file: where the pictures cut or fade to black, where text appears or goes, where a song starts or ends. Where these disagree it asks the local vision model (see [Detection evidence and limits](#detection-evidence-and-limits)) a short question about three to five frames. It never loads the model itself, asks about at most 16 frames an episode, works on one episode at a time at low priority, and not while Plex is playing. There are six checks: the **edge check** (confirms or moves a skip's start and end), **story after the credits** (an ending with story over it is not final), the **credit-text check** (drops a credits start where no frame shows credit text), the **nightly self-audit** (suggests a correction to something you approved, never changes it), **replace my own earlier send** (watching only for now) and **ask me instead** (what it cannot decide goes to Review).
+Reprise also checks its own work against the picture and the sound of the file: where the pictures cut or fade to black, where text appears or goes, where a song starts or ends. Where these disagree it asks the local vision model (see [Detection evidence and limits](#detection-evidence-and-limits)) a short question about three to five frames. It never loads the model itself, asks about at most 16 frames an episode, works on one episode at a time at low priority, and not while Plex is playing. There are seven checks: the **exact version of Plex's skip** (applies a refinement of a skip Plex already has by itself once the record is clean), the **edge check** (confirms or moves a skip's start and end), **story after the credits** (an ending with story over it is not final), the **credit-text check** (drops a credits start where no frame shows credit text), the **nightly self-audit** (suggests a correction to something you approved, never changes it), **replace my own earlier send** (watching only for now) and **ask me instead** (what it cannot decide goes to Review).
 
 Each check starts by **watching only**: it writes down what it would have done next to what Reprise did, and changes nothing in Plex or in your approvals. **How often Reprise was right** on the **To approve** page shows where each one stands: *Watching N/30*, *Ready*, *On*, *Kept off* or *Turned itself off*. After at least 30 episodes over at least 7 days in which the check agreed with what you decided and was never wrong, Reprise sends **one** phone alert with a **Keep it off** button and turns the check on by itself a day later. You never have to remember to switch anything on; the same panel has **Turn it on** and **Keep it off** if you want to decide sooner. A check that is on and then produces a send you correct or undo goes back to watching by itself and tells you once.
 

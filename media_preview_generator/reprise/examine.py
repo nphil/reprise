@@ -31,11 +31,12 @@ from . import (
     publishing,
     refine,
     replay,
+    reviewrules,
     shadow,
     truthcases,
 )
 from .eyes import Eyes
-from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, TEXT_VETO
+from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, SAME_SEGMENT, TEXT_VETO
 
 LOGIC = "self-reliance-2"
 PASS_GAP_S = 60  # an episode is looked at at most this often
@@ -233,6 +234,48 @@ def replace_finding(kind: str, own: tuple[int, int], checked: list[Finding]) -> 
     return Finding(REPLACE, kind, would, {"span": list(own), "how": "sent"}, True)
 
 
+def refine_finding(
+    case: replay.Case, kind: str, answer: replay.Answer, owned: Mapping[str, Sequence[Sequence[int]]] | None
+) -> Finding | None:
+    """What the ability that makes Plex's own skip exact would do for ``kind``: the answer, when it only refines the
+    skip Plex has on the same stretch (``reviewrules.is_refinement``). The sources are the online databases and the
+    file's chapters; the AI model is not one of them, and its single label never decides it. Nothing for an episode
+    where Plex has no skip of the kind or the owner's scenes are involved."""
+    marker = next((w for w in case.plex if w["kind"] == kind), None)
+    if marker is None or not case.chapters and not case.online:
+        return None
+    sources = [(w["start_ms"], w["end_ms"]) for w in case.online if w["kind"] == kind]
+    mark = chapters.layout(_marks(case), case.duration_ms).get(kind)
+    if mark is not None:
+        sources.append((mark.start_ms, mark.end_ms))
+    span = (marker["start_ms"], min(marker["end_ms"], case.duration_ms))
+    keeps = [
+        (r["start_ms"], r["end_ms"])
+        for r in case.ranges
+        if r.get("action") == "keep"
+        and (r.get("origin") == "manual" or r.get("review_status", "proposed") != "proposed")
+    ]
+    proposal = reviewrules.Proposal(
+        kind,
+        answer.start_ms,
+        answer.end_ms,
+        case.duration_ms,
+        sure=answer.sure,
+        ai_only=answer.basis == "vision",
+        sources=tuple(sources),
+        story=sum(max(0, min(span[1], b) - max(span[0], a)) for a, b in keeps) > replay.NEAR_MS,
+        marker=span,
+        season_ms=tuple(e - s for s, e, _ in (owned or {}).get(kind, ())),
+    )
+    if not reviewrules.is_refinement(proposal):
+        return None
+    return Finding(SAME_SEGMENT, kind, {"span": answer.span()}, {"span": list(span), "how": "plex"}, True)
+
+
+def _marks(case: replay.Case):
+    return tuple((str(t), int(a), int(b)) for t, a, b in case.chapters)
+
+
 def findings(
     case: replay.Case,
     answers: dict[str, replay.Answer],
@@ -262,6 +305,9 @@ def findings(
             replacement = replace_finding(kind, own[kind], edges)
             if replacement is not None:
                 found.append(replacement)
+        refine = refine_finding(case, kind, answer, owned)
+        if refine is not None:
+            found.append(refine)
         story = story_finding(kind, answer.span(), answer.how, case.chapters, case.duration_ms, eyes)
         if story is not None:
             found.append(story)

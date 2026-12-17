@@ -73,6 +73,7 @@
 .ap-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--lu-space-2) var(--lu-space-4); }
 .ap-badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lu-space-2); }
 .ap-reason { max-width: 68ch; }
+.ap-why { max-width: 68ch; font-weight: 600; }
 .ap-boundary-controls, .ap-edge-editor, .ap-freeseek { display: grid; min-width: 0; gap: var(--lu-space-3); }
 .ap-boundary-controls .lu-seg { justify-self: start; }
 .ap-boundary-controls :is(.lu-seg button, .lu-btn) { min-height: 44px; }

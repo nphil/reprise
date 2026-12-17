@@ -10,7 +10,7 @@ from flask import Flask
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
-from media_preview_generator.reprise import approvals, localvision, plexbackup
+from media_preview_generator.reprise import approvals, localvision, plexbackup, reviewrules
 from media_preview_generator.reprise.analysis import with_local_model
 from media_preview_generator.reprise.autosend import QueuedSender
 from media_preview_generator.reprise.models import AnalysisDraft, ReviewRefused
@@ -55,6 +55,27 @@ def lab(tmp_path, monkeypatch):
     yield app
     if not app.marker._closed:
         app.marker.close()
+
+
+@pytest.fixture(autouse=True)
+def every_suggestion_is_a_card(request, monkeypatch):
+    """The tests here are about what a card does (decide, undo, send, count, cache), so every sure suggestion and every one
+    where Plex has a skip is a card. Which suggestions are kept quiet is ``reviewrules`` and is tested in
+    ``test_review_rules``; a test of that names itself in ``REAL_RULES``."""
+    if request.node.originalname in REAL_RULES:
+        return
+    monkeypatch.setattr(
+        approvals.reviewrules,
+        "screen",
+        lambda p: reviewrules.Verdict(p.sure or p.marker is not None, reviewrules.DIFFERENT),
+    )
+
+
+REAL_RULES = {
+    "test_a_suggestion_plex_already_has_is_nothing_to_look_at_and_neither_is_one_it_has_a_different_skip_for",
+    "test_a_scene_only_the_analysis_could_not_confirm_is_not_a_reason_to_question_plex",
+    "test_an_unsure_suggestion_far_from_what_was_sent_is_still_not_a_question_while_plex_serves_what_was_sent",
+}
 
 
 def verdict(kind, start, end, confidence):
@@ -235,8 +256,8 @@ def test_a_suggestion_plex_already_has_is_nothing_to_look_at_and_neither_is_one_
 
     plan = approvals.season_plan(lab.service, "Community", 1)
 
-    assert [(i["episode"], i["change"]) for i in plan["needs"]] == [(4, "moved")]
-    assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
+    assert plan["needs"] == []  # one source and a skip of Plex's on the same stretch: Plex's own skip stays
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE
     assert approvals._scan(lab.service, plex=False)  # kept: nothing was taken out of the analysis
     assert all("_support" not in i for g in approvals._scan(lab.service).values() for i in g["needs"])
 
@@ -285,29 +306,6 @@ def test_plexs_own_skip_is_questioned_when_it_breaks_what_reprise_would_never_se
         (2, "credits"),
         (3, "credits"),
     }
-
-
-@pytest.mark.parametrize(
-    ("support", "keeps", "plex", "strong"),
-    [
-        (1, [], (9_000, 24_000), False),  # one source and Plex's own skip: Plex stays
-        (2, [], (9_000, 24_000), True),  # two independent sources agree and Plex is 4 s off
-        (2, [], (6_000, 22_000), False),  # two sources, but only 2 s off
-        (1, [(12_000, 19_000)], (9_000, 24_000), True),  # Plex cuts 7 s out of a scene the owner protected
-        (1, [(12_000, 14_000)], (9_000, 24_000), False),  # 2 s of it is within the tolerance
-    ],
-)
-def test_what_counts_as_strong_evidence_against_a_skip_plex_serves(support, keeps, plex, strong):
-    item = {
-        "kind": "intro",
-        "duration_ms": DURATION,
-        "start_ms": 5_000,
-        "end_ms": 20_000,
-        "_support": support,
-        "_keeps": keeps,
-    }
-
-    assert approvals._contradicts(item, {"start_ms": plex[0], "end_ms": plex[1]}) is strong
 
 
 def test_a_scene_only_the_analysis_could_not_confirm_is_not_a_reason_to_question_plex(lab):
@@ -371,7 +369,23 @@ def test_the_two_copies_of_an_episode_are_one_item_to_decide(lab):
 
     totals = approvals.queue(lab.service)["totals"]
 
-    assert (totals["needs"], totals["items"]) == (3, 2)
+    assert (totals["needs"], totals["items"]) == (2, 2)  # one card for the episode, whichever copy it is on
+
+
+def test_deciding_the_one_card_of_an_episode_decides_every_copy_and_its_undo_takes_them_all_back(lab):
+    first = lab.episode(1)
+    second = lab.copy_of(first)
+    analyse(lab, first, SURE_INTRO)
+    analyse(lab, second, SURE_INTRO)
+    [card] = approvals.season_plan(lab.service, "Community", 1)["sure"]
+
+    done = approvals.decide(
+        lab.service, card["media_version_id"], card["revision"], "intro", "skip", start_ms=5_000, end_ms=20_000
+    )
+
+    assert len(owner_spans(lab, first)) == 1 and len(owner_spans(lab, second)) == 1
+    approvals.decide(lab.service, card["media_version_id"], done["revision"], **done["undo"])
+    assert owner_spans(lab, first) == [] and owner_spans(lab, second) == []
 
 
 def test_the_most_watched_show_comes_first_whatever_else_waits(lab):
@@ -603,7 +617,7 @@ def test_an_episode_with_two_copies_in_plex_is_approved_and_sent_on_both_togethe
     done = approvals.send(lab.service, "Community", 1, "sure")
 
     assert [a["label"] for a in done["approved"]] == ["S01E01", "S01E01"]
-    assert len(done["sent"]) == 1 and len(done["already"]) == 1 and done["failed"] == []  # Plex has one set for both
+    assert len(done["sent"]) == 1 and done["already"] == [] and done["failed"] == []  # Plex has one set for both
     assert _marker_times(lab.plex, "intro") == [(5_000, 20_000)]
     assert len(owner_spans(lab, first)) == 1 and len(owner_spans(lab, second)) == 1
 
@@ -1128,6 +1142,19 @@ def test_approving_a_story_item_sends_plex_the_one_credits_skip_and_the_one_over
 
     assert [s["label"] for s in done["sent"]] == ["S01E01"] and done["failed"] == []
     assert served_credits(lab) == [(80_000, DURATION)]
+
+
+def test_credits_the_owner_ends_within_two_seconds_of_the_file_end_go_out_as_the_final_credits(lab):
+    ep = story_episode(lab)
+    plex_holds_credits(lab, (30_000, 40_000), (80_000, DURATION))
+    flag_story(lab, ep)
+
+    approvals.decide(lab.service, ep.vid, lab.revision(ep), "credits", "skip", start_ms=80_000, end_ms=DURATION - 1_200)
+    done = approvals.send(lab.service, "Community", 1, "approved")
+
+    assert [s["label"] for s in done["sent"]] == ["S01E01"] and done["failed"] == []
+    assert served_credits(lab) == [(80_000, DURATION)]  # Plex holds them to the end, replacing both of its own
+    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, ep)] == [(80_000, DURATION)]
 
 
 def test_keeping_plexs_skip_leaves_both_credits_skips_in_plex_and_nothing_is_sent(lab):

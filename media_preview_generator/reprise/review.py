@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from .models import ORIGIN_PLEX, NothingToPublish, PublicationRefused, is_owner_span
-from .policy import blocked_sentence, clock, owner_blockers, span_limit
+from .policy import blocked_sentence, clock, final_credits_end, owner_blockers, span_limit
 
 
 def reject_legacy_publication() -> None:
@@ -64,7 +64,7 @@ def plex_projection(result, identity, eligible, plex_now=None):
         """Whether Reprise would write this range to Plex: an owner span unless Plex has exactly it already, and any
         other skip unless it is Plex's own or the owner's span replaced its kind."""
         if is_owner_span(r):
-            return (r.kind, r.start_ms, r.end_ms) not in plex_now
+            return (r.kind, r.start_ms, final_credits_end(r.kind, r.end_ms, identity.duration_ms, True)) not in plex_now
         return r.origin != ORIGIN_PLEX and r.kind not in owned
 
     approved = sorted(
@@ -101,6 +101,9 @@ def plex_projection(result, identity, eligible, plex_now=None):
             raise ValueError(limit)
         if identity.audio_stream_id not in item.audio_stream_ids:
             raise ValueError("You haven't reviewed this audio track yet")
+        item = replace(
+            item, end_ms=final_credits_end(item.kind, item.end_ms, identity.duration_ms, is_owner_span(item))
+        )
         if joins:
             merged[-1] = replace(merged[-1], end_ms=item.end_ms)
         else:

@@ -448,11 +448,34 @@ def create_reprise_blueprint(service):
     def approvals_decide():
         """Skip (at the shown or a moved time), keep or restore one suggestion; every answer carries its own undo."""
         data = _body(
-            {"media_version_id", "expected_revision", "kind", "decision", "start_ms", "end_ms", "span_id", "range_ids"},
+            {
+                "media_version_id",
+                "expected_revision",
+                "kind",
+                "decision",
+                "start_ms",
+                "end_ms",
+                "span_id",
+                "range_ids",
+                "copies",
+            },
             {"media_version_id", "expected_revision", "kind", "decision"},
         )
         revision = data["expected_revision"]
         ranges = data.get("range_ids", [])
+        copies = data.get("copies")
+        if copies is not None and (
+            not isinstance(copies, list)
+            or any(
+                not isinstance(c, dict)
+                or not isinstance(c.get("media_version_id"), str)
+                or not isinstance(c.get("span_id"), str | None)
+                or not isinstance(c.get("range_ids", []), list)
+                or any(not isinstance(i, str) for i in c.get("range_ids", []))
+                for c in copies
+            )
+        ):
+            raise ValueError("Invalid request")
         if (
             not isinstance(data["media_version_id"], str)
             or type(revision) is not int
@@ -474,6 +497,7 @@ def create_reprise_blueprint(service):
                     end_ms=data.get("end_ms"),
                     span_id=data.get("span_id"),
                     range_ids=ranges,
+                    copies=copies if data["decision"] == "restore" else None,
                 )
             )
         )

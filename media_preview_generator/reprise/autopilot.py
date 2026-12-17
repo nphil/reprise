@@ -31,7 +31,7 @@ from loguru import logger
 from ..shutdown import is_shutting_down
 from . import autosend, consensus, creditveto, recovery
 from .alerts import Alerts
-from .autosend import AutoSender, LocalModelSender, QueuedSender, label_of
+from .autosend import AutoSender, LocalModelSender, QueuedSender, RefineSender, label_of
 from .autostate import AutopilotState, Concerns
 from .examine import SelfReliance
 from .learning import Learner
@@ -52,7 +52,7 @@ from .playback import (
 )
 from .queuewatch import QueueWatch
 from .service import AUTOPILOT_BACKFILL_SOURCE, AUTOPILOT_SOURCES
-from .shadow import PROMOTE_AFTER_S, Shadow
+from .shadow import PROMOTE_AFTER_S, SAME_SEGMENT, Shadow
 from .storyunder import StoryUnder
 
 SETTING_AUTO_SEND = "reprise_auto_send"
@@ -233,6 +233,18 @@ class Autopilot:
             self.state,
             config_dir=config_dir,
             kinds=self._local_kinds,
+            clock=clock,
+            backup=backup,
+            hold=lambda: self.playback.send_hold(),
+        )
+        self.refine_sender = RefineSender(
+            service,
+            self.concerns,
+            self.state,
+            config_dir=config_dir,
+            kinds=self._local_kinds,
+            acting=lambda: self.shadow.acting(SAME_SEGMENT),
+            record=lambda: self.shadow,
             clock=clock,
             backup=backup,
             hold=lambda: self.playback.send_hold(),
@@ -447,6 +459,7 @@ class Autopilot:
             self._step("planning the backfill", self._backfill_if_due, now)
             self._step("sending sure matches to Plex", self.sender.sweep, now)
             self._step("sending the local model's high-confidence skips to Plex", self.local_sender.sweep, now)
+            self._step("making Plex's own skips exact where sources agree", self.refine_sender.sweep, now)
             self._step("sending the skips you approved that could not be sent before", self.queued_sender.sweep, now)
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)

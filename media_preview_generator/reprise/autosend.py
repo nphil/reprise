@@ -97,6 +97,7 @@ def _attempts_ddl(table):
 
 _ATTEMPTS_TABLE = "reprise_autopilot_attempts"
 _LOCAL_ATTEMPTS_TABLE = "reprise_autopilot_local_attempts"
+_REFINE_ATTEMPTS_TABLE = "reprise_autopilot_refine_attempts"
 
 
 def _is_sure(item, decided):
@@ -928,13 +929,14 @@ class LocalModelSender(AutoSender):
         """The kinds that may be sent now: what the owner switched on, and never an intro while those are not safe."""
         return tuple(kind for kind in self._kinds() if kind == "credits" or INTRO_AUTOSEND_SAFE)
 
+    def _picks(self, version_id, result, bindings, kinds):
+        """``({kind: [pick]}, notes)``: what this sender may send of this result."""
+        return local_runs(result, kinds, self.service.store.owner_decided_ids(version_id), self._duration(version_id))
+
     def _runs(self, version_id, result, bindings, meta):
         paused = _paused(self.service, bindings, meta)
-        picks, notes = local_runs(
-            result,
-            tuple(kind for kind in self.offered() if kind not in paused),
-            self.service.store.owner_decided_ids(version_id),
-            self._duration(version_id),
+        picks, notes = self._picks(
+            version_id, result, bindings, tuple(kind for kind in self.offered() if kind not in paused)
         )
         if paused and not picks:
             notes.append(consensus.PAUSED_NOTE)
@@ -1050,6 +1052,120 @@ class LocalModelSender(AutoSender):
         # A failure told about this episode earlier is over: Plex has the skip.
         self.concerns.resolve(f"{LOCAL_FAILED_KEY}:{version_id}", f"Plex already has the skip for {label}.")
         return outcome
+
+
+def refine_picks(service, version_id, result, bindings, kinds, duration_ms, decided):
+    """``({kind: [pick]}, notes)`` of the skips of Plex's that sources which are not the AI model agree on a more exact
+    version of (see ``reviewrules.is_refinement``), for the ability that sends them by itself. Nothing for a kind the
+    owner decided anything about, for Plex's marker when Reprise itself sent it earlier, or where a scene the owner
+    protects or a story flag is involved."""
+    from . import approvals, reviewrules
+    from .consensus import SOURCE_NAME as CROSS_CHECK
+    from .models import ORIGIN_PLEX
+    from .policy import owner_blockers, protects
+
+    store = service.store
+    picks, notes = {}, []
+    approved = [r for r in result.ranges if r.action == "skip" and r.review_status == "approved"]
+    if any(not _automatic(r, decided) for r in approved):
+        return {}, ["You already approved something in it, so sending it is up to you."]
+    flagged = {f["kind"] for f in store.story_under_open([version_id]).get(version_id, ())}
+    written = store.written_spans_by_episode([version_id]).get(version_id, ())
+    checks = {e.id: e.metrics["consensus"] for e in result.evidence if e.metrics.get("consensus")}
+    keeps = [
+        (r.start_ms, r.end_ms)
+        for r in result.ranges
+        if r.action == "keep" and r.review_status != "rejected" and approvals._protected(r)
+    ]
+    identity, server, meta = bindings[0]
+    owned = store.owned_answers(patterns.show_of(server, meta), meta.get("season"), version_id)
+    for kind in kinds:
+        marker = next(
+            (r for r in result.ranges if r.origin == ORIGIN_PLEX and r.action == "skip" and r.kind == kind), None
+        )
+        best = next(
+            (
+                r
+                for r in result.ranges
+                if r.kind == kind
+                and r.action == "skip"
+                and r.review_status == "proposed"
+                and r.suggested_by == (CROSS_CHECK,)
+            ),
+            None,
+        )
+        if marker is None or best is None or kind in flagged:
+            continue
+        if any(r.kind == kind and (r.review_status == "rejected" or is_owner_span(r)) for r in result.ranges):
+            notes.append(f"You set or turned down the {kind} yourself, so it is up to you.")
+            continue
+        check = next((checks[e] for e in best.evidence_ids if e in checks), {})
+        mark = (marker.start_ms, min(marker.end_ms, duration_ms) if duration_ms else marker.end_ms)
+        own = any(k == kind and abs(a - mark[0]) <= 3000 and abs(b - mark[1]) <= 3000 for k, a, b in written)
+        proposal = reviewrules.Proposal(
+            kind,
+            best.start_ms,
+            best.end_ms,
+            duration_ms,
+            sure=False,
+            ai_only=False,
+            compared_only=False,
+            sources=tuple(approvals._independent(best, check)),
+            story=approvals._overlapping(*mark, keeps) > 3000,
+            blocked=bool(owner_blockers(result.ranges, best)),
+            marker=mark,
+            own_marker=own,
+            season_ms=tuple(e - s for s, e, _ in owned.get(kind, ())),
+        )
+        if not reviewrules.is_refinement(proposal):
+            continue
+        if why := credits_rules.automatic_problem(kind, *_span(best), duration_ms):
+            notes.append(why)
+        elif any(
+            protects(r) and _meets(r.start_ms, r.end_ms, *_span(best)) for r in result.ranges if r.action == "keep"
+        ):
+            notes.append(f"Something is kept inside the {kind}, so it needs your approval.")
+        else:
+            picks[kind] = [best]
+    return picks, notes
+
+
+class RefineSender(LocalModelSender):
+    """Once the ability ``same_segment_refine`` (see ``shadow``) is on, makes the exact skip the cross-check found out of
+    Plex's own skip on the same stretch, the way ``LocalModelSender`` does for the local model's. It only looks while the
+    ability acts; nothing is ever sent while it only watches."""
+
+    TABLE = _REFINE_ATTEMPTS_TABLE
+
+    def __init__(
+        self, service, concerns, state, *, config_dir, kinds, acting, record, clock=time.time, backup=None, hold=None
+    ):
+        self._acting, self._record_of = acting, record
+        super().__init__(
+            service, concerns, state, config_dir=config_dir, kinds=kinds, clock=clock, backup=backup, hold=hold
+        )
+
+    def offered(self):
+        return super().offered() if self._acting() else ()
+
+    def _picks(self, version_id, result, bindings, kinds):
+        return refine_picks(
+            self.service,
+            version_id,
+            result,
+            bindings,
+            kinds,
+            self._duration(version_id),
+            self.service.store.owner_decided_ids(version_id),
+        )
+
+    def _sent(self, version_id, revision, new_revision, change_id, ids, now):
+        from .shadow import SAME_SEGMENT
+
+        super()._sent(version_id, revision, new_revision, change_id, ids, now)
+        result = self.service.store.get_result(version_id)
+        for kind in {r.kind for r in (result.ranges if result else ()) if r.id in ids}:
+            self._record_of().mark_acted(SAME_SEGMENT, version_id, kind)
 
 
 # ── approvals the owner made that could not be sent yet ──────────────────────────────────────────────────────────

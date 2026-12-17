@@ -10,12 +10,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from . import consensus, policy, replay
+from . import consensus, policy, replay, reviewrules
 
-RULE = "corrections-1"  # changes whenever the rule below does: the saved cases are looked at again with the new one
+RULE = "corrections-2"  # changes whenever the rule below does: the saved cases are looked at again with the new one
 STRONG_SOURCES = 2  # independent sources that must agree on the other span
 AGREE_MS = consensus.SAME_MS  # ... within this at both ends
-DIFFERS_MS = replay.NEAR_MS  # an edge must be farther than this from the approval for the proposal to be worth showing
+DIFFERS_MS = (
+    reviewrules.OWNER_EDGE_MS
+)  # an edge must be farther than this from the approval for the proposal to be worth showing
+MANUAL_PREFIX = "A correction was suggested for"  # how the reason of a hand-made one starts
+STORY_NOTE = "The skip you approved runs over a scene of the story."  # ... unless the approval runs over story
 MANUAL_DIFFERS_MS = consensus.SAME_MS  # a hand-made one must differ by more than a second at an edge
 KINDS = ("intro", "credits")
 
@@ -23,13 +27,13 @@ KINDS = ("intro", "credits")
 class Proposal:
     """One correction proposed for an approved skip: ``kind`` should run ``start_ms`` to ``end_ms``."""
 
-    __slots__ = ("kind", "start_ms", "end_ms", "names")
+    __slots__ = ("kind", "start_ms", "end_ms", "names", "story")
 
-    def __init__(self, kind: str, start_ms: int, end_ms: int, names: tuple[str, ...]):
-        self.kind, self.start_ms, self.end_ms, self.names = kind, start_ms, end_ms, names
+    def __init__(self, kind: str, start_ms: int, end_ms: int, names: tuple[str, ...], story: bool = False):
+        self.kind, self.start_ms, self.end_ms, self.names, self.story = kind, start_ms, end_ms, names, story
 
     def __repr__(self):
-        return f"Proposal({self.kind}, {self.start_ms}, {self.end_ms}, {self.names})"
+        return f"Proposal({self.kind}, {self.start_ms}, {self.end_ms}, {self.names}, story={self.story})"
 
 
 def clock(ms: int) -> str:
@@ -57,19 +61,22 @@ def _change(approved: tuple[int, int], proposed: tuple[int, int]) -> str:
     return " and ".join(moves) if moves else "differs slightly"
 
 
-def reason(kind: str, approved: tuple[int, int], proposed: tuple[int, int], names: Sequence[str]) -> str:
-    """The plain sentence that says who disagrees with the approval and how."""
+def reason(
+    kind: str, approved: tuple[int, int], proposed: tuple[int, int], names: Sequence[str], story: bool = False
+) -> str:
+    """The plain sentence that says who disagrees with the approval and how (and that it runs over story)."""
     what = "the intro" if kind == "intro" else "the credits"
-    return (
+    text = (
         f"{_names(names)} agree {what} runs {clock(proposed[0])} to {clock(proposed[1])}. "
         f"You approved {clock(approved[0])} to {clock(approved[1])}; their version {_change(approved, proposed)}."
     )
+    return f"{text} {STORY_NOTE}" if story else text
 
 
 def manual_reason(kind: str, approved: tuple[int, int], proposed: tuple[int, int], note: str | None) -> str:
     what = "the intro" if kind == "intro" else "the credits"
     text = (
-        f"A correction was suggested for {what}: {clock(proposed[0])} to {clock(proposed[1])}. "
+        f"{MANUAL_PREFIX} {what}: {clock(proposed[0])} to {clock(proposed[1])}. "
         f"You approved {clock(approved[0])} to {clock(approved[1])}; the suggestion {_change(approved, proposed)}."
     )
     return f"{text} {note.strip()}" if note and note.strip() else text
@@ -121,7 +128,7 @@ def _proposal(case, kind, truth, layout, plex, online, ranges, evidence) -> Prop
     best: list[consensus.Source] = []
     for candidate in spans:
         cluster = [s for s in spans if _same(s, candidate)]
-        if len({s.name for s in cluster}) >= STRONG_SOURCES and len(cluster) > len(best):
+        if len({s.name for s in cluster if s.role != consensus.VISION}) >= STRONG_SOURCES and len(cluster) > len(best):
             best = cluster
     if not best:
         return None
@@ -132,11 +139,14 @@ def _proposal(case, kind, truth, layout, plex, online, ranges, evidence) -> Prop
         return None
     if consensus.disputed(start, end, heard.confirmed, ()):
         return None
-    if max(abs(e) for e in replay.edge_errors(duration, truth, (start, end))) <= DIFFERS_MS:
+    over_story = story is not None and truth[1] > story + replay.STORY_MS  # the approval itself runs over story
+    if not over_story and max(abs(e) for e in replay.edge_errors(duration, truth, (start, end))) <= DIFFERS_MS:
+        return None
+    if over_story and max(abs(e) for e in replay.edge_errors(duration, truth, (start, end))) <= MANUAL_DIFFERS_MS:
         return None
     if policy.span_limit(kind, start, end, duration, owner=True):
         return None
-    return Proposal(kind, start, end, tuple(dict.fromkeys(s.name for s in best)))
+    return Proposal(kind, start, end, tuple(dict.fromkeys(s.name for s in best)), over_story)
 
 
 def _same(a, b) -> bool:

@@ -82,9 +82,51 @@ _AFTER_CREDITS = re.compile(
 )
 
 
+# A chapter named like a part of the story: "Part A", "Part 02", "Scene 3", "Avant", "Prologue", "Epilogue" ...
+_STORY = re.compile(
+    r"^\W*(part|act|scene|avant|prologue|epilogue|cold[\W_]*open|coda|aftermath|stinger|tag|post[\W_]*credits?"
+    r"|after[\W_]*credits?|bonus[\W_]*scene|main[\W_]*story)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+# What a release calls a chapter it did not name: "Chapter 3", "Untitled", nothing at all.
+_GENERIC = re.compile(r"^(chapter|chap|kapitel|capitulo|capítulo|chapitre|track|untitled|unnamed|chpt)?$")
+GAP_MIN_MS = 10_000  # a stretch between two story chapters is credits only from this long ...
+GAP_MAX_MS = 300_000  # ... to this long
+POST_CREDITS_FROM = 0.8  # a post-credits chapter starts in the last fifth of the file
+
+
 def _key(title: str) -> str:
     """A chapter title reduced to its letters, lower case, without a trailing number ("Ending 2" is "ending")."""
     return re.sub(r"[\W_]", "", title.casefold()).rstrip("0123456789")
+
+
+def is_story_title(title: str) -> bool:
+    """Whether the chapter is named like a part of the story (Part A, Scene 3, Avant, Prologue, Epilogue ...)."""
+    return bool(_STORY.match(title))
+
+
+def is_named(title: str) -> bool:
+    """Whether the release gave the chapter a name of its own (not empty and not "Chapter 3")."""
+    return not _GENERIC.match(_key(title))
+
+
+def credits_gap(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> tuple[int, int] | None:
+    """``(start_ms, end_ms)`` of the credits that lie between a story chapter and a post-credits story chapter: the stretch
+    from the end of the last story chapter before them to the start of the story chapter that follows (an Epilogue, a
+    Part C), whether the release gave it a chapter of its own (unnamed, or named like credits) or left it as a gap. None
+    unless the chapters read exactly so: story, then only unnamed, credits-named or preview chapters for
+    :data:`GAP_MIN_MS` to :data:`GAP_MAX_MS`, then a story chapter that starts in the last fifth of the file."""
+    story = [(i, s, e) for i, (title, s, e) in enumerate(chapters) if is_story_title(title)]
+    for (i, _, end), (j, start, _) in reversed(list(zip(story, story[1:], strict=False))):
+        between = chapters[i + 1 : j]
+        if (
+            GAP_MIN_MS <= start - end <= GAP_MAX_MS
+            and duration_ms > 0
+            and start >= POST_CREDITS_FROM * duration_ms
+            and all(not is_named(t) or _key(t) in _CREDITS or _AFTER_CREDITS.match(_key(t)) for t, _, _ in between)
+        ):
+            return end, start
+    return None
 
 
 def read(ffprobe: str, path: str) -> list[tuple[str, int, int]]:
@@ -158,6 +200,8 @@ def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[s
             stop = duration_ms
         if 0 <= start < stop <= duration_ms:
             found[kind] = Mark(start, stop, end - start, end, follows)
+    if "credits" not in found and (gap := credits_gap(chapters, duration_ms)) is not None:
+        found["credits"] = Mark(gap[0], gap[1], gap[1] - gap[0], gap[1], "story")
     return found
 
 

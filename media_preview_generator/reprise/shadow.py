@@ -32,6 +32,7 @@ from .replay import EXACT_MS, NEAR_MS, STORY_MS, edge_errors
 # ── the abilities ───────────────────────────────────────────────────────────────────────────────────────────────
 
 BOUNDARY = "boundary_refine"
+SAME_SEGMENT = "same_segment_refine"
 POST_CREDITS = "post_credits_story"
 TEXT_VETO = "credits_text_veto"
 AUDIT = "nightly_audit"
@@ -57,6 +58,13 @@ CAPABILITIES: dict[str, Capability] = {
             "Edge check",
             "checks each skip's edges against the picture and the sound, and asks the local model only where they disagree",
             True,
+        ),
+        Capability(
+            SAME_SEGMENT,
+            "Exact version of Plex's skip",
+            "makes the exact skip out of a skip Plex already has on the same stretch when sources that are not the AI "
+            "model agree on a more exact one of the usual length, instead of asking you",
+            False,
         ),
         Capability(
             POST_CREDITS,
@@ -153,7 +161,7 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     """How one written-down decision of ability ``name`` compares with the owner's answer ``truth`` (``[start, end]`` of
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
-    if name in (BOUNDARY, REPLACE):
+    if name in (BOUNDARY, REPLACE, SAME_SEGMENT):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == POST_CREDITS:
         if would["final"]:

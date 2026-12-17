@@ -539,7 +539,6 @@ def test_the_two_exact_skips_cannot_overlap(lab):
         ("intro", 90_000, 98_000, LAST_TWO_SECONDS),
         ("intro", 10_000, 99_000, LAST_TWO_SECONDS),
         ("intro", 10_000, 100_000, LAST_TWO_SECONDS),
-        ("credits", 80_000, 99_999, LAST_TWO_SECONDS),
         ("credits", 1_999, 50_000, CREDITS_START),
         ("intro", 10_000, 100_001, OUTSIDE_THE_FILE),
         ("intro", 20_000, 20_000, OUTSIDE_THE_FILE),
