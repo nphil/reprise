@@ -25,9 +25,7 @@ def span_limit(
     projected safely, and a credits skip cannot start in the first two. The one exception is a credits skip the owner
     set to run to the file's end, or to within two seconds of it: Plex holds that exactly, as its final credits marker
     (``final_credits_end`` is where it ends)."""
-    final_credits = (
-        owner and kind == "credits" and duration_ms - OWNER_TAIL_MS < end_ms <= duration_ms and not terminal
-    )
+    final_credits = owner and kind == "credits" and duration_ms - OWNER_TAIL_MS < end_ms <= duration_ms and not terminal
     if not final_credits and (terminal or end_ms >= duration_ms - END_MARGIN_MS):
         return "Plex can't safely skip the last two seconds of an episode"
     if kind == "credits" and start_ms < END_MARGIN_MS:
