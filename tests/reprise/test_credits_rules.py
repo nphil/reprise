@@ -195,3 +195,20 @@ def test_a_chapter_named_credits_in_the_opening_is_not_the_ending():
     # a real ending later in the same file is the ending
     both = [*KS_CHAPTERS[:2], ("Chapter 2", 47006, 3593356), ("Credits", 3593356, KS_E7_END)]
     assert chapters.layout(both, KS_E7_END)["credits"].start_ms == 3593356
+
+
+# Atlanta S2E8 (F7): the ending runs to the end of the file; its last chapter is only numbered ("Scene 2") and shows the
+# Georgia film logo, the production card and the FX logo
+ATLANTA_END = 1_636_639
+ATLANTA_CHAPTERS = [("Scene 1", 0, 1_578_700), ("Credits", 1_578_700, 1_617_530), ("Scene 2", 1_617_530, ATLANTA_END)]
+
+
+def test_a_chapter_that_is_only_numbered_after_the_ending_does_not_stop_the_owners_approved_credits():
+    spans = [(1_575_144, ATLANTA_END)]
+    assert [p.code for p in credits_rules.problems(spans, ATLANTA_END, ATLANTA_CHAPTERS)] != []  # automatic: strict
+    assert credits_rules.problems(spans, ATLANTA_END, ATLANTA_CHAPTERS, owner_confirmed=True) == []
+
+
+def test_an_epilogue_after_the_ending_still_stops_the_owners_credits():
+    marks = [("Part 1", 0, 1_578_700), ("Credits", 1_578_700, 1_617_530), ("Epilogue", 1_617_530, ATLANTA_END)]
+    assert credits_rules.problems([(1_575_144, ATLANTA_END)], ATLANTA_END, marks, owner_confirmed=True) != []

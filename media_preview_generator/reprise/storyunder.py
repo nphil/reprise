@@ -10,7 +10,9 @@ Two cases, each with its own test:
   does. A chapter name alone proves nothing: a "Scene 2" chapter after the ending is often a studio logo.
 * **A marker that stops before the end of the file.** Frames from inside it are shown to the local model, and the marker
   is said to cover story when ``NEED`` of the ``FRAMES`` show a scene of the story with no words on the picture (credits
-  have names, titles and logos on screen).
+  have names, titles and logos on screen). The model calls an ending's animation story, so that is never enough: the
+  same pictures at the same offset in other episodes of the season (``repeats``) prove it is the opening or ending, and
+  story never repeats from one episode to the next.
 
 The check reads a few seconds of picture, sound and frames of one episode at a time, in the background, only while
 nobody is watching Plex and processing is not paused. What it found is saved (``RepriseStore.save_story_under``) and the
@@ -27,6 +29,7 @@ from dataclasses import dataclass
 from loguru import logger
 
 from . import chapters, consensus, localvision, postcredits, refine
+from . import visionmatch as vm
 from .eyes import Eyes, OutOfBudget
 
 PASS_GAP_S = 60  # one episode is checked at most this often
@@ -36,6 +39,11 @@ LATE_MS = 3_000  # story must start this much after the marker does for the mark
 FRAMES = 3  # frames inside a marker that stops before the end of the file ...
 NEED = 2  # ... and how many of them must show the story
 SPOTS = (20, 50, 80)  # where in the marker (percent of its length) the frames are taken
+REPEAT_SLACK_MS = 1500  # the same picture may sit this much earlier or later in another episode
+REPEAT_OTHERS = 3  # other episodes of the season looked at ...
+REPEAT_NEED = 2  # ... of which this many must show the same pictures
+STORY_BASIS = "picture, not repeated in the season"  # what a marker found to cover story by picture is saved with
+OLD_BASIS = "picture"  # saved before the repeat check existed: looked at again once
 
 
 @dataclass(frozen=True)
@@ -56,7 +64,44 @@ def runs_to_end(end_ms: int, duration_ms: int) -> bool:
     return end_ms >= duration_ms - consensus.END_SNAP_MS
 
 
-def check(marker: tuple[int, int], duration_ms: int, marks: Sequence[Sequence], eyes: Eyes) -> Check | None:
+def _alike(mine: vm.Frames, theirs: vm.Frames) -> bool:
+    """Whether at least half of the picture frames of ``mine`` (the plain ones, black cards and fades, say nothing) have
+    the same picture among ``theirs``."""
+    keep = ~mine.flat
+    if not keep.any() or len(theirs) == 0:
+        return False
+    other = theirs.unit[~theirs.flat]
+    if len(other) == 0:
+        return False
+    best = (mine.unit[keep] @ other.T).max(axis=1)
+    return bool((best >= vm.SAME).mean() >= 0.5)
+
+
+def repeats(marker: tuple[int, int], eyes: Eyes, others: Sequence[Eyes]) -> bool:
+    """Whether the pictures inside ``marker`` come back at the same place in the other episodes of the season: at each
+    spot of the marker, the picture there is looked for within :data:`REPEAT_SLACK_MS` of it in each of ``others``. It
+    repeats when at least :data:`REPEAT_NEED` of them (all of them when fewer were found) show it at :data:`NEED` of
+    the :data:`SPOTS`. No other episode to look at is no proof."""
+    start, end = marker
+    times = sorted({start + (end - start) * spot // 100 for spot in SPOTS})
+    same = 0
+    for other in others:
+        hits = sum(
+            1
+            for t in times
+            if _alike(eyes.pictures(t - 500, t + 500), other.pictures(t - REPEAT_SLACK_MS, t + REPEAT_SLACK_MS))
+        )
+        same += hits >= NEED
+    return bool(others) and same >= min(REPEAT_NEED, len(others))
+
+
+def check(
+    marker: tuple[int, int],
+    duration_ms: int,
+    marks: Sequence[Sequence],
+    eyes: Eyes,
+    others: Callable[[], Sequence[Eyes]] = lambda: (),
+) -> Check | None:
     """Whether Plex's credits skip ``marker`` (``(start_ms, end_ms)``) covers story, or None when that cannot be told
     now (the model is not loaded or answered for too few frames): nothing is concluded from silence. ``marks`` are the
     file's chapters."""
@@ -78,7 +123,9 @@ def check(marker: tuple[int, int], duration_ms: int, marks: Sequence[Sequence], 
     if sum(1 for s in scenes if s) < NEED:
         return None
     seen = sum(1 for s in scenes if s and s[0] == refine.STORY and not s[1])
-    return Check(seen >= NEED, "picture", None, seen)
+    if seen >= NEED and repeats(marker, eyes, others()):
+        return Check(False, "the same pictures in other episodes", None, seen)
+    return Check(seen >= NEED, STORY_BASIS, None, seen)
 
 
 def _open_eyes(path: str, cfg: localvision.Config) -> Eyes:
@@ -121,6 +168,7 @@ class StoryUnder:
         try:
             if self._hold() or self._paused() or now < self._not_before:
                 return
+            self._backfill_marks()
             self._not_before = now + PASS_GAP_S
             todo = self.service.store.story_under_todo(consensus.END_SNAP_MS)
             pick = next((t for t in todo if self._later.get(t[:3], 0.0) <= now), None)
@@ -129,6 +177,54 @@ class StoryUnder:
                 self.look(version_id, start_ms, end_ms, duration_ms, now)
         finally:
             self._lock.release()
+
+    def _keep_marks(self, version_id, duration_ms, marks) -> None:
+        """Keep the file's chapters for the "To approve" list, which never opens a file."""
+        try:
+            self.service.store.put_chapters(version_id, duration_ms, marks)
+        except Exception as exc:
+            logger.warning("Could not keep the chapters of {}: {}", version_id[:8], type(exc).__name__)
+
+    def _backfill_marks(self) -> None:
+        """Keep the chapters of the files that have a story flag and none yet: reading them opens only the file's header."""
+        store = self.service.store
+        for version_id in store.story_flagged_without_chapters():
+            version = store.get_media(version_id)
+            if version is None:
+                continue
+            try:
+                marks = self._read_marks(version.canonical_path)
+            except Exception as exc:
+                logger.warning("Chapters of {} could not be read: {}", version_id[:8], type(exc).__name__)
+                continue
+            self._keep_marks(version_id, version.duration_ms, marks)
+
+    def _others(self, version_id: str) -> list[str]:
+        """The files of the nearest other episodes of this one's season, the ones the pictures are compared with."""
+        store = self.service.store
+        rows = store.catalogue()
+        mine = next((r["metadata"] for r in rows if r["version_id"] == version_id), None)
+        if not mine:
+            return []
+        near = sorted(
+            {
+                r["version_id"]: r["metadata"]
+                for r in rows
+                if r["version_id"] != version_id
+                and r["metadata"].get("show_title") == mine.get("show_title")
+                and r["metadata"].get("season") == mine.get("season")
+                and isinstance(r["metadata"].get("episode"), int)
+            }.items(),
+            key=lambda kv: abs(kv[1]["episode"] - (mine.get("episode") or 0)),
+        )
+        paths = []
+        for other_id, _ in near:
+            media = store.get_media(other_id)
+            if media is not None and media.canonical_path not in paths:
+                paths.append(media.canonical_path)
+            if len(paths) == REPEAT_OTHERS:
+                break
+        return paths
 
     def look(self, version_id: str, start_ms: int, end_ms: int, duration_ms: int, now: float) -> bool:
         """Check one marker and save the answer. Returns whether there was one to save."""
@@ -144,7 +240,14 @@ class StoryUnder:
                 self._not_before = now + MODEL_WAIT_S  # nothing can be told without the model
                 return False
             marks = self._read_marks(version.canonical_path)
-            found = check((start_ms, end_ms), duration_ms, marks, self._make_eyes(version.canonical_path, cfg))
+            self._keep_marks(version_id, duration_ms, marks)
+            found = check(
+                (start_ms, end_ms),
+                duration_ms,
+                marks,
+                self._make_eyes(version.canonical_path, cfg),
+                lambda: [self._make_eyes(path, cfg) for path in self._others(version_id)],
+            )
         except Exception as exc:
             logger.warning("A credits skip of Plex's could not be checked for story: {}", type(exc).__name__)
             found = None

@@ -105,6 +105,15 @@ def is_story_title(title: str) -> bool:
     return bool(_STORY.match(title))
 
 
+_NUMBERED = re.compile(r"^\W*(scene|part|act|chapter|chap|chapitre|kapitel)\W*\d+\W*$", re.IGNORECASE)
+
+
+def is_numbered(title: str) -> bool:
+    """Whether a chapter's name is only an automatic count ("Scene 2", "Part 3"): it says nothing about the story, a
+    studio logo or a production card can be that chapter. "Part A", "Epilogue" and "Preview" are not."""
+    return bool(_NUMBERED.match(title))
+
+
 def is_named(title: str) -> bool:
     """Whether the release gave the chapter a name of its own (not empty and not "Chapter 3")."""
     return not _GENERIC.match(_key(title))
@@ -170,8 +179,12 @@ def _in_first_half(start_ms: int, duration_ms: int) -> bool:
     return duration_ms > 0 and start_ms * 2 < duration_ms
 
 
-def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[str, Mark]:
-    """``{kind: Mark}`` the chapters propose for a file of this length.
+def layout(
+    chapters: Sequence[tuple[str, int, int]], duration_ms: int, known: Mapping[str, int] | None = None
+) -> dict[str, Mark]:
+    """``{kind: Mark}`` the chapters propose for a file of this length. ``known`` is the season's usual length of an
+    opening or ending (``{kind: ms}``, from the owner's approved skips): an unnamed chapter of that length, within
+    :data:`KNOWN_FIT_MS`, is the opening or ending where no named chapter is (see :func:`_by_length`).
 
     The opening is its chapter; the first one of that name. The ending starts at the last chapter titled like credits
     and runs to the end of the file when nothing follows it but previews (or nothing at all), otherwise to its own
@@ -202,17 +215,54 @@ def layout(chapters: Sequence[tuple[str, int, int]], duration_ms: int) -> dict[s
             found[kind] = Mark(start, stop, end - start, end, follows)
     if "credits" not in found and (gap := credits_gap(chapters, duration_ms)) is not None:
         found["credits"] = Mark(gap[0], gap[1], gap[1] - gap[0], gap[1], "story")
+    for kind, mark in _by_length(chapters, duration_ms, known or {}, found).items():
+        found[kind] = mark
     return found
+
+
+KNOWN_FIT_MS = 1000  # an unnamed chapter is the season's opening or ending when it is this close to its usual length
+
+
+def _by_length(chapters, duration_ms, known, found) -> dict[str, Mark]:
+    """The opening or ending an unnamed chapter is, by length: a release that numbers its chapters or leaves them
+    blank still marks the opening and the ending with chapters, and those are exactly as long as the season's own
+    (My Hero Academia S4: 90.0 s at 21:50.9). Only kinds no named chapter gave, only an unnamed chapter, and an opening
+    only in the first half of the file, an ending only after it."""
+    made: dict[str, Mark] = {}
+    for kind in ("intro", "credits"):
+        length = known.get(kind)
+        if kind in found or not length:
+            continue
+        for i, (title, start, end) in enumerate(chapters):
+            if is_named(title) or abs((end - start) - length) > KNOWN_FIT_MS:
+                continue
+            if _in_first_half(start, duration_ms) != (kind == "intro"):
+                continue
+            if kind == "intro":
+                made[kind] = Mark(start, end, end - start, end, "")
+            else:
+                if i + 1 == len(chapters):
+                    follows = "nothing"
+                elif all(_AFTER_CREDITS.match(_key(t)) for t, _, _ in chapters[i + 1 :]):
+                    follows = "preview"
+                else:
+                    follows = "story"
+                stop = end if follows == "story" else duration_ms
+                made[kind] = Mark(start, stop, end - start, end, follows)
+            break
+    return made
 
 
 STORY_MIN_MS = 5000  # what follows an ending counts as story only from this long (a closing shot is not)
 
 
-def story_after(chapters: Sequence[tuple[str, int, int]], duration_ms: int = 0) -> list[tuple[int, int]]:
+def story_after(
+    chapters: Sequence[tuple[str, int, int]], duration_ms: int = 0, *, numbered_is_story: bool = True
+) -> list[tuple[int, int]]:
     """The chapters that carry story after the last ending chapter (an epilogue, a Part C, a scene after the credits):
     every one that is neither a preview nor a closing shot shorter than :data:`STORY_MIN_MS`. Empty without an ending.
     With the file's length (``duration_ms``), a chapter titled like credits in the first half of the file is not an
-    ending (see ``layout``)."""
+    ending (see ``layout``). With ``numbered_is_story`` False a chapter that is only numbered ("Scene 2") is not counted."""
     last = max(
         (
             i
@@ -226,7 +276,9 @@ def story_after(chapters: Sequence[tuple[str, int, int]], duration_ms: int = 0) 
     return [
         (start, end)
         for title, start, end in chapters[last + 1 :]
-        if not _AFTER_CREDITS.match(_key(title)) and end - start >= STORY_MIN_MS
+        if not _AFTER_CREDITS.match(_key(title))
+        and end - start >= STORY_MIN_MS
+        and (numbered_is_story or not is_numbered(title))
     ]
 
 

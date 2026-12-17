@@ -58,6 +58,9 @@ OWNER_SPAN_ACKNOWLEDGMENT = "acknowledge_owner_span"
 NEEDS_OWNER_SPAN_ACKNOWLEDGMENT = "An exact skip needs a deliberate yes: send acknowledge_owner_span: true with it."
 
 
+STORY_PICTURE_ONLY = "picture"  # the basis a story verdict had before ``storyunder.repeats`` (looked at again once)
+
+
 class RevisionConflict(Exception):
     pass
 
@@ -1196,7 +1199,8 @@ class RepriseStore:
         """Plex's own credits skips, still proposed, of analysed episodes that nobody has checked for story yet, as
         ``[(version_id, start_ms, end_ms, duration_ms)]``. A skip that stops well before the end of the file goes first
         (``run_to_end_ms``: a skip ending closer than this to the end is one that runs to the end), then the rest in
-        library order. A skip checked against another length of the same file counts as unchecked."""
+        library order. A skip checked against another length of the same file counts as unchecked, and so does one found to
+        cover story by the picture alone, before the check that the pictures do not repeat in other episodes existed."""
         with self.marker_store._reading() as c:
             rows = c.execute(
                 "SELECT r.version_id, r.s, r.e, d.dur FROM "
@@ -1211,12 +1215,24 @@ class RepriseStore:
                 "JOIN reprise_bindings b ON b.version_id=r.version_id AND b.active=1 "
                 "LEFT JOIN reprise_story_under u ON u.version_id=r.version_id AND u.kind='credits' "
                 "AND u.start_ms=r.s AND u.end_ms=r.e AND u.duration_ms=d.dur "
-                "WHERE u.version_id IS NULL AND r.e>r.s "
+                "WHERE (u.version_id IS NULL OR (u.story=1 AND u.status='open' AND u.basis=?)) AND r.e>r.s "
                 "GROUP BY r.version_id, r.s, r.e "
                 "ORDER BY (r.e < d.dur - ?) DESC, MIN(b.rowid) LIMIT ?",
-                (ORIGIN_PLEX, *ACCEPTED_POLICY_VERSIONS, run_to_end_ms, limit),
+                (ORIGIN_PLEX, *ACCEPTED_POLICY_VERSIONS, STORY_PICTURE_ONLY, run_to_end_ms, limit),
             ).fetchall()
         return [(r[0], r[1], r[2], r[3]) for r in rows]
+
+    def story_flagged_without_chapters(self, limit=20):
+        """The files with an open story flag whose chapters nobody has kept yet (``put_chapters``): the card for a credits
+        skip over story offers the credits chapter, which needs them. ``[version_id]``."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT DISTINCT u.version_id FROM reprise_story_under u "
+                "LEFT JOIN reprise_chapters k ON k.version_id=u.version_id "
+                "WHERE u.story=1 AND u.status='open' AND k.version_id IS NULL LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [r[0] for r in rows]
 
     def save_story_under(self, media_version_id, start_ms, end_ms, duration_ms, *, story, basis, from_ms, seen, now):
         """Keep what the story check found for Plex's credits skip ``start_ms``-``end_ms``: whether it covers ``story``,
@@ -1791,7 +1807,13 @@ class RepriseStore:
                     updated = replace(
                         updated,
                         locked=True,
-                        end_ms=final_credits_end(updated.kind, updated.end_ms, version.duration_ms, True),
+                        end_ms=final_credits_end(
+                            updated.kind,
+                            updated.end_ms,
+                            version.duration_ms,
+                            True,
+                            self.chapters_of([media_version_id]).get(media_version_id, ()),
+                        ),
                     )
                     if updated.kind not in ("intro", "credits"):
                         raise ReviewRefused("Only an intro or credits skip can be set exactly.")

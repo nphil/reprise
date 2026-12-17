@@ -2,11 +2,13 @@
 
 from dataclasses import replace
 
+from . import chapters
 from .models import ORIGIN_OWNER, SUGGESTION_ORIGINS, AnalysisResult, DecisionRange, is_owner_span
 from .verification_profile import is_accepted_policy, is_current_profile
 
 # Plex cannot hold a skip that reaches into the last two seconds of a file, or a credits skip that starts in the first.
 END_MARGIN_MS = 2000
+OWNER_TAIL_MS = 5000  # credits the owner ends this close to the file's end run to it (see ``final_credits_end``)
 
 
 def clock(ms: int) -> str:
@@ -24,7 +26,7 @@ def span_limit(
     set to run to the file's end, or to within two seconds of it: Plex holds that exactly, as its final credits marker
     (``final_credits_end`` is where it ends)."""
     final_credits = (
-        owner and kind == "credits" and duration_ms - END_MARGIN_MS <= end_ms <= duration_ms and not terminal
+        owner and kind == "credits" and duration_ms - OWNER_TAIL_MS < end_ms <= duration_ms and not terminal
     )
     if not final_credits and (terminal or end_ms >= duration_ms - END_MARGIN_MS):
         return "Plex can't safely skip the last two seconds of an episode"
@@ -33,10 +35,15 @@ def span_limit(
     return None
 
 
-def final_credits_end(kind: str, end_ms: int, duration_ms: int, owner: bool) -> int:
-    """Where an owner's credits skip really ends: credits the owner ends within two seconds of the file's end run to
-    the end of it, because Plex has no way to hold those last seconds apart from the credits."""
-    if owner and kind == "credits" and 0 < duration_ms - end_ms <= END_MARGIN_MS:
+def final_credits_end(kind: str, end_ms: int, duration_ms: int, owner: bool, marks=()) -> int:
+    """Where an owner's credits skip really ends. Credits the owner ends within five seconds of the file's end run to
+    the end of it, because Plex has no way to hold those last seconds apart from the credits and a button there is
+    never pressed. The exception is a story chapter (``marks`` are the file's chapters) that starts in that tail:
+    story follows, so the skip is not final and ends where that chapter starts."""
+    if owner and kind == "credits" and 0 < duration_ms - end_ms < OWNER_TAIL_MS:
+        for title, start, _ in sorted(marks, key=lambda m: m[1]):
+            if end_ms <= start < duration_ms and chapters.is_story_title(title):
+                return start
         return duration_ms
     return end_ms
 

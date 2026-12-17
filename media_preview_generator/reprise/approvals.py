@@ -264,10 +264,11 @@ def _story_items(version_id, meta, result, duration_ms, flags, items, owned, mar
         return items
     others = [r for r in ranges if (r.start_ms, r.end_ms) not in spans and r.end_ms - r.start_ms >= MIN_CREDITS_MS]
     gap = chapters.credits_gap(marks, duration_ms) if marks else None
-    if gap is not None and covering[0].start_ms < gap[1] and covering[0].end_ms > gap[1]:
-        # the chapters read story, credits, then a post-credits scene (an Epilogue, a Part C): the credits are that stretch
+    if gap is not None:
+        # the chapters read story, credits, then a post-credits scene (an Epilogue, a Part C): the credits are that whole
+        # chapter, its own start and its own end, wherever Plex's marker or markers sit
         start, end = gap
-        tail = "Approving sends only the credits, the stretch before the next scene, so the scene stays."
+        tail = "Approving replaces Plex's credits skips with the credits chapter alone, so the story scenes stay."
     elif others:
         best = max(others, key=lambda r: (r.end_ms, r.end_ms - r.start_ms))
         start, end, tail = (
@@ -569,6 +570,7 @@ def _prune(service, groups, rows, flags=None, *, screen=True):
             duration,
             sure=item["bucket"] == SURE,
             ai_only=item["_ai"],
+            compared=item["_compared"],
             compared_only=item["_compared"] and len(item["_sources"]) <= 1,
             sources=tuple(item["_sources"]),
             story=marker is not None
@@ -778,7 +780,7 @@ def queue(service):
 # ── the list, shown at once ──────────────────────────────────────────────────────────────────────────────────────
 
 SNAPSHOT_FRESH_S = 30.0  # how old the saved list may be before it is worked out again in the background
-SNAPSHOT_WAIT_S = 0.6  # after the owner's own change: how long to wait for the new list before showing the old one
+SNAPSHOT_WAIT_S = 6.0  # after the owner's own change: how long to wait for the new list before showing the old one
 SNAPSHOT_RETRY_S = 10.0  # after a refresh failed: how long before the next try
 
 
@@ -851,20 +853,25 @@ def queue_view(service, *, wait_s=SNAPSHOT_WAIT_S):
         with view.lock:
             if view.snapshot is None:
                 raise RuntimeError("The To approve list could not be read")
-    with view.lock:
-        now = time.time()
-        owner_changed = view.fresh_generation != view.generation
-        old = owner_changed or now - view.computed_at > SNAPSHOT_FRESH_S
-        running = view.thread is not None and view.thread.is_alive()
-        if old and not running and now - view.failed_at > SNAPSHOT_RETRY_S:
-            view.thread = threading.Thread(
-                target=_refresh, args=(service, view, view.generation), name="reprise-queue", daemon=True
-            )
-            view.thread.start()
-            running = True
-        thread = view.thread
-    if running and owner_changed and wait_s:
-        thread.join(wait_s)  # the owner just changed something: the list is usually right back
+    deadline = time.monotonic() + wait_s
+    while True:
+        with view.lock:
+            now = time.time()
+            owner_changed = view.fresh_generation != view.generation
+            old = owner_changed or now - view.computed_at > SNAPSHOT_FRESH_S
+            running = view.thread is not None and view.thread.is_alive()
+            if old and not running and now - view.failed_at > SNAPSHOT_RETRY_S:
+                view.thread = threading.Thread(
+                    target=_refresh, args=(service, view, view.generation), name="reprise-queue", daemon=True
+                )
+                view.thread.start()
+                running = True
+            thread = view.thread
+        # the owner just changed something: the headline must follow the cards, so wait for the list that has the change
+        # (a list that was being worked out when it happened is already old: another starts as soon as it ends)
+        if not (running and owner_changed and wait_s) or time.monotonic() >= deadline:
+            break
+        thread.join(max(0.0, deadline - time.monotonic()))
     with view.lock:
         owner_changed = view.fresh_generation != view.generation
         running = view.thread is not None and view.thread.is_alive()
@@ -1472,6 +1479,8 @@ def send(service, show, season, scope, *, to_plex=True, now=None, only=None):
             if scope == "sure"
             else "Nothing in this season is waiting to be sent."
         )
+    if scope == "approved" and todo:
+        todo = _one_unit(service, todo)
     try:
         backup = _backup(service, todo, now) if to_plex and todo else None
     except ReviewRefused as refused:
@@ -1536,6 +1545,30 @@ def send(service, show, season, scope, *, to_plex=True, now=None, only=None):
         "backup": backup,
         "message": NOTHING_TO_SEND if already and not (approved or sent or failed) else None,
     }
+
+
+def _one_unit(service, todo):
+    """``todo`` with every episode's copies made to agree first, and each episode once. Plex serves one set of skips for
+    the episode whichever copy plays (a second audio track, a 1080p next to a 4K) and a send refuses when its copies
+    disagree, so an approval given to one copy before decisions were shared (see ``decide``) is given to the copies that
+    have none of that kind. A copy that holds its own approval of the kind is the owner's other answer and is left."""
+    kept, seen = [], set()
+    for version_id in todo:
+        if version_id in seen:
+            continue
+        seen |= {version_id, *service.store.other_copies(version_id)}
+        kept.append(version_id)
+        stored = service.store.get_result(version_id)
+        for span in _owner_spans(stored) if stored else ():
+            if span.review_status != "approved":
+                continue
+            for other in service.store.other_copies(version_id):
+                theirs = service.store.get_result(other)
+                if theirs is not None and not any(
+                    r.kind == span.kind and r.review_status == "approved" for r in _owner_spans(theirs)
+                ):
+                    _on_copy(service, other, span.kind, "skip", start_ms=span.start_ms, end_ms=span.end_ms)
+    return kept
 
 
 def undo(service, changes):

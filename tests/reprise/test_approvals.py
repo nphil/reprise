@@ -1188,3 +1188,48 @@ def test_the_story_skip_is_replaced_after_a_backup_and_undo_puts_it_back(lab):
     approvals.undo(lab.service, done["sent"])
 
     assert served_credits(lab) == [(30_000, 40_000), (80_000, DURATION)] and lab.rows() == before
+
+
+# ── F2: the credits chapter, whole, wherever Plex's markers sit ─────────────────────────────────────────────────────
+
+
+def test_the_card_over_a_story_scene_offers_the_credits_chapter_even_when_plex_has_two_markers_elsewhere(lab):
+    # Rick and Morty S1E2's shape: Plex's flagged marker sits in the story, another runs to the end; the chapters read
+    # Part 2, Credits, Epilogue. The card is the chapter's own start and end, never Plex's start.
+    ep = story_episode(lab)
+    flag_story(lab, ep)
+    lab.store.put_chapters(
+        ep.vid,
+        DURATION,
+        [
+            ("Part 1", 0, 25_000),
+            ("Part 2", 25_000, 50_000),
+            ("Credits", 50_000, 85_000),
+            ("Epilogue", 85_000, DURATION),
+        ],
+    )
+
+    [item] = approvals.season_plan(lab.service, "Community", 1)["needs"]
+
+    assert (item["kind"], item["start_ms"], item["end_ms"]) == ("credits", 50_000, 85_000)
+    assert item["story"] == {"start_ms": 30_000, "end_ms": 40_000}
+    assert "credits chapter" in item["reason"]
+
+
+def test_an_approval_given_to_only_one_copy_before_decisions_were_shared_is_sent_for_both(lab):
+    # My Hero Academia S4E5: the approved span sat on one of two copies and Plex refused ("don't agree")
+    first = lab.episode(1)
+    second = lab.copy_of(first)
+    analyse(lab, first, SURE_INTRO)
+    analyse(lab, second, SURE_INTRO)
+    stored = lab.store.get_result(first.vid)
+    approvals.decide(
+        lab.service, first.vid, stored.result_revision, "intro", "skip", start_ms=5_000, end_ms=20_000, copies=()
+    )
+    assert owner_spans(lab, second) == []
+
+    done = approvals.send(lab.service, "Community", 1, "approved")
+
+    assert len(done["sent"]) == 1 and done["failed"] == []
+    assert _marker_times(lab.plex, "intro") == [(5_000, 20_000)]
+    assert len(owner_spans(lab, second)) == 1

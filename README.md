@@ -345,6 +345,15 @@ Everything else is kept with the episode's analysis, still visible on the episod
 - a suggestion nobody is sure of where **Plex has no skip at all**, and a sure one Reprise sends by itself;
 - skips that Plex already serves to within 2 seconds, and a suggestion that only restates a skip Reprise or you already sent.
 
+Rules added after the first cards were checked against the frames:
+
+- **Credits you approved that stop within 5 seconds of the end of the file** are sent as the final credits (to the end), unless a chapter named for the story starts in that last stretch: then they end where that chapter starts and are not final. A chapter that is only numbered ("Scene 2", "Part 3") after the ending is not proof of story for a skip *you* approved (it is often a studio logo); an automatic send still refuses it.
+- **A credits chapter followed by a named post-credits chapter** (Epilogue, Part C) is offered as that chapter's own start and end, whatever Plex's markers are, even with two Plex credits markers.
+- **The same pictures at the same offset in other episodes of the season are never story**: the check that flags Plex's credits skip over a story scene looks at the other episodes before flagging, so an ending animation is not a story scene.
+- **An unnamed chapter as long as the season's known opening or ending** (within 1 second) counts as chapter evidence for both edges.
+- **A skip that already has the season's length, with a release's timing at another offset** (for example a copy that opens with a content warning) is not questioned unless this file's own comparison with other episodes backs the other place.
+- **An approval given to one copy of an episode before answers applied to every copy** is given to the other copies when you send it, so Plex gets one agreed set.
+
 A skip never runs into a chapter named for the story (Part A, Scene 3, Avant, Prologue, Epilogue) because of a rounding difference: an edge within 2 to 4 seconds of where such a chapter starts or ends moves onto that boundary (Summer Time Rendering S1E1: the intro ends at 6:16.9, where Part A starts, not at 6:20.5). Where the chapters read story part, then the credits (named or not), then a post-credits Epilogue or Part C, the credits are that middle stretch and not final, and Plex's own marker is only questioned over the story scene.
 
 An episode that has two copies counts once in the figure at the top of the page, which reads like **"12 items need you (down from 30 last week)"**. The most-watched shows come first (by Plex's play counts, then most recently watched), so a short look covers what matters most. Every six hours Reprise writes the figure down (it shows in **How often Reprise was right**, and `GET /api/reprise/accuracy` returns it as `queue`). If the pile grows by a quarter and at least 20 items in a week, you get one alert, "Review is filling up", which closes when it stops growing.

@@ -507,7 +507,13 @@ class ReprisePublisher:
                     or "#" in bound.part_key
                 ):
                     raise ValueError("The part key is not an exact token-free playback path")
-                projected = plex_projection(result, bound, self.service.eligible_ranges(result, bound), plex_now)
+                projected = plex_projection(
+                    result,
+                    bound,
+                    self.service.eligible_ranges(result, bound),
+                    plex_now,
+                    self.store.chapters_of([version_id]).get(version_id, ()),
+                )
                 projection = _projection(projected)
                 if wanted is None:
                     wanted = projection

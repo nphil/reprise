@@ -89,7 +89,7 @@ def test_a_credits_skip_inside_the_episode_whose_frames_show_story_is_flagged():
 
     found = storyunder.check((start, end), duration, [], eyes)
 
-    assert found is not None and found.story and found.seen == 3 and found.basis == "picture"
+    assert found is not None and found.story and found.seen == 3 and found.basis == storyunder.STORY_BASIS
 
 
 @pytest.mark.parametrize(
@@ -120,3 +120,58 @@ def test_nothing_is_concluded_when_the_model_cannot_answer(eyes):
 
 def test_a_final_skip_is_not_checked_without_the_model():
     assert storyunder.check((1_575_144, 1_636_639), 1_636_639, [], FakeEyes([], model=False)) is None
+
+
+class Pictures:
+    """Pictures by time: ``look(t)`` is the unit vector of the picture at ``t`` (two episodes that show the same scene
+    at the same offset give the same vector)."""
+
+    def __init__(self, look):
+        self.look = look
+
+    def pictures(self, lo, hi):
+        from media_preview_generator.reprise import visionmatch as vm
+
+        times = np.arange(lo, hi, 125)
+        unit = np.array([self.look(int(t)) for t in times], dtype=np.float32)
+        return vm.Frames(times, unit, np.zeros(len(times)), np.zeros(len(times), dtype=bool))
+
+
+class Seen(Pictures):
+    """Frames the model reads as story, and the pictures of the same file."""
+
+    model = True
+    frames = 0
+    out_of_budget = False
+
+    def samples(self, lo, hi):
+        return np.zeros(0, dtype=np.float32)
+
+    def scenes(self, times):
+        return [STORY for _ in times]
+
+
+def scene(seed):
+    v = np.random.default_rng(seed).normal(size=64)
+    return (v - v.mean()) / np.linalg.norm(v - v.mean())
+
+
+def test_an_ending_the_model_calls_story_is_not_story_when_the_same_pictures_come_back_in_other_episodes():
+    # My Hero Academia S4: the ending animation sits at the same offset in every episode and the model reads it as story
+    marker = (1_310_900, 1_400_900)
+    animation = Pictures(lambda t: scene(t // 30_000))  # a scene that changes every 30 s, at the same offset everywhere
+    eyes = Seen(animation.look)
+
+    found = storyunder.check(marker, 1_432_000, [], eyes, lambda: [Pictures(animation.look)] * 3)
+
+    assert found is not None and not found.story and found.seen == 3
+
+
+def test_a_stretch_no_other_episode_shows_is_still_story_and_a_season_without_other_episodes_proves_nothing():
+    marker = (1_477_144, 1_507_144)
+    mine = Pictures(lambda t: scene(t // 30_000))
+    eyes = Seen(mine.look)
+    elsewhere = Pictures(lambda t: scene(10_000 + t // 7_000))  # other scenes entirely
+
+    assert storyunder.check(marker, 1_636_639, [], eyes, lambda: [elsewhere] * 3).story
+    assert storyunder.check(marker, 1_636_639, [], eyes, lambda: []).story

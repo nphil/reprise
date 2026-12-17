@@ -22,7 +22,7 @@ from loguru import logger
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
 from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
-from . import artwork, boundary, chapters, consensus, jump_preview, memory, patterns, recovery, scan_cache
+from . import artwork, boundary, chapters, consensus, jump_preview, memory, patterns, recovery, reviewrules, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .identity import currency, media_version
 from .models import (
@@ -2165,6 +2165,14 @@ class RepriseService:
         """The latest score of the rules against the episodes the owner confirmed (see ``learning``), or None."""
         return self.store.latest_replay()
 
+    def _season_lengths(self, version, bindings):
+        """``{kind: ms}``: the owner's approved intro and credits length in this season's other episodes (the season's
+        usual, see ``reviewrules.season_length``), for the kinds it is known for."""
+        meta = bindings[0][2]
+        owned = self.store.owned_answers(patterns.show_of(bindings[0][1], meta), meta.get("season"), version.id)
+        lengths = {kind: reviewrules.season_length([e - s for s, e, _ in spans]) for kind, spans in owned.items()}
+        return {kind: length for kind, length in lengths.items() if length}
+
     def _cross_picks(self, draft, version, bindings, ffmpeg_path, online_windows):
         """``({kind: consensus.Pick}, the kinds looked at, {kind: where a story chapter follows})``: the spans the sources agree on (see ``consensus``): the file's chapters, Plex's
         marker, the online databases' times, the local vision model and the comparison with other episodes (all read from
@@ -2175,7 +2183,7 @@ class RepriseService:
         kinds = ("credits",) if meta.get("kind") == "movie" else ("intro", "credits")
         duration = version.duration_ms
         marks = chapters.read(paired_ffprobe(ffmpeg_path), version.canonical_path)
-        layout = chapters.layout(marks, duration)
+        layout = chapters.layout(marks, duration, self._season_lengths(version, bindings))
         try:  # the "To approve" list reads the file's chapters from here, never from the file
             self.store.put_chapters(version.id, duration, marks)
         except sqlite3.Error as exc:

@@ -25,6 +25,7 @@ RULE_OF = {  # which of the rules gets the credit for a card that is held
     "single": "R7 one source, not on Plex's stretch",
     "waits": "R7 sure, Reprise's own to send",
     "none": "R7 not sure, Plex has none",
+    "offset": "F6 release timing at another offset, Plex's already the season's length",
 }
 
 
@@ -44,6 +45,7 @@ def proposal_of(item: dict) -> reviewrules.Proposal:
         duration,
         sure=item["bucket"] == "sure",
         ai_only=bool(item.get("ai")) and not srcs,
+        compared="cross" in srcs,
         compared_only=srcs == ["cross"],
         sources=tuple((start, end) for _ in srcs),
         story=bool(item.get("story")),

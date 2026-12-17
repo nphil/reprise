@@ -563,7 +563,7 @@ def test_an_exact_skip_must_be_a_real_skip_inside_what_plex_can_hold(lab, kind, 
     assert lab.store.get_result(ep.vid) == before
 
 
-@pytest.mark.parametrize(("kind", "start", "end"), [("intro", 0, 97_999), ("credits", 2_000, 97_999)])
+@pytest.mark.parametrize(("kind", "start", "end"), [("intro", 0, 97_999), ("credits", 2_000, 94_999)])
 def test_the_edges_plex_can_hold_are_allowed(lab, kind, start, end):
     ep = episode(lab, intro_found)
 

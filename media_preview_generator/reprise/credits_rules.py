@@ -55,7 +55,8 @@ def problems(
         else:
             joined.append([start, end])
     mark = chapters.layout(marks, duration_ms).get("credits") if marks and duration_ms else None
-    story = chapters.story_after(marks, duration_ms) if marks else []
+    # the owner's own approval wins over a chapter that is only numbered ("Scene 2": often a studio logo)
+    story = chapters.story_after(marks, duration_ms, numbered_is_story=not owner_confirmed) if marks else []
     found: list[Problem] = []
     if len(joined) > 1:
         shown = ", ".join(f"{_clock(a)} to {_clock(b)}" for a, b in joined)

@@ -268,3 +268,81 @@ def test_the_ai_models_one_label_alone_never_makes_a_refinement():
     ai = Answer(10_000, 100_000, "suggested", True, "vision")
     assert examine.refine_finding(refine_case(), "intro", ai, OWNED) is None
     assert examine.refine_finding(refine_case(online=[], chapters=[]), "intro", ai, OWNED) is None
+
+
+# ── F1: credits the owner approved a few seconds short of the end ──────────────────────────────────────────────────
+
+# (show, start, file length): the approved span ended 2.5 s before the end of the file, as the owner's answers did
+SHORT_OF_THE_END = [
+    ("Atlanta S2E8", 1_575_144, 1_636_639),
+    ("Futurama S10E3", 1_430_000, 1_468_000),
+    ("Futurama S10E6", 1_423_000, 1_475_000),
+    ("Futurama S10E7", 1_425_000, 1_477_000),
+]
+
+
+@pytest.mark.parametrize(("show", "start", "duration"), SHORT_OF_THE_END)
+def test_credits_approved_two_and_a_half_seconds_short_of_the_end_go_out_as_the_final_credits(show, start, duration):
+    from media_preview_generator.reprise import policy
+
+    end = duration - 2500
+    assert policy.span_limit("credits", start, end, duration, owner=True) is None
+    assert policy.final_credits_end("credits", end, duration, True) == duration
+    # an owner's credits that stop earlier than the tail, or any intro, are left where the owner put them
+    assert policy.final_credits_end("credits", duration - 5100, duration, True) == duration - 5100
+    assert policy.final_credits_end("intro", end, duration, True) == end
+    assert policy.final_credits_end("credits", end, duration, False) == end
+
+
+def test_a_story_chapter_that_starts_in_the_last_seconds_keeps_the_credits_from_being_final_and_ends_them_there():
+    from media_preview_generator.reprise import policy
+
+    duration = 1_636_639
+    marks = [("Scene 1", 0, 1_578_700), ("Credits", 1_578_700, 1_634_000), ("Scene 2", 1_634_000, duration)]
+    assert policy.final_credits_end("credits", 1_633_000, duration, True, marks) == 1_634_000
+    # Atlanta S2E8's Scene 2 starts well before the approved end: it is not in the tail, the credits are final
+    atlanta = [("Scene 1", 0, 1_578_700), ("Scene 2", 1_617_530, duration)]
+    assert policy.final_credits_end("credits", duration - 2500, duration, True, atlanta) == duration
+
+
+# ── F6: a release's own timings against this file ─────────────────────────────────────────────────────────────────
+
+MAD_MEN = {
+    "kind": "intro",
+    "start_ms": 0,
+    "end_ms": 38_747,
+    "duration_ms": 2_884_800,
+    "sources": ((0, 38_000), (0, 37_000)),
+    "marker": (30_578, 64_837),
+    "season_ms": (34_259,) * 12,
+}
+
+
+def test_a_release_that_times_the_intro_at_another_offset_does_not_outvote_plexs_matched_marker():
+    # Mad Men S3E3 opens with a 30 s content warning: chapters and online say 0:00-0:38, Plex's 0:30.6-1:04.8 is right
+    assert screen(Proposal(**MAD_MEN)) == reviewrules.Verdict(False, "offset")
+
+
+def test_the_other_offset_is_a_question_when_this_files_own_pictures_back_it_or_the_lengths_differ():
+    assert screen(Proposal(**{**MAD_MEN, "compared": True})).raised
+    assert screen(
+        Proposal(**{**MAD_MEN, "start_ms": 100_000, "end_ms": 160_000, "sources": ((100_000, 160_000),) * 2})
+    ).raised
+    assert screen(Proposal(**{**MAD_MEN, "marker": (30_578, 50_000)})).raised  # Plex's is not the season's length
+    assert screen(Proposal(**{**MAD_MEN, "season_ms": ()})).raised  # the season's length is not known
+
+
+# ── F4: unnamed chapters as long as the season's ──────────────────────────────────────────────────────────────────
+
+
+def test_an_unnamed_chapter_as_long_as_the_seasons_ending_is_the_ending():
+    # My Hero Academia S4E14: exact 90.0 s chapters, no names
+    marks = [("", 854_100, 1_310_900), ("", 1_310_900, 1_400_900), ("", 1_400_900, 1_431_900)]
+    duration = 1_432_000
+    assert "credits" not in chapters.layout(marks, duration)
+    found = chapters.layout(marks, duration, {"credits": 90_000})["credits"]
+    assert (found.start_ms, found.stop_ms, found.follows) == (1_310_900, 1_400_900, "story")
+    # 1.1 s off the season's length is not that chapter, and a named chapter always wins
+    assert "credits" not in chapters.layout(marks, duration, {"credits": 91_100})
+    named = [("Ending", 1_300_000, 1_390_000), *marks[1:]]
+    assert chapters.layout(named, duration, {"credits": 90_000})["credits"].start_ms == 1_300_000

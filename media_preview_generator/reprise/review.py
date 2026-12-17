@@ -34,14 +34,14 @@ def _not_sendable(approved, eligible):
     return f"{base} {found} Open the episode and adjust the skip to what is confirmed, or use Set a skip exactly, then send again."
 
 
-def plex_projection(result, identity, eligible, plex_now=None):
+def plex_projection(result, identity, eligible, plex_now=None, marks=()):
     """Return exact approved skips Plex can represent, otherwise refuse.
 
     ``eligible`` must come from the central policy for this exact identity.
     A trimmed or split decision is not the approved representation. A range Plex itself suggested is already in
     Plex, so it is neither published nor counted: only what Reprise confirmed is a projection. The owner's own exact
     skip for a kind (an owner span) replaces every other skip of that kind, Plex's included: it is sent when its
-    times differ from Plex's marker, and when they are the same there is nothing to send. ``plex_now`` is the
+    times differ from Plex's marker, and when they are the same there is nothing to send. ``marks`` are the file's chapters, which say where story starts in the last seconds. ``plex_now`` is the
     ``(kind, start_ms, end_ms)`` of each marker Plex holds right now (none when Plex holds none), for a caller that
     has read them. It is the truth about what Plex has, which the saved ranges are not: a re-analysis cuts Plex's
     suggestion away from under a span, and a span already sent is no suggestion at all. Without it Plex is taken to
@@ -64,7 +64,11 @@ def plex_projection(result, identity, eligible, plex_now=None):
         """Whether Reprise would write this range to Plex: an owner span unless Plex has exactly it already, and any
         other skip unless it is Plex's own or the owner's span replaced its kind."""
         if is_owner_span(r):
-            return (r.kind, r.start_ms, final_credits_end(r.kind, r.end_ms, identity.duration_ms, True)) not in plex_now
+            return (
+                r.kind,
+                r.start_ms,
+                final_credits_end(r.kind, r.end_ms, identity.duration_ms, True, marks),
+            ) not in plex_now
         return r.origin != ORIGIN_PLEX and r.kind not in owned
 
     approved = sorted(
@@ -102,7 +106,7 @@ def plex_projection(result, identity, eligible, plex_now=None):
         if identity.audio_stream_id not in item.audio_stream_ids:
             raise ValueError("You haven't reviewed this audio track yet")
         item = replace(
-            item, end_ms=final_credits_end(item.kind, item.end_ms, identity.duration_ms, is_owner_span(item))
+            item, end_ms=final_credits_end(item.kind, item.end_ms, identity.duration_ms, is_owner_span(item), marks)
         )
         if joins:
             merged[-1] = replace(merged[-1], end_ms=item.end_ms)

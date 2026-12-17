@@ -45,6 +45,7 @@ OWNER_EDGE_MS = 5000  # the owner's own skip is only questioned when an edge is 
 SNAP_MS = 4000  # an edge moves onto a story chapter's boundary this close to it ...
 SNAP_MIN_MS = 2000  # ... and this far from it at least: closer is a rounding difference the owner's own answers show
 MIN_RAISE_MS = {"intro": 8000, "credits": 10000}  # a shorter proposal is never a question
+REPOSITION_MS = 5000  # a proposal this close to Plex's marker in length, at another offset, is a release's own timing
 PARTIAL_SHARE = 0.7  # a piece the comparison confirmed that is shorter than this much of the season's length is partial
 
 STORY, DIFFERENT, CORRECTION, BLOCKED = "story", "different", "correction", "blocked"
@@ -54,6 +55,7 @@ HELD = {
     "refine": "a refinement of Plex's own skip that Reprise is still learning to apply",
     "same": "the same stretch as Plex's skip",
     "partial": "only a piece of what the season's episodes show",
+    "offset": "the same length as Plex's skip and the season's, at another offset, and nothing in this file's own pictures backs it",
     "single": "only one source, and it is not on the stretch Plex has",
     "waits": "Reprise's own to send, nothing is in its way that needs the owner",
     "none": "Plex has no skip here and this one is not sure yet",
@@ -83,6 +85,7 @@ class Proposal:
     duration_ms: int = 0
     sure: bool = False
     ai_only: bool = False
+    compared: bool = False  # the comparison with other episodes of this file confirmed this stretch
     compared_only: bool = False  # the comparison with other episodes is the only thing behind it
     sources: tuple[tuple[int, int], ...] = ()
     story: bool = False
@@ -143,7 +146,7 @@ def is_refinement(p: Proposal) -> bool:
 
 
 def screen(p: Proposal) -> Verdict:
-    """Whether ``p`` is a question for the owner (R2, R3, R6 and R7, in this order)."""
+    """Whether ``p`` is a question for the owner (R2, R3, R6, R7 and F6, in this order)."""
     if p.story:
         return Verdict(True, STORY)
     if p.length < MIN_RAISE_MS.get(p.kind, 0):
@@ -158,6 +161,16 @@ def screen(p: Proposal) -> Verdict:
     usual = season_length(p.season_ms)
     if p.compared_only and usual is not None and p.length < PARTIAL_SHARE * usual:
         return Verdict(False, "partial")
+    if (
+        usual is not None
+        and not p.compared
+        and abs((p.marker[1] - p.marker[0]) - usual) <= REFINE_FIT_MS
+        and abs(p.length - (p.marker[1] - p.marker[0])) <= REPOSITION_MS
+    ):
+        # F6: online databases and chapters time a release, not this file (it may open with a content warning): Plex's
+        # skip already has the season's length, so a stretch of that length at another offset needs this file's own
+        # pictures to back it, or it is not a question
+        return Verdict(False, "offset")
     if independent >= REFINE_MIN_SOURCES and not p.ai_only:
         return Verdict(True, DIFFERENT)
     if p.sure and p.blocked:
