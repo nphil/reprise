@@ -69,7 +69,9 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=()):
                 r.start_ms,
                 final_credits_end(r.kind, r.end_ms, identity.duration_ms, True, marks),
             ) not in plex_now
-        return r.origin != ORIGIN_PLEX and r.kind not in owned
+        # a range Plex serves exactly already needs no sending, so two copies of an episode agree whether or not each
+        # one's own bookkeeping approved it (one copy approved and sent it earlier, the other never did)
+        return r.origin != ORIGIN_PLEX and r.kind not in owned and (r.kind, r.start_ms, r.end_ms) not in plex_now
 
     approved = sorted(
         (r for r in result.ranges if r.action == "skip" and r.review_status == "approved" and sent(r)),
@@ -78,7 +80,10 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=()):
     eligible = sorted((r for r in eligible if sent(r)), key=lambda r: (r.start_ms, r.end_ms, r.id))
     if spans and not approved:
         raise NothingToPublish("Plex already has exactly the skip you set, so there's nothing to send")
-    if not approved and any(r.review_status == "approved" and r.origin == ORIGIN_PLEX for r in result.ranges):
+    if not approved and any(
+        r.review_status == "approved" and (r.origin == ORIGIN_PLEX or (r.kind, r.start_ms, r.end_ms) in plex_now)
+        for r in result.ranges
+    ):
         raise NothingToPublish("Those suggestions are already in Plex, so there's nothing to send")
     if not approved or approved != eligible:
         raise ValueError(_not_sendable(approved, eligible))

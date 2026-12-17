@@ -1233,3 +1233,33 @@ def test_an_approval_given_to_only_one_copy_before_decisions_were_shared_is_sent
     assert len(done["sent"]) == 1 and done["failed"] == []
     assert _marker_times(lab.plex, "intro") == [(5_000, 20_000)]
     assert len(owner_spans(lab, second)) == 1
+
+
+def test_two_copies_agree_when_one_of_them_also_holds_an_approval_plex_already_serves(lab):
+    # My Hero Academia S4E5: one copy had once approved (and sent) an intro Plex serves; the other never did
+    first = lab.episode(1)
+    second = lab.copy_of(first)
+    analyse(lab, first, SURE_INTRO)
+    analyse(lab, second, SURE_INTRO)
+    approvals.send(lab.service, "Community", 1, "sure")  # Plex now serves the intro; both copies approved it
+    stored = lab.store.get_result(first.vid)
+    mine = next(r for r in owner_spans(lab, first) if r.kind == "intro")
+    approvals.decide(
+        lab.service, first.vid, stored.result_revision, "intro", "restore", span_id=mine.id, copies=()
+    )  # the first copy no longer holds it; the second still does
+    assert owner_spans(lab, first) == [] and len(owner_spans(lab, second)) == 1
+
+    approvals.decide(
+        lab.service,
+        first.vid,
+        lab.store.get_result(first.vid).result_revision,
+        "credits",
+        "skip",
+        start_ms=80_000,
+        end_ms=DURATION,
+        copies=(),
+    )
+    done = approvals.send(lab.service, "Community", 1, "approved")
+
+    assert done["failed"] == [] and len(done["sent"]) == 1
+    assert [end for _, end in _marker_times(lab.plex, "credits")] == [DURATION]
