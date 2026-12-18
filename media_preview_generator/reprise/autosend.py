@@ -100,6 +100,9 @@ _LOCAL_ATTEMPTS_TABLE = "reprise_autopilot_local_attempts"
 _REFINE_ATTEMPTS_TABLE = "reprise_autopilot_refine_attempts"
 
 
+NO_SKIP_NOTE = "You removed Plex's {kind} skip from this episode, so Reprise sends none."
+
+
 def _is_sure(item, decided):
     """A skip the detector confirmed by picture and sound that nobody has touched. A hole filled between two
     confirmed pieces ("bridged") was not itself compared, so it is not sure."""
@@ -123,7 +126,7 @@ def _meets(start, end, first, last):
     return start < last and first < end
 
 
-def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset(), duration_ms=0):
+def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset(), duration_ms=0, removed=frozenset()):
     """What Reprise may send by itself from one result, as ``({kind: pieces}, notes)``.
 
     ``decided`` is the set of range ids that are the owner's and ``keeps`` the ``(start, end)`` of every scene the
@@ -134,7 +137,8 @@ def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset(), 
     automatic sends for this show were wrong lately (see ``patterns.paused``): it waits for the owner. ``duration_ms`` is
     the file's length: a run that breaks the limit every automatic send keeps (``credits_rules.automatic_problem``:
     credits of ten seconds or more that start in the second half, an intro that ends in the first) is left for the
-    owner, whoever found it (nothing is checked while the length is 0, unknown)."""
+    owner, whoever found it (nothing is checked while the length is 0, unknown). A kind in ``removed`` is one whose Plex
+    skip the owner took out of the episode (``approvals.remove_plex_skip``): nothing of that kind is ever sent there."""
     if any(is_owner_span(r) for r in result.ranges):
         # An exact skip the owner set is theirs alone: it is never sent, replaced or worked around automatically.
         return {}, ["You set a skip yourself, so sending it is up to you."]
@@ -142,6 +146,9 @@ def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset(), 
         return {}, ["You already approved part of it, so sending it is up to you."]
     runs, notes = {}, []
     for kind in KINDS:
+        if kind in removed:
+            notes.append(NO_SKIP_NOTE.format(kind=kind))
+            continue
         if kind in paused:
             notes.append(consensus.PAUSED_NOTE)
             continue
@@ -360,6 +367,10 @@ class AutoSender:
         media = self.service.store.get_media(version_id)
         return media.duration_ms if media else 0
 
+    def _removed(self, version_id):
+        """The kinds whose Plex skip the owner removed from this episode: never sent again (see ``sure_runs``)."""
+        return frozenset(self.service.store.no_skip([version_id]).get(version_id, ()))
+
     def _runs(self, version_id, result, bindings, meta):
         """``({kind: pieces}, notes)``: what may be sent from one copy of an episode (see ``sure_runs``)."""
         store = self.service.store
@@ -370,6 +381,7 @@ class AutoSender:
             self._deferred(result),
             _paused(self.service, bindings, meta),
             self._duration(version_id),
+            self._removed(version_id),
         )
         return runs, notes or ["Reprise isn't sure about any of it."]
 
@@ -935,9 +947,11 @@ class LocalModelSender(AutoSender):
 
     def _runs(self, version_id, result, bindings, meta):
         paused = _paused(self.service, bindings, meta)
+        removed = self._removed(version_id)
         picks, notes = self._picks(
-            version_id, result, bindings, tuple(kind for kind in self.offered() if kind not in paused)
+            version_id, result, bindings, tuple(kind for kind in self.offered() if kind not in paused | removed)
         )
+        notes += [NO_SKIP_NOTE.format(kind=kind) for kind in self.offered() if kind in removed]
         if paused and not picks:
             notes.append(consensus.PAUSED_NOTE)
         tracks = tuple(sorted({identity.audio_stream_id for identity, _server, _meta in bindings}))

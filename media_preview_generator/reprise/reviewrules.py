@@ -48,7 +48,7 @@ MIN_RAISE_MS = {"intro": 8000, "credits": 10000}  # a shorter proposal is never 
 REPOSITION_MS = 5000  # a proposal this close to Plex's marker in length, at another offset, is a release's own timing
 PARTIAL_SHARE = 0.7  # a piece the comparison confirmed that is shorter than this much of the season's length is partial
 
-STORY, DIFFERENT, CORRECTION, BLOCKED = "story", "different", "correction", "blocked"
+STORY, DIFFERENT, CORRECTION, BLOCKED, REDETECTED = "story", "different", "correction", "blocked", "redetected"
 HELD = {
     "short": "too short to be a skip",
     "weak": "Plex has the same stretch and nothing but the AI model, or one source, says otherwise",
@@ -67,6 +67,7 @@ WHY = {
     DIFFERENT: "Two independent sources agree on a different stretch than the skip Plex has.",
     CORRECTION: "What two independent sources agree on is clearly different from the skip you approved.",
     BLOCKED: "Reprise is sure of this one, but something you kept or locked is in the way.",
+    REDETECTED: "Plex put a skip back that you removed. Nothing was changed.",
 }
 
 

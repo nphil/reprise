@@ -10,7 +10,7 @@ from flask import Flask
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
-from media_preview_generator.reprise import approvals, localvision, plexbackup, reviewrules
+from media_preview_generator.reprise import approvals, localvision, plexbackup, reviewrules, truthcases
 from media_preview_generator.reprise.analysis import with_local_model
 from media_preview_generator.reprise.autosend import QueuedSender
 from media_preview_generator.reprise.models import AnalysisDraft, ReviewRefused
@@ -22,9 +22,11 @@ from tests.reprise.test_autosend import (
     T0,
     Flaky,
     Lab,
+    _marker_rows,
     _marker_times,
     _payload,
     _plex,
+    _seed_marker,
     confirmed,
     detector_keep,
     suggestion,
@@ -1263,3 +1265,213 @@ def test_two_copies_agree_when_one_of_them_also_holds_an_approval_plex_already_s
 
     assert done["failed"] == [] and len(done["sent"]) == 1
     assert [end for _, end in _marker_times(lab.plex, "credits")] == [DURATION]
+
+
+# ── "Remove Plex's skip": the owner takes Plex's own skip of one kind out of an episode ──────────────────────────
+
+
+PLEX_CREDITS = {"kind": "credits", "start_ms": 80_000, "end_ms": 95_000}
+
+
+def plex_has_credits(lab, number=1, *, intro=False):
+    """Episode ``number`` has a credits skip (and, with ``intro``, an intro skip) in the real Plex file and in what the
+    review reads from it."""
+    _seed_marker(lab.plex, "credits", 80_000, 95_000, 0)
+    served = [PLEX_CREDITS]
+    if intro:
+        _seed_marker(lab.plex, "intro", 10_000, 20_000, 1)
+        served.append({"kind": "intro", "start_ms": 10_000, "end_ms": 20_000})
+    lab.plex_markers[str(number)] = served
+
+
+def removal_card(lab, kind="credits"):
+    plan = approvals.season_plan(lab.service, "Community", 1)
+    [card] = [i for i in (*plan["needs"], *plan["sure"]) if i["kind"] == kind]
+    return card
+
+
+def remove_credits(lab, card=None):
+    card = card or removal_card(lab)
+    return approvals.decide(lab.service, card["media_version_id"], card["revision"], card["kind"], "remove")
+
+
+def test_a_card_offers_to_remove_plexs_skip_only_where_plex_has_one(lab):
+    plex_has_credits(lab)
+    analyse(lab, lab.episode(1), SURE_CREDITS, SURE_INTRO)
+
+    plan = approvals.season_plan(lab.service, "Community", 1)
+
+    cards = {i["kind"]: i for i in (*plan["needs"], *plan["sure"])}
+    assert cards["credits"]["plex_markers"] == [{"start_ms": 80_000, "end_ms": 95_000}]
+    assert cards["intro"]["plex_markers"] == []
+
+
+def test_removing_plexs_skip_backs_plex_up_takes_only_that_kind_out_and_keeps_the_proof_of_it(lab):
+    plex_has_credits(lab, intro=True)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    intro_payload = _payload(lab.plex, "pv:intros")
+    before = lab.rows()
+
+    done = remove_credits(lab)
+
+    assert lab.backups.calls[0]["rows"] == before  # backed up before anything was written
+    assert done["backup"]["created"] is True
+    assert done["removed"] == [{"start_ms": 80_000, "end_ms": 95_000}]
+    assert _marker_rows(lab.plex, "credits") == [] and _payload(lab.plex, "pv:credits") is None  # read back from Plex
+    assert (_marker_times(lab.plex, "intro"), _payload(lab.plex, "pv:intros")) == ([(10_000, 20_000)], intro_payload)
+    assert lab.applied()["n"] == 1
+    assert lab.store.no_skip([ep.vid])[ep.vid]["credits"]["spans"] == [(80_000, 95_000)]
+    assert done["undo"] == {"decision": "restore_plex_skip", "kind": "credits", "change_id": done["change_id"]}
+
+
+def test_undoing_a_removal_gives_plex_its_skip_back_exactly_and_forgets_the_no_skip(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    before = lab.rows()
+    done = remove_credits(lab)
+
+    back = approvals.decide(
+        lab.service,
+        ep.vid,
+        lab.store.get_result(ep.vid).result_revision,
+        "credits",
+        **{k: v for k, v in done["undo"].items() if k != "kind"},
+    )
+
+    assert lab.rows() == before
+    assert lab.store.no_skip([ep.vid]) == {}
+    assert back["undo"]["decision"] == "remove"
+
+
+def test_a_removal_stays_in_recent_changes_with_its_undo_until_it_is_undone(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    assert approvals.recent_removals(lab.service) == []
+    done = remove_credits(lab)
+
+    [entry] = approvals.recent_removals(lab.service)
+
+    assert (entry["change_id"], entry["kinds"], entry["label"], entry["media_version_id"]) == (
+        done["change_id"],
+        ["credits"],
+        "S01E01",
+        ep.vid,
+    )
+    assert approvals.recent_automatic(lab.service) == []  # not something Reprise sent by itself
+    approvals.undo(lab.service, [{"media_version_id": ep.vid, "change_id": done["change_id"], "label": "S01E01"}])
+    assert approvals.recent_removals(lab.service) == []
+
+
+def test_the_tray_undo_of_a_removal_puts_plex_back_too(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    before = lab.rows()
+    done = remove_credits(lab)
+
+    back = approvals.undo(
+        lab.service, [{"media_version_id": ep.vid, "change_id": done["change_id"], "span_ids": [], "label": "S01E01"}]
+    )
+
+    assert back["failed"] == [] and lab.rows() == before and lab.store.no_skip([ep.vid]) == {}
+
+
+def test_a_removal_teaches_nothing_and_a_new_analysis_neither_asks_again_nor_sends_a_skip_there(lab):
+    plex_has_credits(lab)
+    ep = lab.episode(1)
+    lab.analyse(ep, confirmed(ep, "credits", 80_000, 95_000))
+    revision = lab.store.get_result(ep.vid).result_revision
+    approvals.decide(lab.service, ep.vid, revision, "credits", "remove")
+    lab.plex_markers["1"] = []  # Plex serves none now
+
+    with lab.store.marker_store._reading() as conn:  # nothing approved by the owner: the season pattern has nothing new
+        assert truthcases.versions_with_truth(conn) == []
+    assert owner_spans(lab, ep) == []
+    lab.analyse(ep, confirmed(ep, "credits", 80_000, 95_000))  # analysed again: a new result
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE
+    assert lab.sweep(T0) == 0 and _marker_rows(lab.plex, "credits") == []  # not sent by itself
+    with pytest.raises(ReviewRefused):
+        approvals.send(lab.service, "Community", 1, "sure")
+    assert _marker_rows(lab.plex, "credits") == []
+
+
+def test_when_plex_puts_a_removed_skip_back_one_question_is_raised_and_nothing_is_removed(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    remove_credits(lab)
+    lab.plex_markers["1"] = []
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE
+    changes = lab.applied()["n"]
+
+    lab.plex_markers["1"] = [{"kind": "credits", "start_ms": 81_000, "end_ms": 96_000}]  # Plex detected one again
+    approvals.queue(lab.service)  # looking twice raises nothing more
+    plan = approvals.season_plan(lab.service, "Community", 1)
+
+    [card] = plan["needs"]
+    assert (card["rule"], card["redetected"], card["kind"], card["source"]) == ("redetected", True, "credits", "Plex")
+    assert card["plex_markers"] == [{"start_ms": 81_000, "end_ms": 96_000}]
+    assert lab.applied()["n"] == changes and lab.store.no_skip([ep.vid])  # Reprise removed nothing by itself
+
+    approvals.decide(
+        lab.service, ep.vid, card["revision"], "credits", "accept_plex_skip", start_ms=81_000, end_ms=96_000
+    )
+    assert approvals.queue(lab.service)["totals"] == EMPTY_QUEUE  # kept: not asked again for that skip
+
+
+def test_a_skip_the_owner_approves_after_removing_ends_the_no_skip(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    remove_credits(lab)
+    revision = lab.store.get_result(ep.vid).result_revision
+
+    approvals.decide(lab.service, ep.vid, revision, "credits", "skip", start_ms=80_000, end_ms=DURATION)
+
+    assert lab.store.no_skip([ep.vid]) == {}
+
+
+def test_both_copies_of_an_episode_remember_the_removal(lab):
+    first = lab.episode(1)
+    second = lab.copy_of(first)
+    plex_has_credits(lab)
+    analyse(lab, first, SURE_CREDITS)
+    analyse(lab, second, SURE_CREDITS)
+
+    remove_credits(lab, removal_card(lab))
+
+    assert set(lab.store.no_skip([first.vid, second.vid])) == {first.vid, second.vid}
+
+
+def test_a_removal_is_refused_with_nothing_written_when_it_is_not_safe(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    card = removal_card(lab)
+    before = lab.rows()
+
+    lab.publisher.writes_enabled = False
+    with pytest.raises(ReviewRefused, match="Sending to Plex is turned off"):
+        remove_credits(lab, card)
+    lab.publisher.writes_enabled = True
+
+    lab.backups.error = plexbackup.BackupFailed("The backup folder could not be written.")
+    with pytest.raises(ReviewRefused, match="could not back up"):
+        remove_credits(lab, card)
+    lab.backups.error = None
+
+    revision = lab.store.get_result(ep.vid).result_revision
+    with pytest.raises(RevisionConflict):
+        approvals.decide(lab.service, ep.vid, revision + 1, "credits", "remove")
+
+    assert lab.rows() == before and lab.store.no_skip([ep.vid]) == {}
+
+
+def test_a_removal_is_refused_where_the_owner_approved_a_skip_and_where_plex_has_none(lab):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    card = removal_card(lab)
+    approvals.decide(lab.service, ep.vid, card["revision"], "credits", "skip", start_ms=80_000, end_ms=DURATION)
+    with pytest.raises(ReviewRefused, match="Undo that first"):
+        approvals.decide(lab.service, ep.vid, lab.store.get_result(ep.vid).result_revision, "credits", "remove")
+
+    other = analyse(lab, lab.episode(2), SURE_CREDITS)  # Plex has no skip at all on this one
+    with pytest.raises(ReviewRefused, match="Plex has no credits skip here"):
+        approvals.decide(lab.service, other.vid, lab.store.get_result(other.vid).result_revision, "credits", "remove")
+    assert lab.store.no_skip([other.vid]) == {}

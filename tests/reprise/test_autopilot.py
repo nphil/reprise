@@ -888,6 +888,30 @@ def test_the_backfill_re_reads_a_finished_episode_only_for_a_show_the_new_pictur
     assert env.autopilot.plan_backfill(START) == ["fresh", "helped"]
 
 
+def test_the_re_checks_of_a_show_analysed_first_are_never_dropped_for_a_low_benefit_score(
+    env, backfill, settings, monkeypatch
+):
+    first = {**unread("first-recheck", show="Arnold", show_key="5"), "upgrade": True}
+    other = {**unread("other-recheck", show="Settled", show_key="2"), "upgrade": True}
+    backfill.rows = [other, first]
+    monkeypatch.setattr(env.service.store, "upgrade_benefit", lambda: {})
+    env.autopilot.update_settings({"analyse_first_shows": ["5"]})
+    assert env.autopilot.plan_backfill(START) == ["first-recheck"]
+
+
+def test_a_re_check_of_a_show_analysed_first_is_queued_above_the_new_file_backlogs_like_its_new_files(
+    env, backfill, settings, monkeypatch
+):
+    monkeypatch.setattr(env.service.store, "upgrade_benefit", lambda: {"2": 1})
+    env.autopilot.update_settings({"analyse_first_shows": ["5"]})
+    backfill.rows = [{**unread("first-recheck", show="Arnold", show_key="5"), "upgrade": True}]
+    assert env.autopilot.plan_backfill(START) == ["first-recheck"]
+    backfill.jobs.clear()
+    backfill.rows = [{**unread("other-recheck", show="Settled", show_key="2"), "upgrade": True}]
+    assert env.autopilot.plan_backfill(START) == ["other-recheck"]
+    assert backfill.urgent == [True, False]
+
+
 @pytest.mark.parametrize(
     "rows, label",
     [

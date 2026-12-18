@@ -68,6 +68,8 @@ KINDS = ("intro", "credits")
 KIND_WORD = {"intro": "Intro", "credits": "Credits"}
 SURE, NEEDS = "sure", "needs"
 CORRECTION_DECISIONS = ("correct", "keep_approval", "revert_correction", "reopen_correction")
+# the owner takes Plex's own skip of one kind out of an episode, and the answers around it (see ``_decide_removal``)
+REMOVAL_DECISIONS = ("remove", "restore_plex_skip", "accept_plex_skip", "reopen_plex_skip")
 MIN_CREDITS_MS = 10_000  # credits shorter than this are never sent by Reprise, so a Plex marker like that is suspect
 SAME_MS = (
     2000  # a suggestion this close to what Plex serves is not worth a decision: nobody would notice the difference
@@ -148,10 +150,11 @@ def _brief(text, limit=240):
     return text[: end + 1] if end > 0 else text[: limit - 1].rstrip() + "…"
 
 
-def _decisions(version_id, meta, result, duration_ms, flags=(), marks=()):
+def _decisions(version_id, meta, result, duration_ms, flags=(), marks=(), removed=frozenset()):
     """The decisions one analysis leaves for the owner, one per kind: ``[item]``. See the module docstring. ``flags`` are
     the credits skips of Plex's found to cover story (``store.story_under_open``); ``marks`` the file's chapters as the
-    cross-check kept them (``store.chapters_of``)."""
+    cross-check kept them (``store.chapters_of``). ``removed`` are the kinds whose skip the owner took out of Plex: they
+    are the owner's answer ("no skip here"), so nothing is asked about them again (see ``_redetected``)."""
     if not _current(result):
         return []
     from .localvision import MEDIUM
@@ -159,7 +162,7 @@ def _decisions(version_id, meta, result, duration_ms, flags=(), marks=()):
     from .service import confident_picks
 
     sure_ids = {r.id for r in confident_picks(result.ranges, result.evidence)}
-    owned = {r.kind for r in result.ranges if is_owner_span(r) and r.review_status == "approved"}
+    owned = {r.kind for r in result.ranges if is_owner_span(r) and r.review_status == "approved"} | set(removed)
     grades = _grades(result.evidence)
     why = {e.id: e.reason for e in result.evidence if e.reason}
     checks = {e.id: e.metrics["consensus"] for e in result.evidence if e.metrics.get("consensus")}
@@ -635,6 +638,7 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True)
     corrections = store.open_corrections() if approved else {}
     flags = store.story_under_open(sorted(proposed | approved))
     marks = store.chapters_of(sorted(proposed))
+    removed = store.no_skip(sorted(proposed))
     with one_look():
         loaded = store.read_results(sorted(proposed | approved))
         for version_id in sorted(loaded):
@@ -643,7 +647,13 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True)
             key = (str(meta["show_title"]), meta.get("season"))
             if version_id in proposed:
                 for item in _decisions(
-                    version_id, meta, result, version.duration_ms, flags.get(version_id, ()), marks.get(version_id, ())
+                    version_id,
+                    meta,
+                    result,
+                    version.duration_ms,
+                    flags.get(version_id, ()),
+                    marks.get(version_id, ()),
+                    frozenset(removed.get(version_id, ())),
                 ):
                     groups[key][item["bucket"]].append(item)
             if version_id in approved:
@@ -660,12 +670,80 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True)
         group["ready"].sort(key=lambda i: i["episode"] or 0)
     if plex:
         groups.plex = _prune(service, groups, rows, flags, screen=screen)
+        _redetected(service, groups, rows, wanted)
     _merge_copies(store, groups)
     for group in groups.values():
         for item in (*group[SURE], *group[NEEDS]):
             for private in [k for k in item if k.startswith("_")]:
                 del item[private]
     return groups
+
+
+def _redetected(service, groups, rows, wanted):
+    """The question for a skip Plex serves again after the owner removed it (``remove_plex_skip``): one card for the
+    episode and kind, in "needs you", until the owner removes it again, keeps it (``accept_plex_skip``) or Plex stops
+    serving it. Reprise never removes it by itself and never sends a skip of that kind there. Reads Plex only for the
+    episodes the owner removed a skip from."""
+    store = service.store
+    removed = {v: kinds for v, kinds in store.no_skip().items() if v in rows and wanted(v)}
+    if not removed:
+        return
+    markers, hidden, errors = groups.plex
+    missing = [(v, rows[v]["metadata"]) for v in sorted(removed) if v not in markers]
+    if missing:
+        found, kinds, problems = _plex_view(service, missing)
+        markers.update(found)
+        hidden.update(kinds)
+        errors |= problems
+    loaded = store.read_results(sorted(removed))
+    for version_id in sorted(removed):
+        if version_id not in loaded or version_id not in markers:
+            continue
+        version, result = loaded[version_id]
+        meta = rows[version_id]["metadata"]
+        for kind, record in removed[version_id].items():
+            if kind in hidden.get(version_id, ()):
+                continue
+            again = [
+                m
+                for m in markers[version_id]
+                if m["kind"] == kind
+                and not any(
+                    abs(m["start_ms"] - s) <= TOLERANCE_MS and abs(m["end_ms"] - e) <= TOLERANCE_MS
+                    for s, e in record["accepted"]
+                )
+            ]
+            if not again:
+                continue
+            first = min(again, key=lambda m: m["start_ms"])
+            where = ", ".join(
+                f"{_stamp(m['start_ms'])} to {_stamp(m['end_ms'])}" for m in sorted(again, key=lambda m: m["start_ms"])
+            )
+            groups[(str(meta["show_title"]), meta.get("season"))][NEEDS].append(
+                {
+                    "media_version_id": version_id,
+                    "episode": meta.get("episode"),
+                    "title": meta.get("title", ""),
+                    "label": episode_label(meta),
+                    "kind": kind,
+                    "bucket": NEEDS,
+                    "start_ms": first["start_ms"],
+                    "end_ms": first["end_ms"],
+                    "duration_ms": version.duration_ms,
+                    "how_sure": None,
+                    "source": "Plex",
+                    "reason": f"You removed Plex's {kind} skip here. Plex has a {kind} skip again ({where}). Nothing was changed.",
+                    "agreement": [],
+                    "dissent": [],
+                    "range_ids": [],
+                    "revision": result.result_revision,
+                    "rule": reviewrules.REDETECTED,
+                    "human": reviewrules.WHY[reviewrules.REDETECTED],
+                    "redetected": True,
+                }
+            )
+    for group in groups.values():
+        group[NEEDS].sort(key=lambda i: (i["episode"] or 0, i["kind"]))
 
 
 def _merge_copies(store, groups):
@@ -1005,6 +1083,13 @@ def season_plan(service, show, season):
                     item["kind"], item["start_ms"], item["end_ms"], markers.get(version_id), hidden.get(version_id, ())
                 )
             )
+            # what "Remove Plex's skip" would take out: every marker of this kind Plex serves now (none when Plex could
+            # not be read for the episode or its library hides the kind)
+            item["plex_markers"] = [
+                {"start_ms": m["start_ms"], "end_ms": m["end_ms"]}
+                for m in sorted(markers.get(version_id) or (), key=lambda m: (m["start_ms"], m["end_ms"]))
+                if m["kind"] == item["kind"] and item["kind"] not in hidden.get(version_id, ())
+            ]
     ready_spans = []
     for item in group["ready"]:
         version_id = item["media_version_id"]
@@ -1066,6 +1151,7 @@ def decide(
     span_id=None,
     range_ids=(),
     copies=None,
+    change_id=None,
 ):
     """Settle one suggestion. ``skip`` sets the owner's own exact skip at ``start_ms``-``end_ms`` (what the owner saw,
     or moved); ``keep`` rejects the suggestions of this kind; ``restore`` takes either back (the ``undo`` that every
@@ -1081,6 +1167,10 @@ def decide(
         raise ReviewRefused("Only an intro or a credits skip can be decided here.")
     if decision in CORRECTION_DECISIONS:
         return _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms)
+    if decision in REMOVAL_DECISIONS:
+        return _decide_removal(
+            service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, change_id
+        )
     stored = service.store.get_result(media_version_id)
     if stored is None:
         raise KeyError(media_version_id)
@@ -1140,6 +1230,8 @@ def decide(
         raise RevisionConflict("result changed or is not current")
     else:
         saved = stored
+    if decision == "skip":  # the owner sets a skip there after all: the earlier "no skip here" no longer stands
+        service.store.forget_no_skip(media_version_ids=[media_version_id], kind=kind)
     if decision == "keep" and story:
         service.store.settle_story_under(media_version_id, kind, "kept")
     elif reopen:
@@ -1267,6 +1359,74 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
     return {**saved, **answer, "undo": undo}
 
 
+def _decide_removal(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, change_id):
+    """The owner's answers about a skip of Plex's they do not want. ``remove`` takes every Plex marker of ``kind`` out
+    of the episode, through the same owner publish path as an approval (backup first, journalled, read back after
+    writing); its undo, ``restore_plex_skip`` (with the ``change_id``), puts Plex back as it was. ``accept_plex_skip``
+    answers the question raised when Plex serves a removed skip again by keeping it (``start_ms``-``end_ms`` is the one
+    shown); its undo is ``reopen_plex_skip``. Nothing here teaches the season pattern a skip."""
+    store = service.store
+    stored = store.get_result(media_version_id)
+    if stored is None:
+        raise KeyError(media_version_id)
+    answer = {"media_version_id": media_version_id, "kind": kind, "decision": decision}
+    if decision == "restore_plex_skip":
+        if not isinstance(change_id, str) or service.publisher is None:
+            raise ReviewRefused("Say which removal to take back.")
+        try:
+            service.publisher.undo(change_id, OWNER)
+        except Exception as exc:
+            raise ReviewRefused(_undo_reason(exc)) from exc
+        return {**answer, "revision": stored.result_revision, "undo": {"decision": "remove", "kind": kind}}
+    if stored.result_revision != expected_revision:
+        raise RevisionConflict("result changed or is not current")
+    if decision == "remove":
+        return {**answer, **_remove_plex_skip(service, media_version_id, stored, kind)}
+    if type(start_ms) is not int or type(end_ms) is not int:
+        raise ReviewRefused("Say which skip.")
+    copies = [media_version_id, *store.other_copies(media_version_id)]
+    if decision == "accept_plex_skip":
+        if kind not in store.no_skip([media_version_id]).get(media_version_id, {}):
+            raise ReviewRefused("There is nothing left to decide for this one.")
+        store.accept_no_skip_again(copies, kind, [(start_ms, end_ms)])
+        undo = {"decision": "reopen_plex_skip", "kind": kind, "start_ms": start_ms, "end_ms": end_ms}
+    else:
+        store.reopen_no_skip(copies, kind, [(start_ms, end_ms)])
+        undo = {"decision": "accept_plex_skip", "kind": kind, "start_ms": start_ms, "end_ms": end_ms}
+    return {**answer, "revision": stored.result_revision, "undo": undo}
+
+
+def _remove_plex_skip(service, media_version_id, stored, kind):
+    """Take Plex's ``kind`` skip off the episode and record the owner's "no skip of this kind here". Refused, with the
+    reason in plain words and nothing written to Plex, when sending is off, the owner approved a skip of this kind
+    (undo that instead), Plex holds none, or today's backup of Plex's database cannot be made."""
+    state = sending(service)
+    if not state["enabled"]:
+        raise ReviewRefused(state["message"])
+    store = service.store
+    for version_id in (media_version_id, *store.other_copies(media_version_id)):
+        result = stored if version_id == media_version_id else store.get_result(version_id)
+        if result is not None and any(
+            is_owner_span(r) and r.review_status == "approved" and r.kind == kind for r in result.ranges
+        ):
+            raise ReviewRefused(f"You approved a {kind} skip for this episode. Undo that first, then remove Plex's.")
+    backup = _backup(service, [media_version_id], None)
+    status, detail = _send_one(service, media_version_id, remove=(kind,))
+    if status != "sent":
+        raise ReviewRefused(detail if status != "already" else f"Plex has no {kind} skip here. Nothing to remove.")
+    service.publisher.sync_no_skip(detail["id"])
+    removed = sorted(
+        {(m["start_ms"], m["end_ms"]) for m in detail["before_markers"] if m["type"] == kind and not m["unchanged"]}
+    )
+    return {
+        "revision": stored.result_revision,
+        "change_id": detail["id"],
+        "removed": [{"start_ms": s, "end_ms": e} for s, e in removed],
+        "backup": backup,
+        "undo": {"decision": "restore_plex_skip", "kind": kind, "change_id": detail["id"]},
+    }
+
+
 def add_correction(
     service, media_version_id, kind, start_ms, end_ms, note=None, *, source="Added by request", differs_ms=None
 ):
@@ -1387,8 +1547,9 @@ def _backup(service, versions, now):
     return {"created": created, "files": [f.rsplit("/", 1)[-1] for f in files]}
 
 
-def _send_one(service, version_id):
-    """Prepare and apply one episode through the publisher, as a manual send does. ``(state, detail)``: ``sent`` with
+def _send_one(service, version_id, remove=()):
+    """Prepare and apply one episode through the publisher, as a manual send does (``remove``: kinds to take out of
+    Plex instead, see ``_remove_plex_skip``). ``(state, detail)``: ``sent`` with
     the change, ``already`` (Plex holds exactly what was approved: nothing to send), ``failed`` with a reason (nothing
     reached Plex and only the owner can fix it), ``later`` with a reason (nothing reached Plex, but Plex's database was
     in the way and the same send may work later), ``unreachable`` (Plex could not be reached) or ``uncertain`` (nobody
@@ -1399,9 +1560,9 @@ def _send_one(service, version_id):
     if result is None or not bindings:
         return "failed", "It is no longer in the library."
     try:
-        change = publisher.prepare(version_id, result.result_revision, bindings[0][0], OWNER)
-    except NothingToPublish:
-        return "already", NOTHING_TO_SEND
+        change = publisher.prepare(version_id, result.result_revision, bindings[0][0], OWNER, remove=remove)
+    except NothingToPublish as exc:
+        return "already", (str(exc) if remove else NOTHING_TO_SEND)
     except Exception as exc:
         if _transient(exc):
             return "unreachable", "Plex could not be reached."
@@ -1662,6 +1823,40 @@ def recent_automatic(service, *, since=None, limit=50, exclude=()):
                 "sent_at": row["updated_at"],
                 "span_ids": spans,
                 "origin": "local_model" if spans else "sure",
+            }
+        )
+    return found
+
+
+def recent_removals(service, *, days=30, limit=50, exclude=()):
+    """The skips the owner took out of Plex (``remove``) that are still out, newest first, so Recent changes keeps
+    their Undo after a reload. An entry is ``{"change_id", "media_version_id", "show", "season", "episode", "label",
+    "kinds", "sent_at"}``; a later undo takes it out of the list."""
+    if service.publisher is None:
+        return []
+    sql = (
+        "SELECT id,media_version_id,updated_at,json_extract(payload,'$.remove') AS removed "
+        "FROM reprise_publication_changes WHERE state='applied' AND actor!=? "
+        "AND json_array_length(json_extract(payload,'$.remove'))>0 AND updated_at>=? ORDER BY updated_at DESC,rowid DESC LIMIT ?"
+    )
+    with service.store.marker_store._reading() as conn:
+        rows = conn.execute(sql, (AUTO_ACTOR, time.time() - days * 86400, limit)).fetchall()
+    found = []
+    for row in rows:
+        if row["id"] in exclude:
+            continue
+        bindings = service._bindings(row["media_version_id"])
+        meta = bindings[0][2] if bindings else {}
+        found.append(
+            {
+                "change_id": row["id"],
+                "media_version_id": row["media_version_id"],
+                "show": meta.get("show_title"),
+                "season": meta.get("season"),
+                "episode": meta.get("episode"),
+                "label": episode_label(meta),
+                "kinds": [kind for kind in KINDS if kind in json.loads(row["removed"] or "[]")],
+                "sent_at": row["updated_at"],
             }
         )
     return found

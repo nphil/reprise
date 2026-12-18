@@ -1239,6 +1239,9 @@ class RepriseService:
                 continue
             stored = self.store.get_result(version_id)
             picks = confident_picks(stored.ranges, stored.evidence) if stored else []
+            if picks:  # a kind whose Plex skip the owner removed from this episode stays without one
+                gone = self.store.no_skip([version_id]).get(version_id, ())
+                picks = [r for r in picks if r.kind not in gone]
             if not picks:
                 if only is not None:
                     skipped.append({"id": version_id, "episode": meta.get("episode"), "reason": NOT_SURE_ANY_MORE})

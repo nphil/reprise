@@ -10,7 +10,7 @@
   const fmt = Clip.fmt;
   const queueEl = $('apQueue'), reviewEl = $('apReview'), noticeEl = $('apNotice'), subEl = $('apSub'), sentEl = $('apSent'), accuracyEl = $('apAccuracy'), titleEl = $('apTitle');
 
-  const state = { sent: [], review: null, route: 0, sending: false, score: null };
+  const state = { sent: [], review: null, route: 0, sending: false, score: null, clearedRemovals: new Set() };
 
   /* ── small helpers ────────────────────────────────────────────────────────────────────────────────────────── */
   const el = (tag, cls, text) => {
@@ -423,6 +423,14 @@
       view.canUndo = true;
       return view;
     }
+    if (r.removed) {   // Plex’s own skip was taken out by the owner: one row, with the Undo that puts it back
+      view.title = 'Removed Plex’s ' + r.sent[0].kinds.map(kind => KIND[kind].toLowerCase()).join(' and ') + ' skip';
+      view.detail.push(r.sent[0].label);
+      if (r.backup) view.detail.push('Plex was backed up first');
+      view.mark = 'x-circle';
+      view.canUndo = r.sent.length > 0;
+      return view;
+    }
     if (r.sent.length) {
       view.title = 'Sent skips for ' + plural(r.sent.length, 'episode') + ' to Plex';
       if (r.backup) view.detail.push('Plex was backed up first');
@@ -457,6 +465,7 @@
   const autoIds = entries => entries.filter(entry => entry.auto).flatMap(entry => entry.auto.change_ids);
   async function clearNotices(entries, everything) {
     const ids = autoIds(entries);
+    for (const entry of entries) if (entry.result.removed) state.clearedRemovals.add(entry.result.sent[0]?.change_id);
     state.sent = state.sent.filter(entry => !entries.includes(entry));
     renderSent();
     if (ids.length) {
@@ -578,14 +587,26 @@
       };
     });
   }
+  function removalEntries(list) {
+    return list.map(item => ({
+      result: {
+        show: item.show, season: item.season, removed: true, approved: [], failed: [], stopped: null, backup: null,
+        sent: [{ media_version_id: item.media_version_id, change_id: item.change_id, kinds: item.kinds, label: item.label, span_ids: [] }],
+      },
+      label: [item.show || 'An episode', item.season == null ? null : 'Season ' + item.season].filter(Boolean).join(' · '),
+      undone: null, busy: false,
+    }));
+  }
   async function loadAutomatic() {
-    let found;
-    try { found = (await api('/approvals/automatic')).sent || []; }
+    let found, removedFound;
+    try { const answer = await api('/approvals/automatic'); found = answer.sent || []; removedFound = answer.removed || []; }
     catch (_) {
       renderSent('Couldn’t load recent changes.');
       return;
     }
-    const mine = state.sent.filter(entry => !entry.auto);
+    // Plex skips the owner took out stay listed (with their Undo) after a reload, unless this page already shows or cleared them
+    const shown = new Set([...state.clearedRemovals, ...state.sent.filter(entry => entry.result.removed).map(entry => entry.result.sent[0]?.change_id)]);
+    const mine = [...state.sent.filter(entry => !entry.auto), ...removalEntries(removedFound.filter(item => !shown.has(item.change_id)))];
     const kept = state.sent.filter(entry => entry.auto && entry.undone);
     const known = new Set(kept.flatMap(entry => entry.auto.change_ids));
     const fresh = autoGroups(found.filter(item => !known.has(item.change_id)));
@@ -823,6 +844,101 @@
     if (rv.tray) { rv.tray.disconnect(); rv.tray = null; document.documentElement.style.removeProperty('scroll-padding-bottom'); }
   }
 
+  /* ── removing Plex’s own skip: the button, the one-line account, and a confirm step before anything is written ─── */
+  const removable = item => item.type !== 'correction' && Array.isArray(item.plex_markers) && item.plex_markers.length > 0;
+  function removeSentence(item) {
+    const word = KIND[item.kind].toLowerCase();
+    const spans = item.plex_markers.map(m => fmt(m.start_ms) + ' to ' + fmt(m.end_ms));
+    return 'Removes Plex’s ' + (spans.length === 1 ? word + ' skip ' + spans[0] : spans.length + ' ' + word + ' skips (' + spans.join(', ') + ')')
+      + '. This episode will have no ' + word + ' skip.';
+  }
+
+  /* The bottom bar of one card: the choices, or (after "Remove Plex’s skip") the question that has to be answered first. */
+  function trayRow(rv, item, fix) {
+    const row = el('div', 'lu-trow');
+    const sum = el('div', 'lu-tsum');
+    const buttons = el('div', 'ap-buttons');
+    if (rv.confirming && removable(item)) {
+      sum.append(el('b', null, 'Remove Plex’s ' + KIND[item.kind].toLowerCase() + ' skip?'), el('span', 'ap-times', removeSentence(item)));
+      buttons.append(button('Remove from Plex', { cls: 'lu-danger', icon: 'x-circle', key: 'R', act: 'remove-yes' }),
+        button('Cancel', { key: 'Esc', act: 'remove-no' }));
+      row.append(sum, buttons);
+      return row;
+    }
+    sum.append(el('b', null, KIND[item.kind] + (fix ? ' correction' : item.redetected ? ' skip Plex put back' : ' skip')));
+    const times = el('span', 'ap-times'); times.id = 'apTimes';
+    sum.append(times);
+    if (item.redetected) {   // nothing of Reprise’s to approve here: keep Plex’s skip, or take it out again
+      buttons.append(button('Keep Plex’s skip', { cls: 'lu-primary', icon: 'check2', key: 'K', act: 'keep' }));
+    } else {
+      const adjust = button('Adjust timings', { icon: 'sliders', key: 'A', act: 'adjust' });
+      adjust.setAttribute('aria-pressed', String(rv.adjusting));
+      buttons.append(button(fix ? 'Approve correction' : 'Approve skip', { cls: 'lu-primary', icon: 'check2', key: 'S', act: 'skip' }),
+        button(fix ? 'Keep my approval' : 'Keep Plex unchanged', { key: 'K', act: 'keep' }), adjust);
+    }
+    if (removable(item)) buttons.append(button('Remove Plex’s skip', { cls: 'lu-danger', icon: 'x-circle', key: 'R', act: 'remove' }));
+    row.append(sum, buttons);
+    return row;
+  }
+
+  function showConfirm(on) {
+    const rv = state.review;
+    if (!rv || rv.busy || rv.index >= rv.items.length) return false;
+    const item = rv.items[rv.index];
+    if (on && !removable(item)) return false;
+    if (Boolean(rv.confirming) === on) return false;
+    rv.confirming = on;
+    const tray = reviewEl.querySelector('.ap-choose');
+    tray.replaceChildren(trayRow(rv, item, item.type === 'correction'));
+    paintTimes();
+    tray.querySelector(on ? '[data-act="remove-yes"]' : '[data-act="remove"]')?.focus({ preventScroll: true });
+    return true;
+  }
+
+  /* One request: Plex is backed up, the skip is taken out and read back, and the answer carries the Undo. */
+  async function removePlexSkip() {
+    const rv = state.review;
+    if (!rv || rv.busy || !rv.confirming || rv.index >= rv.items.length) return;
+    const item = rv.items[rv.index];
+    rv.busy = true;
+    reviewEl.classList.add('is-busy');
+    try {
+      const answer = await api('/approvals/decide', {
+        media_version_id: item.media_version_id, expected_revision: rv.revs.get(item.media_version_id), kind: item.kind, decision: 'remove',
+      });
+      if (state.review !== rv) return;
+      rv.revs.set(item.media_version_id, answer.revision);
+      rv.history.push({ index: rv.index, item, decision: 'remove', undo: answer.undo });
+      rv.confirming = false;
+      rv.index += 1;
+      rv.adjusting = location.hash === '#fix';
+      rv.active = 'start';
+      state.sent.unshift({
+        result: {
+          show: rv.show, season: rv.season, removed: true, approved: [], failed: [], stopped: null,
+          sent: [{ media_version_id: item.media_version_id, change_id: answer.change_id, kinds: [item.kind], label: item.label, span_ids: [] }],
+          backup: answer.backup,
+        },
+        label: rv.show + ' · ' + (rv.label || 'Season ' + rv.season), undone: null, busy: false,
+      });
+      renderSent();
+      toast('Removed Plex’s ' + KIND[item.kind].toLowerCase() + ' skip. Plex was backed up first.', { undo: () => { if (state.review === rv) undoLast(); }, ms: 12000 });
+      renderReview();
+    } catch (error) {
+      if (state.review !== rv) return;
+      if (error.status === 409) {
+        toast(error.message + ' Reloading this review.', { tone: 'bad' });
+        loadRoute();
+        return;
+      }
+      rv.confirming = false;
+      renderReview();
+      toast(error.message, { tone: 'bad' });
+    } finally {
+      if (state.review === rv) { rv.busy = false; reviewEl.classList.remove('is-busy'); }
+    }
+  }
+
   function renderReview() {
     const rv = state.review;
     if (!rv) return;
@@ -849,7 +965,7 @@
     const help = el('div', 'lu-panel ap-keys'); help.id = 'apKeys'; help.hidden = true;
     for (const [key, what] of [['S', 'Approve skip'], ['K', 'Keep Plex unchanged'], ['A', 'Open full timeline'], ['Space', 'Play the selected edge'],
       ['1 2', 'Pick the start or end'], ['← →', 'Move by 0.5 s (Shift: 2 s)'], ['C', 'Snap forward to the next cut'],
-      ['M', 'Approve all matching skips (when offered)'], ['U', 'Undo the last choice'], ['Esc', 'Back to season']]) {
+      ['R', 'Remove Plex’s skip (asks first)'], ['M', 'Approve all matching skips (when offered)'], ['U', 'Undo the last choice'], ['Esc', 'Back to season']]) {
       help.append(el('kbd', 'lu-kbd', key), el('span', 'lu-muted', what));
     }
 
@@ -901,21 +1017,15 @@
     const note = el('p', 'lu-cap lu-muted ap-plex');
     note.append(icon('info-circle'), plexNote(item));
     card.append(note);
+    if (removable(item)) {   // the one plain line that says what "Remove Plex’s skip" would do
+      const remove = el('p', 'lu-cap lu-muted ap-plex ap-remove-note');
+      remove.append(icon('x-circle'), removeSentence(item));
+      card.append(remove);
+    }
 
     const tray = el('div', 'lu-tray ap-choose');
     tray.setAttribute('role', 'group'); tray.setAttribute('aria-label', 'Your choice');
-    const row = el('div', 'lu-trow');
-    const sum = el('div', 'lu-tsum');
-    sum.append(el('b', null, KIND[item.kind] + (fix ? ' correction' : ' skip')));
-    const times = el('span', 'ap-times'); times.id = 'apTimes';
-    sum.append(times);
-    const buttons = el('div', 'ap-buttons');
-    const adjust = button('Adjust timings', { icon: 'sliders', key: 'A', act: 'adjust' });
-    adjust.setAttribute('aria-pressed', String(rv.adjusting));
-    buttons.append(button(fix ? 'Approve correction' : 'Approve skip', { cls: 'lu-primary', icon: 'check2', key: 'S', act: 'skip' }),
-      button(fix ? 'Keep my approval' : 'Keep Plex unchanged', { key: 'K', act: 'keep' }), adjust);
-    row.append(sum, buttons);
-    tray.append(row);
+    tray.append(trayRow(rv, item, fix));
 
     reviewEl.replaceChildren(top, bar, help, card, tray);
     keepClearOfTray(rv, tray);
@@ -1007,11 +1117,13 @@
     if (!rv || rv.busy || rv.index >= rv.items.length || !rv.clips) return;
     const item = rv.items[rv.index], start = rv.clips.start.edge, end = rv.clips.end.edge;
     // A correction is answered the same two ways: approve it (replacing the approval) or keep the approval.
-    const decision = item.type === 'correction' ? (choice === 'skip' ? 'correct' : 'keep_approval') : choice;
+    if (item.redetected && choice !== 'keep') return;   // Plex’s own skip: there is nothing of Reprise’s to approve
+    const decision = item.type === 'correction' ? (choice === 'skip' ? 'correct' : 'keep_approval') : item.redetected ? 'accept_plex_skip' : choice;
     const body = {
       media_version_id: item.media_version_id, expected_revision: rv.revs.get(item.media_version_id), kind: item.kind, decision,
     };
     if (decision === 'skip' || decision === 'correct') Object.assign(body, { start_ms: start, end_ms: end });
+    if (decision === 'accept_plex_skip') Object.assign(body, { start_ms: item.start_ms, end_ms: item.end_ms });
     rv.busy = true;
     reviewEl.classList.add('is-busy');
     try {
@@ -1027,6 +1139,7 @@
         skip: 'Skip approved. Nothing sent to Plex.',
         correct: 'Correction approved. It replaces your earlier approval. Nothing sent to Plex.',
         keep_approval: 'Kept your approval. Nothing changed.',
+        accept_plex_skip: 'Kept Plex’s skip. You won’t be asked again.',
       }[decision] || 'Suggestion dismissed. Plex unchanged.',
         { undo: () => { if (state.review === rv) undoLast(); } });
       renderReview();
@@ -1140,6 +1253,10 @@
       if (state.review !== rv) return;
       rv.revs.set(id, answer.revision);
       rv.history.pop();
+      if (last.decision === 'remove') {   // the Recent changes row for it says so too
+        const row = state.sent.find(entry => entry.result.removed && entry.result.sent[0]?.change_id === last.undo.change_id);
+        if (row) { row.undone = { restored: [{ media_version_id: id, label: last.item.label, withdrawn: false }], failed: [] }; renderSent(); }
+      }
       rv.index = last.index;
       const moved = Boolean(last.item.edit && (last.item.edit.start_ms !== last.item.start_ms || last.item.edit.end_ms !== last.item.end_ms));
       rv.adjusting = moved || location.hash === '#fix';
@@ -1158,7 +1275,8 @@
     teardownClips();
     const approved = rv.history.filter(h => h.decision === 'skip' || h.decision === 'correct').length;
     const kept = rv.history.filter(h => h.decision === 'keep_approval').length;
-    const dismissed = rv.history.length - approved - kept;
+    const removed = rv.history.filter(h => h.decision === 'remove').length;
+    const dismissed = rv.history.length - approved - kept - removed;
     const text = el('div', 'lu-col');
     const heading = el('h2', 'lu-title', rv.episode ? 'Episode review complete' : 'Timing review complete');
     heading.tabIndex = -1;
@@ -1166,7 +1284,9 @@
       approved ? plural(approved, 'skip') + ' approved' : '',
       kept ? plural(kept, 'approval') + ' kept' : '',
       dismissed ? plural(dismissed, 'suggestion') + ' dismissed' : '',
-    ].filter(Boolean).join(' · ')), el('p', 'lu-cap lu-muted', 'Nothing was sent to Plex.'));
+      removed ? plural(removed, 'Plex skip') + ' removed' : '',
+    ].filter(Boolean).join(' · ')), el('p', 'lu-cap lu-muted', removed
+      ? 'Plex was backed up first. Each removal is in Recent changes, with Undo.' : 'Nothing was sent to Plex.'));
     const box = el('div', 'lu-panel ap-done');
     const actions = el('div', 'ap-done-actions');
     const back = backToSeason(rv);
@@ -1188,6 +1308,9 @@
       case 'back': break; // the link handles the browser history
       case 'skip': decide('skip'); break;
       case 'keep': decide('keep'); break;
+      case 'remove': showConfirm(true); break;
+      case 'remove-no': showConfirm(false); break;
+      case 'remove-yes': removePlexSkip(); break;
       case 'adjust': if (rv) setAdjusting(!rv.adjusting); break;
       case 'undo': undoLast(); break;
       case 'keys': {
@@ -1208,9 +1331,11 @@
     if (from.closest && from.closest('input, textarea, select, video, dialog, [contenteditable], .lu-thm-pop')) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     const finished = rv.index >= rv.items.length;
+    if (rv.confirming && key !== 'Escape' && key !== 'r') return;   // while Plex’s skip is being asked about, nothing else answers
     if (key === 'Escape') {
       const panel = $('apKeys');
-      if (panel && !panel.hidden) {
+      if (rv.confirming) showConfirm(false);
+      else if (panel && !panel.hidden) {
         panel.hidden = true;
         const toggle = reviewEl.querySelector('[data-act="keys"]');
         toggle.setAttribute('aria-expanded', 'false');
@@ -1224,6 +1349,9 @@
     } else if (key === 's' || key === 'k') {
       if (event.repeat) return;   // a held key must never approve several in a row
       decide(key === 's' ? 'skip' : 'keep');
+    } else if (key === 'r') {
+      if (event.repeat) return;   // a held key must never confirm what the first press asked
+      if (rv.confirming) removePlexSkip(); else showConfirm(true);
     } else if (key === 'm') {
       if (event.repeat) return;
       reviewEl.querySelector('[data-act="batch"]')?.click();

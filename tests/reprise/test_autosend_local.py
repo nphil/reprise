@@ -574,7 +574,7 @@ def test_the_history_route_returns_the_entries_the_undo_route_takes_back(client,
         json={"changes": [{k: entry[k] for k in ("media_version_id", "change_id", "span_ids", "label")}]},
     )
     assert undone.status_code == 200 and len(undone.get_json()["restored"]) == 1
-    assert client.get("/api/reprise/approvals/automatic").get_json() == {"sent": []}
+    assert client.get("/api/reprise/approvals/automatic").get_json() == {"sent": [], "removed": []}
 
 
 def test_the_history_route_only_looks_back_as_far_as_asked(client, lab):
@@ -584,7 +584,7 @@ def test_the_history_route_only_looks_back_as_far_as_asked(client, lab):
         conn.execute("UPDATE reprise_publication_changes SET updated_at=?", (time.time() - 3 * 86400,))
 
     assert len(client.get("/api/reprise/approvals/automatic?days=7").get_json()["sent"]) == 1
-    assert client.get("/api/reprise/approvals/automatic?days=2").get_json() == {"sent": []}
+    assert client.get("/api/reprise/approvals/automatic?days=2").get_json() == {"sent": [], "removed": []}
 
 
 @pytest.mark.parametrize("days", ["0", "31", "x", "1.5"])

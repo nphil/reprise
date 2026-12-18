@@ -97,6 +97,7 @@
 .ap-was img.is-missing { visibility: hidden; }
 .ap-plex { display: flex; align-items: flex-start; gap: var(--lu-space-2); }
 .ap-plex .bi { flex: none; margin-top: 1px; font-size: 14px; }
+.ap-remove-note { margin-top: calc(var(--lu-space-1) * -1); }
 .ap-batch {
   display: grid; min-width: 0; gap: var(--lu-space-2); padding: var(--lu-space-4);
   border: 1px solid var(--lu-material-edge); border-radius: var(--lu-radius-control); background: var(--lu-glass-raised);
@@ -135,7 +136,7 @@
   .ap-clips .lu-clip-stage { border-radius: var(--lu-radius-control); }
   .ap-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .ap-buttons .lu-btn { min-width: 0; padding-inline: var(--lu-space-2); }
-  .ap-buttons [data-act="skip"] { grid-column: 1 / -1; }
+  .ap-buttons [data-act="skip"], .ap-buttons [data-act="remove"], .ap-buttons [data-act="remove-yes"] { grid-column: 1 / -1; }
   .ap-buttons .lu-kbd { display: none; }
   .ap .lu-toasts { bottom: calc(var(--rp-dock-clearance, 0px) + 12rem); }
   /* One skip at a time: the Review title only costs room the clips need (it stays for screen readers). */

@@ -366,6 +366,12 @@ Heads-up: the first automatic pass after an update can send episodes that were a
 
 Films get credits only, and only as suggestions (Plex's own credits marker, and the online databases SkipDB and TheIntroDB). They wait for your approval and are never sent automatically. Reprise does not detect credits in films yet. Scenes during or after credits stay protected, as for episodes.
 
+### Removing Plex's own skip
+
+Sometimes the skip Plex serves is the problem (a credits skip that runs over the story, an intro skip nobody wants). On a Review card where Plex has a skip of that kind, **Remove Plex's skip** (key **R**) says in one line what it will do, for example "Removes Plex's credits skip 21:53 to 22:17. This episode will have no credits skip.", and asks you to confirm (press **R** again, or **Esc** to cancel). It goes the way an approval does: Plex's database is backed up first, the change is journalled, and Reprise reads Plex back to check the skip is gone. It appears in **Recent changes** with **Undo**, which gives Plex its skip back exactly. Every copy of the episode is handled together.
+
+It is your answer "no skip of this kind here", not a skip for Reprise to learn from: the season pattern is not taught anything, a new analysis does not ask about it again, and nothing is ever sent there by itself. If Plex later puts a skip of that kind back on its own, Reprise raises one card to tell you and changes nothing; remove it again or keep it. The API is in [docs/reprise-api.md](docs/reprise-api.md).
+
 ### Turn on automatic mode
 
 1. **Check the switches.** Open Settings, **Sharing**, and find **Automatic work**. All three switches are on by default: **Send sure matches to Plex automatically**, **Work through the rest of the library quietly** and **Send me an alert when something needs attention**. A line under them shows how many files are waiting in the queue, when Reprise last looked at Plex and the last alert. Switching the first one off pauses automatic sending only; analysis carries on.

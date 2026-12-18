@@ -424,6 +424,79 @@ def test_review_buttons_decide_and_the_back_button_leaves(authed_page: Page, app
 
 
 @pytest.mark.e2e
+def test_removing_plexs_skip_says_what_it_does_asks_first_and_can_be_undone(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    api = open_page(page, app_url)
+    start_review(page)
+    card = page.locator(".ap-card")
+
+    # Only a skip Plex has can be removed, and the card says in one line what that does.
+    remove = choose(page, "Remove Plex’s skip")
+    expect(remove).to_be_visible()
+    expect(card.locator(".ap-remove-note")).to_have_text(
+        "Removes Plex’s credits skip 20:50 to 22:00. This episode will have no credits skip."
+    )
+
+    # Asking is not doing: nothing is sent until it is confirmed, and Esc takes the question back.
+    remove.click()
+    expect(page.locator(".ap-choose")).to_contain_text("Remove Plex’s credits skip?")
+    expect(page.locator(".ap-choose")).to_contain_text("This episode will have no credits skip.")
+    page.keyboard.press("s")  # nothing else answers while it asks
+    page.keyboard.press("Escape")
+    expect(choose(page, "Approve skip")).to_be_visible()
+    expect(page.locator(".ap-top")).to_contain_text("Skip 1 of 2")
+    assert api.posts("/approvals/decide") == []
+
+    page.keyboard.press("r")  # the key asks, and the same key confirms
+    expect(page.locator(".ap-choose")).to_contain_text("Remove Plex’s credits skip?")
+    page.get_by_role("button", name=re.compile(r"^Remove from Plex")).click()
+    expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
+    assert api.posts("/approvals/decide") == [
+        {"media_version_id": "v203", "expected_revision": 1, "kind": "credits", "decision": "remove"}
+    ]
+    # The intro has no Plex skip: nothing to remove there.
+    expect(page.get_by_role("button", name=re.compile(r"^Remove Plex’s skip"))).to_have_count(0)
+
+    # It is in Recent changes, and the notice that appears with it has an Undo that gives Plex its skip back.
+    expect(page.locator("#apSent")).to_contain_text("Removed Plex’s credits skip")
+    page.locator("#apToasts").get_by_role("button", name="Undo").click()
+    expect(page.locator(".ap-top")).to_contain_text("Skip 1 of 2")
+    expect(choose(page, "Remove Plex’s skip")).to_be_visible()
+    assert api.posts("/approvals/decide")[1] == {
+        "media_version_id": "v203",
+        "expected_revision": 2,
+        "kind": "credits",
+        "decision": "restore_plex_skip",
+        "change_id": "remove-v203-credits",
+    }
+    assert errors == []
+
+
+@pytest.mark.e2e
+def test_a_removed_plex_skip_is_still_in_recent_changes_after_a_reload_with_its_undo(
+    authed_page: Page, app_url: str, errors: list[str]
+) -> None:
+    page = authed_page
+    api = open_page(page, app_url)
+    start_review(page)
+    choose(page, "Remove Plex’s skip").click()
+    page.get_by_role("button", name=re.compile(r"^Remove from Plex")).click()
+    expect(page.locator(".ap-top")).to_contain_text("Skip 2 of 2")
+
+    page.goto(f"{app_url}/reprise/approve")  # nothing of the open page is kept
+    row = page.locator("#apSent .ap-sent-row")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("Removed Plex’s credits skip")
+    expect(row).to_contain_text("Community · Season 2")
+    row.get_by_role("button", name="Undo").click()
+    expect(row).to_contain_text("Undone")
+    assert [c["change_id"] for c in api.posts("/approvals/undo")[0]["changes"]] == ["remove-v203-credits"]
+    assert errors == []
+
+
+@pytest.mark.e2e
 def test_undo_brings_back_the_choice_you_made(authed_page: Page, app_url: str) -> None:
     page = authed_page
     api = open_page(page, app_url)
@@ -695,8 +768,8 @@ def test_the_phone_layout_does_not_scroll_sideways(authed_page: Page, app_url: s
     page.keyboard.press("a")
     expect(page.get_by_role("button", name="Skip starts: 0.5 seconds later")).to_be_visible()
     assert overflow() <= 0
-    # The three choices stay reachable at phone width.
-    for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings"):
+    # The choices stay reachable at phone width.
+    for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings", "Remove Plex’s skip"):
         expect(choose(page, name)).to_be_in_viewport()
 
 
@@ -765,9 +838,9 @@ def test_the_choice_bar_never_hides_a_control_or_the_reason(authed_page: Page, a
 
     # Scrolled to the end, the reason and the Plex note sit clear of the bar too.
     page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-    for text in (page.locator(".ap-reason"), page.locator(".ap-plex")):
+    for text in (page.locator(".ap-reason"), page.locator(".ap-plex").first, page.locator(".ap-remove-note")):
         assert not text.evaluate(_COVERED)
-    for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings"):
+    for name in ("Approve skip", "Keep Plex unchanged", "Adjust timings", "Remove Plex’s skip"):
         expect(choose(page, name)).to_be_in_viewport()
 
 

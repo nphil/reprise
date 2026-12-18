@@ -198,6 +198,7 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_queue_snapshot (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL, computed_at REAL NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_replay_scores (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, logic TEXT NOT NULL, report TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_story_under (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, story INTEGER NOT NULL, basis TEXT NOT NULL, from_ms INTEGER, seen INTEGER NOT NULL, checked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
+                "CREATE TABLE IF NOT EXISTS reprise_no_skip (version_id TEXT NOT NULL, kind TEXT NOT NULL, change_id TEXT NOT NULL, spans TEXT NOT NULL, accepted TEXT NOT NULL, removed_at REAL NOT NULL, PRIMARY KEY (version_id, kind))",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -1275,6 +1276,82 @@ class RepriseStore:
                 "UPDATE reprise_story_under SET status=? WHERE version_id=? AND kind=? AND story=1 AND status=?",
                 (status, media_version_id, kind, was),
             )
+
+    def save_no_skip(self, media_version_ids, kind, change_id, spans, now):
+        """The owner removed Plex's ``kind`` skip from these files (every copy of one episode): ``spans`` are the
+        ``(start_ms, end_ms)`` Plex served, ``change_id`` the publication that took them out. Reprise never suggests or
+        sends a skip of this kind there again, and the season pattern never learns one from it (nothing reads this
+        table into the truth cases)."""
+        with self.transaction() as c:
+            c.executemany(
+                "INSERT INTO reprise_no_skip (version_id,kind,change_id,spans,accepted,removed_at) VALUES (?,?,?,?,'[]',?) "
+                "ON CONFLICT(version_id,kind) DO UPDATE SET change_id=excluded.change_id,spans=excluded.spans,"
+                "accepted='[]',removed_at=excluded.removed_at",
+                [(v, kind, change_id, json.dumps([list(s) for s in spans]), now) for v in media_version_ids],
+            )
+
+    def no_skip(self, media_version_ids=None):
+        """``{version_id: {kind: {"change_id", "spans", "accepted", "removed_at"}}}`` for the files whose Plex skip the
+        owner removed (all of them when ``media_version_ids`` is None). ``accepted`` are the skips Plex served again
+        that the owner chose to keep."""
+        sql = "SELECT version_id,kind,change_id,spans,accepted,removed_at FROM reprise_no_skip"
+        args: tuple = ()
+        if media_version_ids is not None:
+            ids = list(media_version_ids)
+            if not ids:
+                return {}
+            sql += " WHERE version_id IN (SELECT value FROM json_each(?))"
+            args = (json.dumps(ids),)
+        with self.marker_store._reading() as c:
+            rows = c.execute(sql, args).fetchall()
+        found: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            found.setdefault(row["version_id"], {})[row["kind"]] = {
+                "change_id": row["change_id"],
+                "spans": [tuple(s) for s in json.loads(row["spans"])],
+                "accepted": [tuple(s) for s in json.loads(row["accepted"])],
+                "removed_at": row["removed_at"],
+            }
+        return found
+
+    def forget_no_skip(self, *, change_id=None, media_version_ids=(), kind=None):
+        """Take the owner's "no skip here" back: for what one removal wrote (``change_id``, the undo of it) or for these
+        files and this ``kind`` (the owner set a skip there after all)."""
+        with self.transaction() as c:
+            if change_id is not None:
+                c.execute("DELETE FROM reprise_no_skip WHERE change_id=?", (change_id,))
+            for v in media_version_ids:
+                c.execute("DELETE FROM reprise_no_skip WHERE version_id=? AND kind=?", (v, kind))
+
+    def accept_no_skip_again(self, media_version_ids, kind, spans):
+        """The owner keeps the skips Plex served again (``spans``) after removing them: they are not asked about again."""
+        with self.transaction() as c:
+            for v in media_version_ids:
+                row = c.execute(
+                    "SELECT accepted FROM reprise_no_skip WHERE version_id=? AND kind=?", (v, kind)
+                ).fetchone()
+                if row is None:
+                    continue
+                seen = {tuple(s) for s in json.loads(row["accepted"])} | {tuple(s) for s in spans}
+                c.execute(
+                    "UPDATE reprise_no_skip SET accepted=? WHERE version_id=? AND kind=?",
+                    (json.dumps(sorted(list(s) for s in seen)), v, kind),
+                )
+
+    def reopen_no_skip(self, media_version_ids, kind, spans):
+        """Take back ``accept_no_skip_again``: these skips are asked about again."""
+        drop = {tuple(s) for s in spans}
+        with self.transaction() as c:
+            for v in media_version_ids:
+                row = c.execute(
+                    "SELECT accepted FROM reprise_no_skip WHERE version_id=? AND kind=?", (v, kind)
+                ).fetchone()
+                if row is None:
+                    continue
+                kept = [list(s) for s in json.loads(row["accepted"]) if tuple(s) not in drop]
+                c.execute(
+                    "UPDATE reprise_no_skip SET accepted=? WHERE version_id=? AND kind=?", (json.dumps(kept), v, kind)
+                )
 
     def save_replay(self, at, logic, report):
         """Keep how the rules scored against the owner's cases just now; only the latest few are kept."""

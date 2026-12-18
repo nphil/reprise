@@ -420,9 +420,17 @@ def create_reprise_blueprint(service):
     def approvals_automatic():
         """What Reprise sent to Plex by itself (and is still there) in the last ``days`` days (1 to 30, default 30), newest
         first, each with the ids its Undo needs and ``read``. Cleared ones, and ones marked read over a week ago, are left
-        out."""
+        out. ``removed`` lists the Plex skips the owner took out (see ``/approvals/decide`` ``remove``) that are still out,
+        each with the ``change_id`` its Undo needs."""
         days = _query_int("days", 1, 30, default=30)
-        return jsonify(_json({"sent": approvals.automatic_notices(service, days=days)}))
+        return jsonify(
+            _json(
+                {
+                    "sent": approvals.automatic_notices(service, days=days),
+                    "removed": approvals.recent_removals(service, days=days),
+                }
+            )
+        )
 
     @bp.post("/api/reprise/approvals/automatic/notices")
     @owner
@@ -446,7 +454,9 @@ def create_reprise_blueprint(service):
     @bp.post("/api/reprise/approvals/decide")
     @owner
     def approvals_decide():
-        """Skip (at the shown or a moved time), keep or restore one suggestion; every answer carries its own undo."""
+        """Skip (at the shown or a moved time), keep or restore one suggestion, or ``remove`` Plex's own skip of ``kind``
+        from the episode (Plex's database is backed up first and the change is journalled; its undo carries the
+        ``change_id``); every answer carries its own undo."""
         data = _body(
             {
                 "media_version_id",
@@ -458,6 +468,7 @@ def create_reprise_blueprint(service):
                 "span_id",
                 "range_ids",
                 "copies",
+                "change_id",
             },
             {"media_version_id", "expected_revision", "kind", "decision"},
         )
@@ -483,6 +494,7 @@ def create_reprise_blueprint(service):
             or not isinstance(ranges, list)
             or any(not isinstance(i, str) for i in ranges)
             or not isinstance(data.get("span_id"), str | None)
+            or not isinstance(data.get("change_id"), str | None)
         ):
             raise ValueError("Invalid request")
         return jsonify(
@@ -498,6 +510,7 @@ def create_reprise_blueprint(service):
                     span_id=data.get("span_id"),
                     range_ids=ranges,
                     copies=copies if data["decision"] == "restore" else None,
+                    change_id=data.get("change_id"),
                 )
             )
         )

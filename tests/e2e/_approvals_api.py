@@ -77,6 +77,7 @@ def span(mid, kind, bucket, start, end, how_sure="high", source="Reprise", reaso
         "source": source,
         "reason": reason,
         "plex": plex,
+        "first_plex": plex,
     }
 
 
@@ -136,6 +137,7 @@ class ApprovalsApi:
     ) -> None:
         self.sending = sending
         self.automatic = list(automatic or [])  # what Reprise sent by itself: ``GET /approvals/automatic``
+        self.removals: list[dict] = []  # Plex skips the owner took out and that are still out (same endpoint)
         self.notice_marks: dict[str, str] = {}  # change id -> "read" or "dismissed", as the server keeps them
         self.spans = spans if spans is not None else default_spans()
         self.cuts = [31_000, 32_000, 33_000] if cuts is None else list(cuts)
@@ -190,7 +192,8 @@ class ApprovalsApi:
             return _fulfill_json(route, self.season(query["show"], int(query["season"])))
         if path == "/approvals/automatic":
             listed = [a for a in self.automatic if self.notice_marks.get(a["change_id"]) != "dismissed"]
-            return _fulfill_json(route, {"sent": [{**a, "read": a["change_id"] in self.notice_marks} for a in listed]})
+            sent = [{**a, "read": a["change_id"] in self.notice_marks} for a in listed]
+            return _fulfill_json(route, {"sent": sent, "removed": self.removals})
         if path == "/approvals/automatic/notices":
             mark = "read" if body["action"] == "read" else "dismissed"
             ids = [a["change_id"] for a in self.automatic] if body.get("all") else body["change_ids"]
@@ -315,6 +318,7 @@ class ApprovalsApi:
             "reason": s["reason"],
             "range_ids": [f"r-{mid}-{s['kind']}"],
             "revision": self.revisions[mid],
+            "plex_markers": [{"start_ms": s["plex"][0], "end_ms": s["plex"][1]}] if s["plex"] else [],
             **self._compare(s),
         }
 
@@ -418,9 +422,14 @@ class ApprovalsApi:
         for change in reversed(body["changes"]):
             mid, label = change["media_version_id"], change.get("label") or "an episode"
             self.automatic = [a for a in self.automatic if a["change_id"] != change.get("change_id")]
+            self.removals = [r for r in self.removals if r["change_id"] != change.get("change_id")]
             if mid in self.undo_fails:
                 failed.append({"media_version_id": mid, "label": label, "reason": self.undo_fails[mid]})
                 continue
+            if str(change.get("change_id")).startswith("remove-"):  # Plex gets its own skip back
+                for s in self.spans:
+                    if s["mid"] == mid and s["bucket"] == "removed":
+                        s["bucket"], s["plex"] = s["first_bucket"], s["first_plex"]
             withdrawn = bool(change.get("span_ids"))
             for s in self.spans:
                 if s["mid"] == mid and s["bucket"] in ("sent", "ready"):
@@ -458,6 +467,26 @@ class ApprovalsApi:
             target["bucket"] = target["first_bucket"]
             target["start_ms"], target["end_ms"] = target["first"]
             undo = {"decision": "correct", "kind": kind}
+        elif decision == "remove":  # Plex's own skip is taken out: the card has nothing left to decide
+            target["bucket"], target["plex"] = "removed", None
+            show, season, number, _title = EPISODES[mid]
+            self.removals.append(
+                {
+                    "change_id": f"remove-{mid}-{kind}",
+                    "media_version_id": mid,
+                    "show": show,
+                    "season": season,
+                    "episode": number,
+                    "label": self._label(mid),
+                    "kinds": [kind],
+                    "sent_at": 1_700_000_000,
+                }
+            )
+            undo = {"decision": "restore_plex_skip", "kind": kind, "change_id": f"remove-{mid}-{kind}"}
+        elif decision == "restore_plex_skip":
+            self.removals = [r for r in self.removals if r["change_id"] != body.get("change_id")]
+            target["bucket"], target["plex"] = target["first_bucket"], target["first_plex"]
+            undo = {"decision": "remove", "kind": kind}
         else:  # restore: the suggestion waits again at the time it was found
             target["bucket"] = target["first_bucket"]
             target["start_ms"], target["end_ms"] = target["first"]
@@ -470,6 +499,8 @@ class ApprovalsApi:
             "revision": self.revisions[mid],
             "undo": undo,
         }
+        if decision == "remove":
+            answer.update(change_id=f"remove-{mid}-{kind}", removed=[], backup={"created": True, "files": []})
         if decision in ("skip", "correct"):
             answer.update(start_ms=body["start_ms"], end_ms=body["end_ms"], span_id=owner_id)
         return 200, answer

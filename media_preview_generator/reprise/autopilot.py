@@ -717,9 +717,15 @@ class Autopilot:
                 continue
             ready.append(row)
         # Re-reading a file only to try the newer picture comparison is worth its minutes only for a show the
-        # comparison may help (``store.upgrade_benefit``); a show whose results already stand is left as it is.
+        # comparison may help (``store.upgrade_benefit``); a show whose results already stand is left as it is. A show
+        # the owner chose to analyse first is the exception: its re-checks are the owner's own request, so they are
+        # never dropped for a low score.
         benefit = self.service.store.upgrade_benefit() if any(row.get("upgrade") for row in ready) else {}
-        ready = [row for row in ready if not row.get("upgrade") or benefit.get(str(row["metadata"].get("show_key")), 0)]
+        ready = [
+            row
+            for row in ready
+            if not row.get("upgrade") or _is_first(row, first) or benefit.get(str(row["metadata"].get("show_key")), 0)
+        ]
         if not ready:
             return []
         batch = backfill_order(ready, self.state.plays(), first, benefit)[:BACKFILL_JOB_SIZE]
@@ -727,7 +733,9 @@ class Autopilot:
         lead = batch[0]["metadata"]
         shows = {row["metadata"].get("show_title") or row["metadata"].get("title") for row in batch}
         label = str(lead.get("show_title") or lead.get("title") or "library") + (" and more" if len(shows) > 1 else "")
-        self.service.enqueue_backfill(ids, label, urgent=_is_first(batch[0], first) and not batch[0].get("upgrade"))
+        # A show analysed first is queued above the new-file backlogs whether its next file is new or a re-check: before,
+        # its re-checks ran at the lowest priority and waited behind every other automatic job.
+        self.service.enqueue_backfill(ids, label, urgent=_is_first(batch[0], first))
         for version_id in ids:
             self.state.bump("version", version_id, now)  # also those that could not be queued: not chosen again at once
         return ids

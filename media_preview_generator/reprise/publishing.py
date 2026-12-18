@@ -27,7 +27,7 @@ from ..markers.publishers.base import Capability
 from . import chapters, credits_rules
 from .admission import stable_metadata
 from .identity import is_current
-from .models import PlaybackIdentity, PublicationRefused
+from .models import NothingToPublish, PlaybackIdentity, PublicationRefused
 from .review import plex_projection
 from .store import RevisionConflict
 
@@ -244,6 +244,23 @@ def _marker_view(snapshot):
     }
 
 
+def _served_spans(snapshot, kind):
+    """The ``(start_ms, end_ms)`` Plex serves for ``kind`` in a snapshot, each once, in order."""
+    tags = {t["id"] for t in snapshot["tags"] if t["tag_type"] == 12}
+    spans = set()
+    for row in snapshot["taggings"]:
+        if row["tag_id"] in tags and row["text"] == kind:
+            spans.add(
+                plex_db._served_times(
+                    MarkerType(kind),
+                    row["time_offset"],
+                    row["end_time_offset"],
+                    plex_db._row_is_final(row["extra_data"]),
+                )
+            )
+    return sorted(spans)
+
+
 def _projection(ranges):
     return [(r.kind, r.start_ms, r.end_ms) for r in ranges]
 
@@ -428,7 +445,10 @@ class ReprisePublisher:
             "tagging_sequence": sequence,
         }
 
-    def _canonical(self, snapshot, identity, media_version_id, expected_revision, actor=AUTO_ACTOR):
+    def _canonical(self, snapshot, identity, media_version_id, expected_revision, actor=AUTO_ACTOR, remove=()):
+        """What every playable version of the item says it should hold: ``(canonical, projection)``. A ``remove``
+        (kinds the owner takes out of Plex altogether) projects nothing: the item then holds no skip of those kinds,
+        whatever the analysis suggested, so the versions have nothing to disagree about."""
         media = [m for m in snapshot["media_items"] if _live(m)]
         metadata = {m["id"]: m for m in snapshot["metadata_items"]}
         if not media or any(not _live(m) for m in metadata.values()):
@@ -507,14 +527,17 @@ class ReprisePublisher:
                     or "#" in bound.part_key
                 ):
                     raise ValueError("The part key is not an exact token-free playback path")
-                projected = plex_projection(
-                    result,
-                    bound,
-                    self.service.eligible_ranges(result, bound),
-                    plex_now,
-                    self.store.chapters_of([version_id]).get(version_id, ()),
-                )
-                projection = _projection(projected)
+                if remove:
+                    projection = []
+                else:
+                    projected = plex_projection(
+                        result,
+                        bound,
+                        self.service.eligible_ranges(result, bound),
+                        plex_now,
+                        self.store.chapters_of([version_id]).get(version_id, ()),
+                    )
+                    projection = _projection(projected)
                 if wanted is None:
                     wanted = projection
                 elif projection != wanted:
@@ -559,7 +582,7 @@ class ReprisePublisher:
                 raise PublicationRefused(why)
 
     @staticmethod
-    def _plan(conn, before, projection):
+    def _plan(conn, before, projection, remove=()):
         after = copy.deepcopy(before)
         tags = [t for t in before["tags"] if t["tag_type"] == 12 and t["tag"] == ""]
         if len(tags) != 1:
@@ -572,7 +595,7 @@ class ReprisePublisher:
         # Only approved kinds are replaced. A row of one of them whose span is empty or runs backwards plays nothing in
         # Plex (a failed credits detection left one on Community S02E11): it goes with the rest of its kind, and the
         # change's `before` snapshot keeps it as it was, so undo puts it back byte for byte.
-        approved_kinds = {kind for kind, _, _ in projection}
+        approved_kinds = {kind for kind, _, _ in projection} | set(remove)
         for row in old:
             try:
                 fields, _ = plex_db.decode_extra_data(row["extra_data"])
@@ -671,6 +694,9 @@ class ReprisePublisher:
                 mtype = MarkerType(kind)
                 selected = [m for m in markers if m.type == mtype]
                 if not selected:
+                    if kind in remove and key in fields:  # the owner took this kind out: the part serves none either
+                        del fields[key]
+                        changed = True
                     continue
                 fields[key] = plex_db._part_payload(mtype, selected, durations[part["media_item_id"]])
                 changed = True
@@ -679,8 +705,14 @@ class ReprisePublisher:
         after["tagging_sequence"] = [{"name": "taggings", "seq": next_id - 1}]
         return after
 
-    def prepare(self, media_version_id, expected_revision, identity, actor):
+    def prepare(self, media_version_id, expected_revision, identity, actor, remove=()):
+        """Journal what Plex will hold after the change, without writing to it. ``remove`` (``intro`` and/or
+        ``credits``) is the owner's removal of Plex's own skips of that kind from the episode: nothing is projected, and
+        the item's rows and part entry of that kind are taken out (``NothingToPublish`` when Plex holds none)."""
         self._actor(actor)
+        remove = sorted(set(remove))
+        if remove and (actor == AUTO_ACTOR or not set(remove) <= {"intro", "credits"}):
+            raise ValueError("Only the owner can remove an intro or a credits skip from Plex")
         if not isinstance(identity, PlaybackIdentity) or type(expected_revision) is not int:
             raise ValueError("An exact playback identity and revision are required")
         bindings = [b for b in self.store.get_bindings(media_version_id) if b[0] == identity]
@@ -695,8 +727,14 @@ class ReprisePublisher:
             with db._database(read_only=True, deadline=time.monotonic() + 10) as conn:
                 conn.execute("BEGIN")
                 before = self._snapshot(conn, identity)
-                canonical, projection = self._canonical(before, identity, media_version_id, expected_revision, actor)
-                after = self._plan(conn, before, projection)
+                canonical, projection = self._canonical(
+                    before, identity, media_version_id, expected_revision, actor, remove
+                )
+                after = self._plan(conn, before, projection, remove)
+                if remove and after == before:
+                    raise NothingToPublish(
+                        f"Plex has no {' or '.join(remove)} skip here, so there is nothing to remove"
+                    )
                 db_identity = list(db.trust_key()[1])
             payload = dict(
                 server_id=server_id,
@@ -704,6 +742,7 @@ class ReprisePublisher:
                 revision=expected_revision,
                 canonical=canonical,
                 projection=projection,
+                remove=remove,
                 before=before,
                 after=after,
                 db_identity=db_identity,
@@ -737,6 +776,7 @@ class ReprisePublisher:
             "updated_actor": row["updated_actor"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "removed": row["payload"].get("remove", []),
         }
         for side, other in (("before", "after"), ("after", "before")):
             snapshot = row["payload"][side]
@@ -1029,7 +1069,12 @@ class ReprisePublisher:
                             )
                         if not undo:
                             canonical, projection = self._canonical(
-                                current, identity, row["media_version_id"], payload["revision"], row["actor"]
+                                current,
+                                identity,
+                                row["media_version_id"],
+                                payload["revision"],
+                                row["actor"],
+                                payload.get("remove", ()),
                             )
                             if (
                                 canonical != payload["canonical"]
@@ -1061,7 +1106,30 @@ class ReprisePublisher:
         # If this journal update fails, the earlier intent survives. Never
         # pretend the app/Plex commits were atomic or blindly run them again.
         self._set_state(change_id, "undone" if undo else "applied", actor)
+        self.sync_no_skip(change_id)
         return self._public(self._load(change_id))
+
+    def sync_no_skip(self, change_id):
+        """Keep the owner's "no skip here" record (``store.no_skip``) in step with the journal: a removal that is applied
+        is recorded for every copy of the episode, one that is undone (or never applied) is forgotten. Safe to repeat;
+        a change that removes nothing is ignored."""
+        try:
+            row = self._load(change_id)
+            payload = row["payload"]
+            remove = payload.get("remove")
+            if not remove:
+                return
+            if row["state"] in ("undone", "not_applied"):
+                self.store.forget_no_skip(change_id=change_id)
+            elif row["state"] == "applied":
+                versions = {e["version"]["id"] for e in payload["canonical"]}
+                versions |= {c for v in tuple(versions) for c in self.store.other_copies(v)}
+                for kind in remove:
+                    self.store.save_no_skip(
+                        sorted(versions), kind, change_id, _served_spans(payload["before"], kind), time.time()
+                    )
+        except Exception:
+            logger.opt(exception=True).warning("Reprise could not record a removed Plex skip")
 
     def apply(self, change_id, actor):
         return self._execute(change_id, actor, undo=False)
@@ -1109,6 +1177,7 @@ class ReprisePublisher:
                 "UPDATE reprise_publication_changes SET state=?,updated_actor=?,updated_at=? WHERE id=?",
                 (state, actor, int(time.time()), change_id),
             )
+        self.sync_no_skip(change_id)
         return self._public(self._load(change_id))
 
     def resolve(self, change_id, actor="recovery"):
@@ -1133,4 +1202,5 @@ class ReprisePublisher:
                 "UPDATE reprise_publication_changes SET state=?,updated_actor=?,updated_at=? WHERE id=? AND state='uncertain'",
                 ("applied" if found == "after" else "undone", actor, int(time.time()), change_id),
             )
+        self.sync_no_skip(change_id)
         return self._public(self._load(change_id))
