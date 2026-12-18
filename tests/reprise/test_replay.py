@@ -8,7 +8,7 @@ themselves may be wrong, and none may cut into the story.
 import json
 from pathlib import Path
 
-from media_preview_generator.reprise import replay
+from media_preview_generator.reprise import patterns, replay
 
 FIXTURE = Path(__file__).parent / "data" / "replay-cases.json.gz"
 
@@ -73,3 +73,12 @@ def test_the_command_exits_with_an_error_when_a_send_would_be_wrong(capsys):
     assert replay.main([str(FIXTURE)]) == 0
     assert replay.main([str(FIXTURE), "--no-brake"]) == 1
     assert "wrong" in capsys.readouterr().out
+
+
+def test_a_send_two_seconds_off_counts_against_its_show_so_the_next_episodes_wait_for_the_owner():
+    # The Apothecary Diaries S03E10: Reprise's intro send was 2.17 s late; the next episode's would have been wrong too.
+    case = replay.Case("e10", "Show", 3, 10, 1_440_000, [], [], [], [], [], [], {"intro": [0, 90_007]})
+    assert replay.edge_errors(case.duration_ms, case.truth["intro"], [0, 92_176]) == (0, 2169)
+    assert replay._was_wrong(case, "intro", replay.Answer(0, 92_176, "sent", True, "matches"))
+    assert not replay._was_wrong(case, "intro", replay.Answer(0, 91_400, "sent", True, "matches"))
+    assert patterns.paused([False, True])

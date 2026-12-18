@@ -136,7 +136,8 @@ def show_of(server_id, meta) -> str:
 
 def paused(sends: Sequence[bool]) -> bool:
     """Whether a show's automatic sends of one kind should wait for the owner: ``sends`` says, oldest first, whether each
-    span Reprise's rules would have sent for the show's owner-confirmed episodes turned out wrong (an edge more than a few
-    seconds from the owner's, or running on into the story). One wrong span among the latest few is enough: what Reprise
-    reads off its sources does not fit how this owner marks this show, and a wrong send costs more than a missed one."""
+    span Reprise's rules would have sent for the show's owner-confirmed episodes turned out wrong (an edge more than a
+    second and a half from the owner's, the cross-check's own slack, which is also where a span runs on into the story).
+    One wrong span among the latest few is enough: what Reprise reads off its sources does not fit how this owner
+    marks this show, and a wrong send costs more than a missed one."""
     return any(sends[-PAUSE_WINDOW:])

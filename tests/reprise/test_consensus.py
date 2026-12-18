@@ -191,3 +191,14 @@ def test_the_real_apothecary_endings_are_not_disputed_by_the_pieces_or_the_cross
         assert not consensus.disputed(1335022, end, S3_FRAGMENTS[name], []), name
     # episode 9's cross-check chose 22:16.45 where the model said 22:15.0: within the tolerance, so still the same span
     assert not consensus.disputed(1335022, 1440085, S3_FRAGMENTS["e09"], [(1336450, 1440085)])
+
+
+def test_a_model_ending_running_two_seconds_past_where_the_other_sources_agree_is_disputed():
+    # My Hero Academia S04E14: the sources agree the ending stops at 23:20.98, the model runs 1.96 s on into the preview
+    assert consensus.disputed(1310872, 1402946, [], [(1310935, 1400983)])
+
+
+def test_a_model_pick_that_starts_late_or_early_within_four_seconds_of_the_agreed_span_is_not_disputed():
+    assert not consensus.disputed(1502568, 1531029, [], [(1498956, 1531029)])  # South Park S28E5, 3.6 s late
+    assert not consensus.disputed(1405884, 1496937, [], [(1408951, 1496937)])  # Summer Time S01E01, 3.1 s early
+    assert not consensus.disputed(1310872, 1400983 + consensus.EDGE_MS, [], [(1310935, 1400983)])

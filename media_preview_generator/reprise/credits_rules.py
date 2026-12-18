@@ -100,10 +100,15 @@ def problems(
     return found
 
 
-def automatic_problem(kind: str, start_ms: int, end_ms: int, duration_ms: int) -> str | None:
+def automatic_problem(
+    kind: str, start_ms: int, end_ms: int, duration_ms: int, marks: Sequence[tuple[str, int, int]] | None = None
+) -> str | None:
     """Why Reprise must not send this ``kind`` span by itself, in plain words, or None. The limit holds for every
-    automatic send, however sure the finder was: credits are at least ``AUTO_MIN_CREDITS_MS`` long and start after
-    half of the file; an intro ends before half of it. Nothing is checked while the file's length is unknown."""
+    automatic send, however sure the finder was: credits are at least ten seconds long and start after half of the
+    file; an intro ends before half of it. Given the file's chapters ``marks`` (empty for a file with
+    none; None while they are not known: the publisher then checks them itself, see ``problems``), credits also leave a
+    player nothing to get wrong: no stop short of the end of the file with no story after it, no story under them.
+    Nothing is checked while the file's length is unknown."""
     if duration_ms <= 0:
         return None
     if kind == "credits":
@@ -116,6 +121,8 @@ def automatic_problem(kind: str, start_ms: int, end_ms: int, duration_ms: int) -
             return (
                 f"These credits start at {_clock(start_ms)}, in the first half of the file, so they are left for you."
             )
+        if marks is not None and (found := problems([(start_ms, end_ms)], duration_ms, marks)):
+            return " ".join(p.sentence for p in found) + " They are left for you."
     elif kind == "intro" and end_ms > duration_ms * AUTO_HALF:
         return f"This intro ends at {_clock(end_ms)}, in the second half of the file, so it is left for you."
     return None

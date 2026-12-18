@@ -1515,7 +1515,7 @@ def test_the_publisher_refuses_what_a_finder_got_past_the_sender(lab, monkeypatc
     # even when the sender's own check lets a sliver through, the last check before Plex refuses it
     monkeypatch.setattr(autosend, "credits_rules", SimpleNamespace(automatic_problem=lambda *args: None))
     ep = lab.episode(1)
-    lab.analyse(ep, confirmed(ep, "credits", 45_153, 46_171))
+    lab.analyse(ep, confirmed(ep, "credits", 45_153, 54_000))
     before = lab.rows()
 
     assert lab.sweep(T0) == 0
@@ -1807,3 +1807,33 @@ def test_alerts_and_logs_never_contain_the_token_or_a_path(lab, logs, monkeypatc
         assert TOKEN not in text
         assert str(lab.dir) not in text
     assert not any(TOKEN in line for line in logs)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(17_393, 18_476), (2_461, 4_129), (2_753, 4_129)],  # Hey Arnold S02E21, S03E02, S03E10: 1-2 s of a 48 s opening
+)
+def test_a_confirmed_fragment_of_an_intro_shorter_than_the_comparison_can_back_is_never_sent(start, end):
+    fragment = piece("f", "intro", start, end)
+    runs, notes = sure_runs(pure_result(fragment), frozenset(), (), duration_ms=1_320_000)
+    assert runs == {}
+    assert notes == [
+        f"Only {(end - start) / 1000:.0f} seconds of the intro were confirmed by comparing episodes, "
+        "which is too little to send by itself, so it needs your approval."
+    ]
+
+
+def test_a_confirmed_intro_of_a_normal_length_is_still_sent():
+    real = piece("i", "intro", 990, 45_153)
+    assert sure_runs(pure_result(real), frozenset(), (), duration_ms=3_645_952) == ({"intro": [real]}, [])
+
+
+def test_the_pieces_of_an_ending_that_stop_in_the_middle_of_it_are_never_sent_when_the_chapters_show_it():
+    # One-Punch Man S01E11: the comparison confirmed 28 s in the middle of a 101 s ending that runs to the file's end
+    marks = (("Scene 1", 246_037, 1_371_036), ("End Credits", 1_371_036, 1_472_064))
+    fragment = piece("c", "credits", 1_418_876, 1_447_237)
+    runs, notes = sure_runs(pure_result(fragment), frozenset(), (), duration_ms=1_472_064, marks=marks)
+    assert runs == {}
+    assert len(notes) == 1 and notes[0].endswith("They are left for you.")
+    # without chapters known the publisher still checks them at write time
+    assert sure_runs(pure_result(fragment), frozenset(), (), duration_ms=1_472_064)[0] == {"credits": [fragment]}

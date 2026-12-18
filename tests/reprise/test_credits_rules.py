@@ -212,3 +212,32 @@ def test_a_chapter_that_is_only_numbered_after_the_ending_does_not_stop_the_owne
 def test_an_epilogue_after_the_ending_still_stops_the_owners_credits():
     marks = [("Part 1", 0, 1_578_700), ("Credits", 1_578_700, 1_617_530), ("Epilogue", 1_617_530, ATLANTA_END)]
     assert credits_rules.problems([(1_575_144, ATLANTA_END)], ATLANTA_END, marks, owner_confirmed=True) != []
+
+
+OPM_S1E11_MARKS = [("Title Sequence", 156031, 246037), ("Scene 1", 246037, 1371036), ("End Credits", 1371036, 1472064)]
+MHA_S4E14_MARKS = [("Chapter 04", 854103, 1310935), ("Chapter 05", 1310935, 1400983), ("Chapter 06", 1400983, 1431973)]
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "duration", "marks"),
+    [
+        (1418876, 1447237, 1472064, OPM_S1E11_MARKS),  # One-Punch Man S01E11: a piece of the ending, 25 s from the end
+        (1310872, 1402946, 1432013, MHA_S4E14_MARKS),  # My Hero Academia S04E14: two seconds into the next preview
+    ],
+)
+def test_real_endings_the_replay_wrongly_sent_are_refused_when_the_files_chapters_are_known(
+    start, end, duration, marks
+):
+    assert credits_rules.automatic_problem("credits", start, end, duration, marks)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "duration", "marks"),
+    [
+        (1371040, 1472064, 1472064, OPM_S1E11_MARKS),  # the owner's One-Punch Man ending
+        (1310900, 1400900, 1432013, MHA_S4E14_MARKS),  # the owner's My Hero Academia ending
+        (1418876, 1447237, 1472064, None),  # chapters not read yet: the publisher checks them at write time
+    ],
+)
+def test_the_owners_real_endings_pass_and_unknown_chapters_are_left_to_the_publisher(start, end, duration, marks):
+    assert credits_rules.automatic_problem("credits", start, end, duration, marks) is None

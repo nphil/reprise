@@ -42,6 +42,7 @@ CASE_VERSION = 1
 EXACT_MS = 1000  # an edge this close to the owner's is "the same"
 NEAR_MS = 3000  # an edge farther than this from the owner's makes a sent span wrong
 STORY_MS = 1500  # a sent span reaching this far outside the owner's skip would play less than they want played
+HOLD_MS = consensus.EDGE_MS  # a send an edge of which is farther than this from the owner's counts against its show
 KINDS = ("intro", "credits")
 _SIGNATURE = json.dumps({"audio_streams": [{"plex_id": 1}]})
 
@@ -238,8 +239,8 @@ def decide_case(case: Case, lessons: Sequence[Lesson] = ()) -> dict[str, Answer]
     deferred = frozenset(
         r.kind for r in confident_picks(result.ranges, result.evidence) if r.suggested_by == (consensus.SOURCE_NAME,)
     ) & frozenset(KINDS)
-    runs, _ = sure_runs(result, set(), [], deferred, duration_ms=duration)
-    local, _ = local_runs(result, KINDS, set(), duration)
+    runs, _ = sure_runs(result, set(), [], deferred, duration_ms=duration, marks=marks)
+    local, _ = local_runs(result, KINDS, set(), duration, marks)
     answers: dict[str, Answer] = {}
     for kind in kinds:
         if kind in local:
@@ -273,7 +274,30 @@ def decide_case(case: Case, lessons: Sequence[Lesson] = ()) -> dict[str, Answer]
                 )
                 if same is not None:
                     answers[kind] = Answer(same.start_ms, same.end_ms, "suggested", False, "already suggested")
+            if kind not in answers and (vision := _vision_pick(result, kind)) is not None:
+                # the model's High pick the other sources dispute (or a send's limit refuses) is still what the owner sees
+                answers[kind] = Answer(vision.start_ms, vision.end_ms, "suggested", False, "vision")
     return answers
+
+
+def _vision_pick(result: AnalysisResult, kind: str) -> DecisionRange | None:
+    """The skip only the local model suggested for ``kind`` and rated High, as the owner finds it in Review."""
+    from .localvision import HIGH
+    from .localvision import SOURCE_NAME as VISION
+
+    rated = {e.id: (e.metrics.get("local_model") or {}).get("confidence") for e in result.evidence}
+    return next(
+        (
+            r
+            for r in result.ranges
+            if r.kind == kind
+            and r.action == "skip"
+            and r.review_status == "proposed"
+            and tuple(r.suggested_by) == (VISION,)
+            and any(rated.get(i) == HIGH for i in r.evidence_ids)
+        ),
+        None,
+    )
 
 
 def _basis(r: DecisionRange, result: AnalysisResult) -> str:
@@ -381,8 +405,11 @@ class Report:
 
 
 def _was_wrong(case: Case, kind: str, answer: Answer) -> bool:
-    one = judge(case, kind, answer)
-    return bool(one.wrong_sends or one.story_cuts)
+    """Whether a send the rules would have made counts against its show (``patterns.paused``): an edge more than
+    ``HOLD_MS`` from the owner's, which is also where it runs on into the story. That is stricter than a send being
+    *wrong* in the score (``NEAR_MS``): a show whose last span missed by two seconds is not one to send for unseen."""
+    start, end = edge_errors(case.duration_ms, case.truth[kind], answer.span())
+    return max(abs(start), abs(end)) > HOLD_MS
 
 
 def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True) -> Report:

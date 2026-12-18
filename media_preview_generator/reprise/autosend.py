@@ -126,19 +126,24 @@ def _meets(start, end, first, last):
     return start < last and first < end
 
 
-def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset(), duration_ms=0, removed=frozenset()):
+def sure_runs(
+    result, decided, keeps, deferred=frozenset(), paused=frozenset(), duration_ms=0, removed=frozenset(), marks=None
+):
     """What Reprise may send by itself from one result, as ``({kind: pieces}, notes)``.
 
     ``decided`` is the set of range ids that are the owner's and ``keeps`` the ``(start, end)`` of every scene the
     owner keeps. A kind is in ``pieces`` (ordered) only when its confirmed pieces make one unbroken run that none of
     the owner's choices touches; ``notes`` say, in plain words, why a kind or the whole result is not. A kind in
     ``deferred`` has a cross-checked span (several sources agreeing, see ``consensus``) that is sent instead of the
-    confirmed pieces, which only part of it was found by comparing episodes. A kind in ``paused`` is one whose
+    confirmed pieces, which only part of it was found by comparing episodes. Confirmed pieces shorter than the
+    comparison needs to back a span at all (``consensus.MIN_CONFIRMED_MS``: a few seconds are easy to misplace) are
+    never sent. A kind in ``paused`` is one whose
     automatic sends for this show were wrong lately (see ``patterns.paused``): it waits for the owner. ``duration_ms`` is
-    the file's length: a run that breaks the limit every automatic send keeps (``credits_rules.automatic_problem``:
-    credits of ten seconds or more that start in the second half, an intro that ends in the first) is left for the
-    owner, whoever found it (nothing is checked while the length is 0, unknown). A kind in ``removed`` is one whose Plex
-    skip the owner took out of the episode (``approvals.remove_plex_skip``): nothing of that kind is ever sent there."""
+    the file's length and ``marks`` its chapters (None while not known): a run that breaks the limit every automatic
+    send keeps (``credits_rules.automatic_problem``: credits of ten seconds or more that start in the second half and
+    leave the player nothing to get wrong, an intro that ends in the first) is left for the owner,
+    whoever found it (nothing is checked while the length is 0, unknown). A kind in ``removed`` is one whose Plex skip
+    the owner took out of the episode (``approvals.remove_plex_skip``): nothing of that kind is ever sent there."""
     if any(is_owner_span(r) for r in result.ranges):
         # An exact skip the owner set is theirs alone: it is never sent, replaced or worked around automatically.
         return {}, ["You set a skip yourself, so sending it is up to you."]
@@ -177,9 +182,15 @@ def sure_runs(result, decided, keeps, deferred=frozenset(), paused=frozenset(), 
         ) or any(_meets(start, end, first, last) for start, end in keeps):
             notes.append(f"You changed, locked or keep something in the {kind}, so it needs your approval.")
             continue
-        why = credits_rules.automatic_problem(kind, first, last, duration_ms)
+        why = credits_rules.automatic_problem(kind, first, last, duration_ms, marks)
         if why:
             notes.append(why)
+            continue
+        if last - first < consensus.MIN_CONFIRMED_MS:
+            notes.append(
+                f"Only {(last - first) / 1000:.0f} seconds of the {kind} were confirmed by comparing episodes, "
+                "which is too little to send by itself, so it needs your approval."
+            )
             continue
         runs[kind] = sure
     return runs, notes
@@ -367,6 +378,11 @@ class AutoSender:
         media = self.service.store.get_media(version_id)
         return media.duration_ms if media else 0
 
+    def _marks(self, version_id):
+        """The file's chapters as the cross-check read them (empty for a file without), or None while they were not
+        read: the publisher then checks them itself before anything reaches Plex."""
+        return self.service.store.chapters_of([version_id]).get(version_id)
+
     def _removed(self, version_id):
         """The kinds whose Plex skip the owner removed from this episode: never sent again (see ``sure_runs``)."""
         return frozenset(self.service.store.no_skip([version_id]).get(version_id, ()))
@@ -382,6 +398,7 @@ class AutoSender:
             _paused(self.service, bindings, meta),
             self._duration(version_id),
             self._removed(version_id),
+            self._marks(version_id),
         )
         return runs, notes or ["Reprise isn't sure about any of it."]
 
@@ -858,7 +875,7 @@ def _automatic(item, decided):
     return item.origin == "detector" and not item.locked and item.id not in decided
 
 
-def local_runs(result, kinds, decided, duration_ms=0):
+def local_runs(result, kinds, decided, duration_ms=0, marks=None):
     """What Reprise may send by itself from the AI model's High-confidence and the cross-checked sure suggestions in
     one result, as ``({kind: [pick]}, notes)``; ``decided`` is the set of range ids that are the owner's.
 
@@ -868,7 +885,8 @@ def local_runs(result, kinds, decided, duration_ms=0):
     and a kind with such pieces is left for the owner. A kind is left alone when the owner set, took back or turned
     down a skip for it, or when anything the owner keeps or locked, or (for the AI model alone) the analysis keeps,
     overlaps the pick; a cross-check has already weighed what the comparison could not confirm. A pick that breaks the
-    limit every automatic send keeps (see ``sure_runs``) is left for the owner. ``notes`` say why, in plain words."""
+    limit every automatic send keeps (see ``sure_runs``, which says what ``marks`` are) is left for the owner. ``notes``
+    say why, in plain words."""
     from .consensus import SOURCE_NAME as CROSS_CHECK
     from .policy import protects
     from .service import confident_picks
@@ -900,7 +918,7 @@ def local_runs(result, kinds, decided, duration_ms=0):
             for r in result.ranges
         ):
             notes.append(f"Something is kept, locked or decided inside the {kind}, so it needs your approval.")
-        elif why := credits_rules.automatic_problem(kind, *_span(found[0]), duration_ms):
+        elif why := credits_rules.automatic_problem(kind, *_span(found[0]), duration_ms, marks):
             notes.append(why)
         else:
             picks[kind] = found
@@ -943,7 +961,13 @@ class LocalModelSender(AutoSender):
 
     def _picks(self, version_id, result, bindings, kinds):
         """``({kind: [pick]}, notes)``: what this sender may send of this result."""
-        return local_runs(result, kinds, self.service.store.owner_decided_ids(version_id), self._duration(version_id))
+        return local_runs(
+            result,
+            kinds,
+            self.service.store.owner_decided_ids(version_id),
+            self._duration(version_id),
+            self._marks(version_id),
+        )
 
     def _runs(self, version_id, result, bindings, meta):
         paused = _paused(self.service, bindings, meta)
