@@ -436,7 +436,7 @@ After **Sending to Plex can't be turned on:** the reason that follows is one of 
 
 The image workflow makes one cold candidate build, pushes it by digest, and checks the bundled source and license artifacts, FFmpeg configuration, and startup health before publishing a full source-commit tag. A tag identifies the source revision; use the immutable image digest to ensure the image deployed is exactly the one independently tested and accepted. These automated checks do not establish legal compliance or replace independent acceptance.
 
-The current image, built from source `8f9430842b55aca6480beae6fb54e709668c1cd1`, is `ghcr.io/nphil/reprise@sha256:a0a2b5d2243b77abed2354f59ae5f24654115e5bad0141538b499534277e357f`. It passed the [image checks](https://github.com/nphil/reprise/actions/workflows/image.yml). On the reference Unraid host, the container started healthy on Plex 1.43.6 with its settings, mounts, GPU access and port unchanged. Both deployment examples pin this exact image.
+The current image, built from source `914d6610a75c1e93fd2284ca2c8a9d4ad4282cfd`, is `ghcr.io/nphil/reprise@sha256:3241fd9e2dbc12e9c9be4d6c7c450aff833769f6322476d1d83b62cfa2a8bed2`. It passed the [image checks](https://github.com/nphil/reprise/actions/workflows/image.yml). On the reference Unraid host, the container started healthy on Plex 1.43.6 with its settings, mounts, GPU access and port unchanged. Both deployment examples pin this exact image.
 
 The earlier detector candidate from source `170b633b8e6adeefadf5201106fbfce51a19e8e5` passed the independent native-engine holdout. This image changes the verification profile (audio timestamp tolerance, 3 nearest references, Plex suggestions), and that holdout has not been repeated for it.
 
