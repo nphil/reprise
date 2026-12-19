@@ -51,7 +51,7 @@ Four words you will meet:
 - To **mount** a folder means to share it into the container, at a path you choose. That sharing is also called a mount.
 - **Read-only** means Reprise can read the files in a folder but cannot change, move or delete them. That is the right setting for your media.
 
-An unsigned image is published on GitHub Container Registry. The examples pin the accepted image built from commit `8f9430842b55aca6480beae6fb54e709668c1cd1`; they do not update automatically. There is no versioned release or `latest` tag.
+An unsigned image is published on GitHub Container Registry. The examples pin the accepted image built from commit `914d6610a75c1e93fd2284ca2c8a9d4ad4282cfd`; they do not update automatically. There is no versioned release or `latest` tag.
 
 In plain words: Docker downloads Reprise as a ready-made package called an image. This one is not digitally signed. The examples name one exact build by its digest, which is a long fingerprint, so what you install is what was tested. Nothing updates behind your back: to update, you choose a newer digest yourself. [Image delivery and acceptance](#image-delivery-and-acceptance) says which build is current.
 

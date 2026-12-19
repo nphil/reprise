@@ -259,7 +259,7 @@ def decide_case(
         elif kind in runs:
             answers[kind] = Answer(runs[kind][0].start_ms, runs[kind][-1].end_ms, "sent", True, "matches")
         else:
-            shown = next(
+            suggested = next(
                 (
                     r
                     for r in result.ranges
@@ -267,8 +267,10 @@ def decide_case(
                 ),
                 None,
             )
-            if shown is not None:
-                answers[kind] = Answer(shown.start_ms, shown.end_ms, "suggested", False, _basis(shown, result))
+            if suggested is not None:
+                answers[kind] = Answer(
+                    suggested.start_ms, suggested.end_ms, "suggested", False, _basis(suggested, result)
+                )
             elif kind in picks:
                 # the same span was already on the table (the comparison's own skip, an online suggestion): the owner sees that
                 same = next(
@@ -453,12 +455,12 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, sho
             if learn
             else ()
         )
-        found = None
+        patterned = None
         if show_patterns:
             if (case.show, case.season) not in shown:
                 shown[case.show, case.season] = showpattern.patterns_for(confirmed[case.show], case.season)
-            found = shown[case.show, case.season]
-        answers[case.id] = decide_case(case, lessons, found)
+            patterned = shown[case.show, case.season]
+        answers[case.id] = decide_case(case, lessons, patterned)
         for kind, answer in answers[case.id].items():
             if answer.how == "sent" and case.truth.get(kind):
                 sends[case.show, kind].append((case.id, _was_wrong(case, kind, answer)))
