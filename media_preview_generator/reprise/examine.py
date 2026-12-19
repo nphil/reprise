@@ -27,18 +27,21 @@ from . import (
     credits_rules,
     creditveto,
     localvision,
+    patterns,
     postcredits,
     publishing,
     refine,
     replay,
     reviewrules,
     shadow,
+    showpattern,
     truthcases,
 )
 from .eyes import Eyes
-from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, SAME_SEGMENT, TEXT_VETO
+from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, SAME_SEGMENT, SHOW_PATTERN, TEXT_VETO
 
 LOGIC = "self-reliance-2"
+PATTERN_LOGIC = "show-pattern-1"  # the show pattern ability's own rules: its record is made again when they change
 PASS_GAP_S = 60  # an episode is looked at at most this often
 RESOLVE_EVERY_S = 600  # the record is compared with the owner's answers at most this often
 START_FLOOR_MS = 1500  # a skip that starts this close to the file's start has no start to check
@@ -352,6 +355,19 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
 # ── the background pass ─────────────────────────────────────────────────────────────────────────────────────────
 
 
+def pattern_findings(plain: Mapping[str, replay.Answer], shown: Mapping[str, replay.Answer]) -> list[Finding]:
+    """What the show pattern (``showpattern``) adds for one episode: the sends it makes possible. ``plain`` is what the
+    rules answer without it, ``shown`` with it; a kind it changed from "not sent" to "sent" is a claim, with what Reprise
+    did without it next to it."""
+    found = []
+    for kind, answer in shown.items():
+        before = plain.get(kind)
+        if answer.how == "sent" and answer.patterned and not (before is not None and before.how == "sent"):
+            actual = {"span": before.span(), "how": before.how} if before is not None else None
+            found.append(Finding(SHOW_PATTERN, kind, {"span": answer.span(), "basis": answer.basis}, actual, True))
+    return found
+
+
 class SelfReliance:
     """Runs the abilities over the library one episode at a time and keeps their record (see ``shadow``)."""
 
@@ -366,10 +382,12 @@ class SelfReliance:
         paused=lambda: False,
         tell=lambda spec, figures: True,
         warn=lambda spec, why: None,
+        warn_pattern=lambda title, kind, why: None,
         make_eyes: Callable[[str, localvision.Config], Eyes] | None = None,
     ) -> None:
         self.service, self.state, self.record, self._clock = service, state, record, clock
         self._hold, self._paused, self._tell, self._warn = hold, paused, tell, warn
+        self._warn_pattern = warn_pattern
         self._make_eyes = make_eyes or self._eyes
         self._lock = threading.Lock()
         self.last: dict = {}
@@ -384,6 +402,22 @@ class SelfReliance:
         for row in used:
             self.record.mark_acted(row["name"], version_id, row["kind"])
         return out
+
+    def habits(self, version_id: str, show: str, season: int, duration_ms: int) -> dict:
+        """``{kind: consensus.Habit}``: where the show's pattern puts each kind for this file, while the show pattern
+        ability is on (empty otherwise: it only watches then, see ``showpattern``)."""
+        learner = getattr(self.service, "learner", None)
+        if learner is None or not self.record.acting(SHOW_PATTERN):
+            return {}
+        return showpattern.habits(learner.show_patterns(show, season), duration_ms, truthcases.case_id(version_id))
+
+    def used_patterns(self, version_id: str, picks: dict) -> None:
+        """Write down that the show pattern acted on these picks (``consensus.Pick.patterned``), so an answer from the
+        owner that disagrees takes the ability back."""
+        for kind, pick in picks.items():
+            if pick.patterned and pick.sure:
+                would = {"span": [pick.start_ms, pick.end_ms], "basis": "pattern"}
+                self.record.record(SHOW_PATTERN, version_id, kind, PATTERN_LOGIC, would, None, claim=True, acted=True)
 
     # the pass
 
@@ -413,6 +447,8 @@ class SelfReliance:
     def settle(self, now: float) -> None:
         """Compare the record with what the owner has since decided, then let the abilities turn on or off."""
         store = self.service.store
+        if not self._hold() and not self._paused():
+            self.watch_patterns(now)  # a replay of the owner's answers: not while Plex plays or processing is paused
         waiting = {
             r["version_id"]
             for r in self.record._query(
@@ -425,7 +461,65 @@ class SelfReliance:
             durations = {v: m.duration_ms for v in waiting if (m := store.get_media(v)) is not None}
             self.record.resolve(truths, durations)
         self.record.forget_old()
+        self._void_failed_patterns(now)
         self.record.maintain(now, self._tell, self._warn)
+
+    def watch_patterns(self, now: float) -> None:
+        """The show pattern's record for the episodes the owner has answered: decide every one again with and without
+        the pattern (``replay``, which never lets an episode use the pattern it was learned from) and write down each send
+        the pattern alone made possible. Done again only when the owner's answers or the rules changed. Also tells the
+        owner, once, when a pattern the ability was using no longer holds."""
+        store = self.service.store
+        stamp = [PATTERN_LOGIC, consensus.LOGIC, store.truth_stamp()]
+        if self.state.get("pattern_watch") == stamp:
+            return
+        rows = store.truth_cases()
+        cases = [replay.case_from_json(json.loads(data)) for _, _, _, _, data in rows]
+        owner = {case.id: row[0] for case, row in zip(cases, rows, strict=True)}  # a case's id is not its version's
+        plain = replay.replay(cases, learn=True, brake=False)
+        shown = replay.replay(cases, learn=True, brake=False, show_patterns=True)
+        keep = set()
+        for case in cases:
+            for f in pattern_findings(plain.answers.get(case.id, {}), shown.answers.get(case.id, {})):
+                self.record.record(f.name, owner[case.id], f.kind, PATTERN_LOGIC, f.would, f.actual, claim=f.claim)
+                keep.add((owner[case.id], f.kind))
+        self.record.drop_unacted(SHOW_PATTERN, set(owner.values()), keep)
+        self._pattern_notices(cases)
+        self.state.put("pattern_watch", stamp)
+
+    def _pattern_notices(self, cases: Sequence[replay.Case]) -> None:
+        """One notice when a show's pattern the ability was using stops holding (the confirmed episodes stopped agreeing).
+        While the ability only watches, nothing is said."""
+        before = self.state.get("show_patterns_seen") or {}
+        confirmed: dict[str, list] = {}
+        titles = {}
+        for case in cases:
+            titles[case.show] = case.title
+            if (known := showpattern.confirmed(case)) is not None:
+                confirmed.setdefault(case.show, []).append(known)
+        learner = getattr(self.service, "learner", None)
+        now_seen = {}
+        for show, episodes in confirmed.items():
+            gone = learner.voided(show) if learner else frozenset()
+            for season in sorted({e.season for e in episodes}):
+                for kind, pattern in showpattern.patterns_for(episodes, season).items():
+                    if kind not in gone:
+                        now_seen[f"{show}|{kind}|{pattern.scope}|{pattern.season}"] = [titles[show], kind]
+        if self.record.acting(SHOW_PATTERN):
+            for key, (title, kind) in before.items():
+                if key not in now_seen and not any(k.startswith(key.rsplit("|", 2)[0] + "|") for k in now_seen):
+                    self._warn_pattern(title, kind, "your confirmed episodes of it no longer agree on where it is")
+        self.state.put("show_patterns_seen", now_seen)
+
+    def _void_failed_patterns(self, now: float) -> None:
+        """A skip the show pattern helped send that the owner corrected or undid takes the pattern back for that show
+        and kind (``shadow.Shadow.void_pattern``). The ability itself goes back to watching in the same pass (its one
+        alert), so nothing more is said here."""
+        for row in self.record.failed_pattern_rows(SHOW_PATTERN):
+            bindings = self.service._bindings(row["version_id"])
+            if bindings:
+                show = patterns.show_of(bindings[0][1], bindings[0][2])
+                self.record.void_pattern(show, row["kind"], row["why"], now)
 
     def _next(self, now: float) -> str | None:
         """The next episode to look at: those with an answer from the owner first, then the rest in the order they
@@ -456,9 +550,12 @@ class SelfReliance:
             loaded = cfg.enabled and localvision.model_ready(cfg)
             eyes = self._make_eyes(version.canonical_path, cfg if loaded else replace(cfg, enabled=False))
             learner = getattr(service, "learner", None)
-            answers = replay.decide_case(case, learner.lessons(case.show) if learner else ())
+            lessons = learner.lessons(case.show) if learner else ()
+            answers = replay.decide_case(case, lessons)
             owned = store.owned_answers(case.show, case.season, version_id)
             found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR), owned)
+            if learner and (shown := learner.show_patterns(case.show, case.season)):
+                found += pattern_findings(answers, replay.decide_case(case, lessons, shown))
         except Exception as exc:
             logger.warning("An episode could not be looked at: {}", type(exc).__name__)
             self.record.mark_examined(version_id, LOGIC, now, now + RETRY_S)

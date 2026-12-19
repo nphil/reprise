@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 from loguru import logger
 
-from . import chapters, consensus, corrections, online, patterns, replay, truthcases
+from . import chapters, consensus, corrections, online, patterns, replay, showpattern, truthcases
 from .models import Lesson
 
 EVERY_S = 24 * 3600  # the score is made again at most this often (sooner when the rules changed)
@@ -121,6 +121,10 @@ class Learner:
         self._lock = threading.Lock()
         self._stamp = None
         self._lessons: dict[str, tuple[Lesson, ...]] = {}
+        self._confirmed: dict[str, list[showpattern.Confirmed]] = {}
+        self._shown: dict[tuple[str, int], dict[str, showpattern.Pattern]] = {}
+        self.voided = lambda show: frozenset()  # the kinds whose pattern was taken back for a show (see ``shadow``)
+        self.patterns_on = lambda: False  # whether the show pattern ability acts (the score then counts what it sent)
 
     # ── what the rules read ───────────────────────────────────────────────────────────────────────────────────
 
@@ -131,10 +135,14 @@ class Learner:
         with self._lock:
             if stamp != self._stamp:
                 by_show = defaultdict(list)
-                for _, show, _, _, data in store.truth_cases():
+                confirmed = defaultdict(list)
+                for _, show, _, _, data in store.truth_cases():  # oldest confirmation first
                     case = replay.case_from_json(json.loads(data))
                     by_show[show].extend(replay.samples_of(case))
+                    if (known := showpattern.confirmed(case)) is not None:
+                        confirmed[show].append(known)
                 self._lessons = {show: patterns.learn(samples) for show, samples in by_show.items()}
+                self._confirmed, self._shown = dict(confirmed), {}
                 self._stamp = stamp
             return self._lessons
 
@@ -145,6 +153,22 @@ class Learner:
         except Exception as exc:
             logger.warning("What was learned from your answers could not be read: {}", type(exc).__name__)
             return ()
+
+    def show_patterns(self, show, season) -> dict[str, showpattern.Pattern]:
+        """``{kind: Pattern}``: what the owner's confirmed episodes of ``show`` have in common for an episode of
+        ``season`` (see ``showpattern``), without the kinds taken back for the show."""
+        try:
+            self._view()
+            with self._lock:
+                key = (show, season)
+                if key not in self._shown:
+                    self._shown[key] = showpattern.patterns_for(self._confirmed.get(show, ()), season)
+                found = self._shown[key]
+            gone = self.voided(show)
+            return {kind: pattern for kind, pattern in found.items() if kind not in gone}
+        except Exception as exc:
+            logger.warning("The pattern of your confirmed episodes could not be read: {}", type(exc).__name__)
+            return {}
 
     def paused(self, show) -> frozenset[str]:
         """The kinds whose automatic sending is held back for ``show`` (see ``patterns.paused``)."""
@@ -241,8 +265,9 @@ class Learner:
         store = self.service.store
         stamp = store.truth_stamp()
         cases = [replay.case_from_json(json.loads(data)) for _, _, _, _, data in store.truth_cases()]
-        free = replay.replay(cases, learn=True, brake=False)
-        held = replay.replay(cases, learn=True, brake=True)
+        shown = self.patterns_on()
+        free = replay.replay(cases, learn=True, brake=False, show_patterns=shown)
+        held = replay.replay(cases, learn=True, brake=True, show_patterns=shown)
         store.save_replay(now, consensus.LOGIC, summary(held, free, cases, stamp))
         return held
 

@@ -443,6 +443,7 @@ _SOURCE_WORDS = {
     consensus.CHAPTER: "the file's chapter marks",
     consensus.VISION: "an AI model looking at frames",
     consensus.PLEX: "Plex's marker",
+    consensus.PATTERN: "your confirmed episodes of this show",
 }
 
 

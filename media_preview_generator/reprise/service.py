@@ -2214,15 +2214,18 @@ class RepriseService:
             self._cut_reader(version),
             learner.lessons(show) if learner else (),
             marks,
+            self.selfreliance.habits(version.id, show, meta.get("season") or 0, duration)
+            if self.selfreliance
+            else None,
         )
         if learner:
             for kind in learner.paused(show):
                 if kind in picks and picks[kind].sure:
                     picks[kind] = replace(picks[kind], sure=False, notes=(*picks[kind].notes, consensus.PAUSED_NOTE))
         if self.selfreliance is not None:
-            picks = self.selfreliance.apply(
-                version.id, picks, duration
-            )  # the newer abilities that are on (see ``shadow``)
+            # the newer abilities that are on (see ``shadow``), then what the show's pattern backed is written down
+            picks = self.selfreliance.apply(version.id, picks, duration)
+            self.selfreliance.used_patterns(version.id, picks)
         return picks, kinds, stories
 
     def _cross_checked(self, draft, version, bindings, ffmpeg_path, online_windows, known=()):

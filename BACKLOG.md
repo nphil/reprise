@@ -6,10 +6,7 @@ When an item ships, move it to `CHANGELOG.md` and delete it here.
 
 ## In progress
 
-- **Owner-confirmed show pattern (seventh ability, watch-only).** Once the owner has confirmed a few episodes of a show
-  and they line up, a single-source reading that matches the pattern counts as "sure". It never creates a skip from the
-  pattern alone. Real case: Hey Arnold, where the local model was the only source and nothing was ever sent until a
-  person approved 134 spans by hand on 2026-12-18.
+Nothing.
 
 ## Next
 
@@ -34,6 +31,11 @@ When an item ships, move it to `CHANGELOG.md` and delete it here.
    supports it.
 8. **Edge check ability** restarted its 30-episode trial on 2026-12-11 after 4 wrong out of 12 while watch-only. Review
    its score before it promotes.
+9. **Hey Arnold intros that only the pattern backs.** With the show pattern the model's 0 to 48 s reading matches the
+   owner's confirmed episodes, but most intros (23 of 24 in the 2026-12-18 replay) still wait because the comparison confirms only pieces of the intro
+   and two existing rules ("much of the intro was not found in other episodes", "sources more than 1.5 s apart on
+   the start") hold it. Add evidence that settles those (the intro theme audio matched across the season) before
+   touching either rule.
 
 ## Owner decisions pending
 

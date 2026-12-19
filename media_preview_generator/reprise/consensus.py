@@ -40,7 +40,9 @@ SOURCE_REASON = "several sources that agree"  # the same, in the sentence "Sugge
 LOGIC = "cross-check-4"  # changes whenever the rules below do: episodes are looked at again with the new ones
 
 CHAPTER, ONLINE, VISION, PLEX = "chapter", "online", "vision", "plex"
-RANK = {CHAPTER: 0, ONLINE: 1, VISION: 2, PLEX: 3}  # whose edges a span takes when several agree
+PATTERN = "pattern"  # what the owner's confirmed episodes of the show have in common (see ``showpattern``): it only backs a reading
+RANK = {CHAPTER: 0, ONLINE: 1, VISION: 2, PLEX: 3, PATTERN: 4}  # whose edges a span takes when several agree
+HABIT_NAME = "Your confirmed episodes"
 
 TOLERANCE_MS = 4000  # two sources agree when both their ends are this close
 SNAP_MS = 1500  # an edge moves onto a hard cut this close to it
@@ -55,6 +57,7 @@ SURE_SOURCES = 2  # ... of which this many must be other than the comparison
 PREVIEW_MS = 1500  # a source's credits end this close to where the chapters' preview begins is the chapters' credits
 TAUGHT_MS = 20000  # what a lesson may move an edge by, at most
 EDGE_MS = 1500  # a pick is sure only where its sources (and the confirmed stretch) are this close at each edge
+HABIT_MS = EDGE_MS  # a reading backs, and is backed by, the show's pattern where each of its edges is this close to it
 SETTLES = 0.7  # a lesson settles an edge (no second opinion needed) only if it can be counted on to hold at least this often (``Lesson.floor``)
 PAUSED_NOTE = (
     "Reprise's own spans for this show were wrong on episodes you confirmed lately, so it waits for your approval."
@@ -84,6 +87,19 @@ class Pick:
     dissent: tuple[Source, ...]  # sources that agree on one end but not the other
     notes: tuple[str, ...]  # plain sentences about what was snapped, capped or doubtful
     learned: bool = False  # an edge follows what the owner's confirmed episodes of the show taught
+
+    @property
+    def patterned(self) -> bool:
+        """The show's confirmed pattern is one of the sources behind it (and so is a reading of this very episode)."""
+        return any(s.role == PATTERN for s in self.agree)
+
+
+@dataclass(frozen=True)
+class Habit:
+    """Where the owner's confirmed episodes of a show put one kind, on this file's clock (``showpattern`` makes it)."""
+
+    start_ms: int
+    end_ms: int
 
 
 def _close(a: Source, b: Source) -> bool:
@@ -125,6 +141,7 @@ def decide(
     cuts: Callable[[int, int], Sequence[int]] | None = None,
     lessons: Sequence[Lesson] = (),
     marks: Sequence[tuple[str, int, int]] = (),
+    habit: Habit | None = None,
 ) -> Pick | None:
     """The span the sources agree on for ``kind``, or None when no two of them (the comparison counting as one) agree.
 
@@ -133,7 +150,37 @@ def decide(
     ``confirmed`` are the stretches the comparison with other episodes confirmed and ``unconfirmed`` those it could not
     (for an intro, much of the span unconfirmed keeps it from being sure); ``cuts(lo, hi)`` returns the hard cuts of the
     picture between two times; ``lessons`` are what the show taught (see ``patterns``); ``marks`` are the file's chapters
-    (title, start, end), whose named boundaries the edges are put on in the end (see ``reviewrules.snap_to_chapters``)."""
+    (title, start, end), whose named boundaries the edges are put on in the end (see ``reviewrules.snap_to_chapters``).
+
+    ``habit`` is where the owner's confirmed episodes of the show put this kind. It never makes a span: it is a second
+    opinion for a reading of this very episode (the model's, or the comparison's confirmed stretch) that lies at it at
+    both ends, within ``HABIT_MS``. Without such a reading, or when the sources already make a sure pick, it is not used."""
+    if habit is not None:
+        plain = decide(
+            kind,
+            duration_ms,
+            sources,
+            story_from_ms=story_from_ms,
+            confirmed=confirmed,
+            unconfirmed=unconfirmed,
+            cuts=cuts,
+            lessons=lessons,
+            marks=marks,
+        )
+        if (plain is not None and plain.sure) or not _read_like(kind, duration_ms, sources, confirmed, habit):
+            return plain
+        backed = decide(
+            kind,
+            duration_ms,
+            [*sources, Source(PATTERN, HABIT_NAME, habit.start_ms, habit.end_ms)],
+            story_from_ms=story_from_ms,
+            confirmed=confirmed,
+            unconfirmed=unconfirmed,
+            cuts=cuts,
+            lessons=lessons,
+            marks=marks,
+        )
+        return backed if backed is not None and backed.sure and backed.patterned else plain
     credits = kind == "credits"
     notes: list[str] = []
     opinions: list[Source] = []
@@ -243,9 +290,15 @@ def decide(
             f"The {kind} would be only {(end - start) / 1000:.0f} s long, too short for Reprise to send by itself, "
             "so this needs a look."
         )
+    patterned = any(s.role == PATTERN for s in agree)
+    if patterned:
+        notes.append(
+            f"Your confirmed episodes of this show have their {kind} at about this place too, which backs the reading."
+        )
+    # the show's pattern is the second signal for a reading of this episode (the model's, or the comparison's stretch)
+    read = patterned and (compared or any(s.role == VISION for s in agree))
     sure = (
-        len(agree) + compared + learned >= SURE_SIGNALS
-        and len(agree) >= SURE_SOURCES
+        (len(agree) + compared + learned >= SURE_SIGNALS and len(agree) >= SURE_SOURCES or read)
         and not dissent
         and not conflict
         and not loose
@@ -260,6 +313,25 @@ def decide(
             final = credits and end >= duration_ms
             sure = sure and end - start >= MIN_SURE_MS[kind]
     return Pick(kind, start, end, final, sure, tuple(agree), compared, dissent, tuple(notes), learned)
+
+
+def _read_like(
+    kind: str, duration_ms: int, sources: Sequence[Source], confirmed: Sequence[tuple[int, int]], habit: Habit
+) -> bool:
+    """Whether a reading of this very episode (the model's, or the stretch the comparison confirmed) lies at the habit at
+    both ends, within ``HABIT_MS`` (credits that run to the end of the file end with it)."""
+
+    def end_of(end: int) -> int:
+        return duration_ms if kind == "credits" and end >= duration_ms - END_SNAP_MS else min(end, duration_ms)
+
+    readings = [(s.start_ms, s.end_ms) for s in sources if s.role == VISION]
+    pieces = merged(confirmed)
+    if pieces:
+        readings.append((pieces[0][0], pieces[-1][1]))
+    return any(
+        abs(max(0, start) - habit.start_ms) <= HABIT_MS and abs(end_of(end) - habit.end_ms) <= HABIT_MS
+        for start, end in readings
+    )
 
 
 _ROLE_WORDS = {
@@ -489,6 +561,7 @@ def picks(
     cuts: Callable[[int, int], Sequence[int]] | None = None,
     lessons: Sequence[Lesson] = (),
     marks: Sequence[tuple[str, int, int]] = (),
+    habits: Mapping[str, Habit] | None = None,
 ) -> tuple[dict[str, Pick], dict[str, int]]:
     """``({kind: Pick}, {kind: where a story chapter follows})``: the spans the sources agree on for each of ``kinds``.
 
@@ -525,6 +598,7 @@ def picks(
             cuts=cuts,
             lessons=lessons,
             marks=marks,
+            habit=habits.get(kind) if habits else None,
         )
         if pick is not None:
             found[kind] = pick

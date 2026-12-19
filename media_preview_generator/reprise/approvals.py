@@ -51,6 +51,7 @@ from ..markers.publishers import plex_db
 from . import chapters, patterns, plexbackup, queuewatch, reviewrules
 from . import corrections as corrections_of
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
+from .consensus import PATTERN as PATTERN_ROLE
 from .consensus import PLEX as PLEX_ROLE
 from .consensus import SOURCE_NAME as CROSS_CHECK
 from .consensus import VISION as VISION_ROLE
@@ -317,7 +318,9 @@ def _independent(best, check):
     if not check:
         return [] if best.origin in SUGGESTION_ORIGINS else [(best.start_ms, best.end_ms)]
     found = [
-        (s["start_ms"], s["end_ms"]) for s in check.get("signals", ()) if s.get("role") not in (PLEX_ROLE, VISION_ROLE)
+        (s["start_ms"], s["end_ms"])
+        for s in check.get("signals", ())
+        if s.get("role") not in (PLEX_ROLE, VISION_ROLE, PATTERN_ROLE)
     ]
     if check.get("compared"):
         found.append((best.start_ms, best.end_ms))
@@ -327,9 +330,12 @@ def _independent(best, check):
 def _support(best, check):
     """How many independent sources stand behind a suggestion: those that agree in the cross-check other than Plex's
     own marker (which is what a suggestion is set against, not evidence against it), plus the comparison with other
-    episodes. A span Reprise confirmed itself found the same picture and the same sound: two."""
+    episodes. A span Reprise confirmed itself found the same picture and the same sound: two. The show's pattern (what
+    the owner's other episodes have in common) is not a source: it only backs a reading."""
     if check:
-        return sum(1 for s in check.get("signals", ()) if s.get("role") != PLEX_ROLE) + bool(check.get("compared"))
+        return sum(1 for s in check.get("signals", ()) if s.get("role") not in (PLEX_ROLE, PATTERN_ROLE)) + bool(
+            check.get("compared")
+        )
     return 1 if best.origin in SUGGESTION_ORIGINS else 2
 
 

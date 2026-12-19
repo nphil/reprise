@@ -38,6 +38,7 @@ TEXT_VETO = "credits_text_veto"
 AUDIT = "nightly_audit"
 REPLACE = "replace_partial"
 ESCALATE = "escalate"
+SHOW_PATTERN = "show_pattern"
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,14 @@ CAPABILITIES: dict[str, Capability] = {
             ESCALATE,
             "Hard cases to Review",
             "puts an edge it cannot settle in Review with clips of both edges, instead of guessing",
+            False,
+        ),
+        Capability(
+            SHOW_PATTERN,
+            "Your show's usual timing",
+            "treats the intro and credits timing that several of your confirmed episodes of a show share as a second "
+            "opinion for the AI model's reading of another episode of it, so that reading can be sure (it never makes a "
+            "skip by itself)",
             False,
         ),
     )
@@ -161,7 +170,7 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     """How one written-down decision of ability ``name`` compares with the owner's answer ``truth`` (``[start, end]`` of
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
-    if name in (BOUNDARY, REPLACE, SAME_SEGMENT):
+    if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == POST_CREDITS:
         if would["final"]:
@@ -238,6 +247,9 @@ class Shadow:
             conn.execute("""CREATE TABLE IF NOT EXISTS reprise_examined (
                 version_id TEXT PRIMARY KEY, logic TEXT NOT NULL, at REAL NOT NULL, again_at REAL, tries INTEGER NOT NULL DEFAULT 1)""")
             conn.execute("CREATE INDEX IF NOT EXISTS reprise_shadow_state ON reprise_shadow(name, generation, state)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS reprise_pattern_void (
+                show_key TEXT NOT NULL, kind TEXT NOT NULL, why TEXT NOT NULL, at REAL NOT NULL,
+                PRIMARY KEY (show_key, kind))""")
             now = self._clock()
             for name in CAPABILITIES:
                 conn.execute(
@@ -319,6 +331,50 @@ class Shadow:
             for r in found
             if names is None or r["name"] in names
         ]
+
+    def voided(self, show: str) -> frozenset[str]:
+        """The kinds whose show pattern (``showpattern``) was taken back for ``show`` because a skip it helped send was
+        corrected or undone: it is not used for that show again."""
+        return frozenset(r["kind"] for r in self._query("SELECT kind FROM reprise_pattern_void WHERE show_key=?", show))
+
+    def void_pattern(self, show: str, kind: str, why: str, now: float) -> bool:
+        """Take back ``show``'s pattern for ``kind``. False when it already was."""
+        with self._lock, self.service.store.transaction() as conn:
+            made = conn.execute(
+                "INSERT OR IGNORE INTO reprise_pattern_void(show_key,kind,why,at) VALUES (?,?,?,?)",
+                (show, kind, why, now),
+            )
+        return made.rowcount > 0
+
+    def failed_pattern_rows(self, name: str) -> list[dict]:
+        """The decisions of ability ``name`` it acted on in its current record that the owner has since corrected or
+        undone (``{"version_id", "kind", "why"}``)."""
+        rows = self._query(
+            "SELECT version_id,kind,state,at FROM reprise_shadow WHERE name=? AND generation=? AND acted=1",
+            name,
+            self.state(name)["generation"],
+        )
+        return [
+            {
+                "version_id": r["version_id"],
+                "kind": r["kind"],
+                "why": "you corrected it" if r["state"] in HARMFUL else "you undid it",
+            }
+            for r in rows
+            if r["state"] in HARMFUL or self._undone_after(r["version_id"], r["at"])
+        ]
+
+    def drop_unacted(self, name: str, version_ids: set[str], keep: set[tuple[str, str]]) -> None:
+        """Forget what ability ``name`` wrote down for these episodes unless it is in ``keep`` (``(version_id, kind)``),
+        and unless it acted on it: a decision the rules no longer make."""
+        with self._lock, self.service.store.transaction() as conn:
+            for version_id, kind in conn.execute(
+                "SELECT version_id,kind FROM reprise_shadow WHERE name=? AND acted=0", (name,)
+            ).fetchall():
+                if version_id in version_ids and (version_id, kind) not in keep:
+                    conn.execute(
+                        "DELETE FROM reprise_shadow WHERE name=? AND version_id=? AND kind=?", (name, version_id, kind)
+                    )
 
     # ── writing the record ───────────────────────────────────────────────────────────────────────────────────
 

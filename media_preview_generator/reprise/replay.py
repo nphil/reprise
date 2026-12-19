@@ -19,12 +19,12 @@ import gzip
 import json
 import sys
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import chapters, consensus, patterns
+from . import chapters, consensus, patterns, showpattern
 from .analysis import with_cross_check
 from .autosend import local_runs, sure_runs
 from .models import (
@@ -191,6 +191,11 @@ class Answer:
     def span(self) -> list[int]:
         return [self.start_ms, self.end_ms]
 
+    @property
+    def patterned(self) -> bool:
+        """The show's pattern of confirmed episodes is one of the signals behind it (see ``showpattern``)."""
+        return consensus.PATTERN in self.basis.split(", ")[0].split("+")
+
 
 def _inputs(case: Case) -> tuple:
     """What the rules read, rebuilt from a case: ``(kinds, layout, plex, online, ranges, evidence)``."""
@@ -223,14 +228,19 @@ def samples_of(case: Case) -> list[patterns.Sample]:
     ]
 
 
-def decide_case(case: Case, lessons: Sequence[Lesson] = ()) -> dict[str, Answer]:
+def decide_case(
+    case: Case, lessons: Sequence[Lesson] = (), shown: Mapping[str, showpattern.Pattern] | None = None
+) -> dict[str, Answer]:
     """``{kind: Answer}`` for the kinds the rules answer, from nothing but what the case saved (and what the show's
-    ``lessons`` teach)."""
+    ``lessons`` teach, and, when given, the ``shown`` patterns of its confirmed episodes, see ``showpattern``)."""
     duration = case.duration_ms
     kinds, layout, plex, online, ranges, evidence = _inputs(case)
     cuts = SavedCuts(case.cuts)
     marks = tuple((str(t), int(a), int(b)) for t, a, b in case.chapters)
-    picks, stories = consensus.picks(kinds, duration, layout, plex, online, ranges, evidence, cuts, lessons, marks)
+    habits = showpattern.habits(shown, duration, case.id) if shown else None
+    picks, stories = consensus.picks(
+        kinds, duration, layout, plex, online, ranges, evidence, cuts, lessons, marks, habits
+    )
     media = MediaVersion(case.id, "", 0, 0, 0, duration, _SIGNATURE)
     draft = with_cross_check(AnalysisDraft(evidence, ranges, "complete", ()), media, picks, kinds, (), stories)
     result = AnalysisResult(case.id, "replay", 1, "complete", "current", "", "", draft.ranges, draft.evidence, ())
@@ -402,6 +412,8 @@ class Report:
     by_kind: dict[str, Score]
     total: Score
     sends: dict[tuple[str, str], list[bool]]  # (show, kind) -> for each send the rules would make, whether it was wrong
+    patterned: list[dict] = field(default_factory=list)  # the sends the show's pattern made possible (it was on)
+    answers: dict[str, dict[str, Answer]] = field(default_factory=dict)  # case id -> kind -> what the rules answered
 
 
 def _was_wrong(case: Case, kind: str, answer: Answer) -> bool:
@@ -412,17 +424,25 @@ def _was_wrong(case: Case, kind: str, answer: Answer) -> bool:
     return max(abs(start), abs(end)) > HOLD_MS
 
 
-def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True) -> Report:
+def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, show_patterns: bool = False) -> Report:
     """Decide every case again and score it. With ``learn`` each case is decided with what the owner's *other* episodes
     of the same show taught (never its own answer: that would be reading the answer off the key). With ``brake`` a send
     is kept back as a suggestion when the show's other episodes show Reprise's own recent sends for that kind were wrong
-    (``patterns.paused``)."""
+    (``patterns.paused``). With ``show_patterns`` a show's pattern (``showpattern``: learned from the owner's earliest
+    confirmed episodes of it, in the order the cases are given, oldest confirmation first) backs a lone reading of the
+    episodes after those; the episodes it was learned from are decided without it."""
     by_show: dict[str, Score] = defaultdict(Score)
     by_kind: dict[str, Score] = defaultdict(Score)
     total = Score()
+    backed: list[dict] = []
     samples = {case.id: samples_of(case) for case in cases} if learn else {}
     answers: dict[str, dict[str, Answer]] = {}
     sends: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)  # (show, kind) -> [(case id, was wrong)]
+    confirmed: dict[str, list[showpattern.Confirmed]] = defaultdict(list)
+    for case in cases:
+        if show_patterns and (known := showpattern.confirmed(case)) is not None:
+            confirmed[case.show].append(known)
+    shown: dict[tuple[str, int], dict[str, showpattern.Pattern]] = {}
     for case in cases:
         if not case.truth:
             continue
@@ -433,7 +453,12 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True) -> 
             if learn
             else ()
         )
-        answers[case.id] = decide_case(case, lessons)
+        found = None
+        if show_patterns:
+            if (case.show, case.season) not in shown:
+                shown[case.show, case.season] = showpattern.patterns_for(confirmed[case.show], case.season)
+            found = shown[case.show, case.season]
+        answers[case.id] = decide_case(case, lessons, found)
         for kind, answer in answers[case.id].items():
             if answer.how == "sent" and case.truth.get(kind):
                 sends[case.show, kind].append((case.id, _was_wrong(case, kind, answer)))
@@ -451,6 +476,19 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True) -> 
                     found, held = replace(found, how="suggested", sure=False, basis=f"{found.basis}, held"), True
             one = judge(case, kind, found)
             one.held = int(held)
+            if found is not None and found.how == "sent" and found.patterned:
+                start, end = edge_errors(case.duration_ms, truth, found.span())
+                backed.append(
+                    {
+                        "show": case.show,
+                        "title": case.title,
+                        "season": case.season,
+                        "episode": case.episode,
+                        "kind": kind,
+                        "error_ms": max(abs(start), abs(end)),
+                        "story_cut": bool(one.story_cuts),
+                    }
+                )
             by_show[case.show].add(one)
             by_kind[kind].add(one)
             total.add(one)
@@ -459,6 +497,8 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True) -> 
         dict(by_kind),
         total,
         {key: [wrong for _, wrong in history] for key, history in sends.items()},
+        backed,
+        answers,
     )
 
 
@@ -501,6 +541,13 @@ def format_report(report: Report) -> str:
     lines.append("-" * len(head))
     lines += [_row(kind, s) for kind, s in sorted(report.by_kind.items())]
     lines.append(_row("ALL", report.total))
+    if report.patterned:
+        right = sum(item["error_ms"] <= EXACT_MS for item in report.patterned)
+        lines.append(f"sends the show's pattern made possible: {len(report.patterned)}, exact {right}")
+        lines += [
+            f"  {item['title']} S{item['season']:02d}E{item['episode']:02d} {item['kind']}: off by {item['error_ms']} ms"
+            for item in report.patterned
+        ]
     return "\n".join(lines)
 
 
@@ -512,9 +559,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--no-lessons", action="store_true", help="decide without what the owner's other episodes taught"
     )
+    parser.add_argument(
+        "--patterns", action="store_true", help="let a show's pattern of confirmed episodes back a lone reading"
+    )
     args = parser.parse_args(argv)
     cases = load_cases(*args.cases)
-    report = replay(cases, learn=not args.no_lessons, brake=not args.no_brake)
+    report = replay(cases, learn=not args.no_lessons, brake=not args.no_brake, show_patterns=args.patterns)
     print(format_report(report))
     for miss in worst_misses(report, args.misses):
         print(json.dumps(miss, sort_keys=True))

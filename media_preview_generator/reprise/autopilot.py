@@ -52,7 +52,7 @@ from .playback import (
 )
 from .queuewatch import QueueWatch
 from .service import AUTOPILOT_BACKFILL_SOURCE, AUTOPILOT_SOURCES
-from .shadow import PROMOTE_AFTER_S, SAME_SEGMENT, Shadow
+from .shadow import PROMOTE_AFTER_S, SAME_SEGMENT, SHOW_PATTERN, Shadow
 from .storyunder import StoryUnder
 
 SETTING_AUTO_SEND = "reprise_auto_send"
@@ -276,7 +276,10 @@ class Autopilot:
             paused=self._processing_paused,
             tell=self._tell_ready,
             warn=self._warn_off,
+            warn_pattern=self._warn_pattern,
         )
+        self.learner.voided = self.shadow.voided
+        self.learner.patterns_on = lambda: self.shadow.acting(SHOW_PATTERN)
         self.story_under = StoryUnder(
             service, clock=clock, hold=lambda: self.playback.send_hold(), paused=self._processing_paused
         )
@@ -344,6 +347,15 @@ class Autopilot:
             f"ability-{spec.name}",
             f"{spec.title} turned itself off",
             f"{spec.title} turned itself off because {why}. It only watches again, and will tell you before it turns on again.",
+        )
+
+    def _warn_pattern(self, title, kind, why):
+        """The one alert that a show's usual timing stopped being used for that show."""
+        self.concerns.raise_problem(
+            f"show-pattern-{title}-{kind}",
+            f"{title}: its usual {kind} timing is not used any more",
+            f"Reprise stopped using the usual {kind} timing of {title}, because {why}. "
+            "Its skips need your approval again unless the other sources agree.",
         )
 
     def _keep_off(self, params):

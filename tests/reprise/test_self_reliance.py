@@ -16,6 +16,7 @@ from media_preview_generator.reprise.shadow import (
     CLOSE,
     ESCALATE,
     POST_CREDITS,
+    SHOW_PATTERN,
     SILENT,
     STORY_CUT,
     TEXT_VETO,
@@ -669,3 +670,106 @@ def test_the_edge_checks_record_starts_again_once_when_its_rules_change_and_the_
     assert other["generation"] == 1  # the other abilities keep their records
     _fill(again, 2, off=50)
     assert shadow.Shadow(service, clock=clock).tally(BOUNDARY).checked == 2  # once, not on every start
+
+
+def test_a_send_the_owner_corrected_takes_the_pattern_back_for_that_show(tmp_path):
+    record = shadow.Shadow(Svc(tmp_path), clock=Clock())
+    would = {"span": [0, 48_962], "basis": "vision+pattern"}
+    record.record(SHOW_PATTERN, "v1", "intro", "t", would, None, claim=True, acted=True)
+    assert record.failed_pattern_rows(SHOW_PATTERN) == []
+    record.resolve({"v1": {"intro": [0, 60_000]}}, {"v1": DUR})
+    assert record.failed_pattern_rows(SHOW_PATTERN) == [
+        {"version_id": "v1", "kind": "intro", "why": "you corrected it"}
+    ]
+    assert record.voided("plex-home:23420") == frozenset()
+    assert record.void_pattern("plex-home:23420", "intro", "you corrected it", 1.0) is True
+    assert record.void_pattern("plex-home:23420", "intro", "you corrected it", 2.0) is False
+    assert record.voided("plex-home:23420") == frozenset({"intro"})
+    assert record.voided("other") == frozenset()
+
+
+# ── the show pattern's record ──────────────────────────────────────────────────────────────────────────────────
+
+
+def _arnold_credits_case(number, offset_ms, *, reading_offset_ms=None):
+    """An episode of a show whose credits start ``offset_ms`` before the end; the local model read them (Medium)."""
+    duration = 1_416_000 + 37 * number
+    truth = [duration - offset_ms, duration]
+    read = duration - (offset_ms if reading_offset_ms is None else reading_offset_ms)
+    ranges = [
+        {
+            "id": "r1",
+            "kind": "credits",
+            "action": "skip",
+            "start_ms": read,
+            "end_ms": duration,
+            "origin": "online",
+            "reason_code": "online_suggestion",
+            "suggested_by": ["Local model"],
+            "evidence_ids": ["e1"],
+        }
+    ]
+    evidence = [{"id": "e1", "metrics": {"local_model": {"confidence": "medium"}}}]
+    return {
+        "id": f"c{number}",
+        "show": "plex-home:23420",
+        "season": 1 + number % 3,
+        "episode": number,
+        "duration_ms": duration,
+        "movie": False,
+        "chapters": [],
+        "plex": [],
+        "online": [],
+        "ranges": ranges,
+        "evidence": evidence,
+        "cuts": [],
+        "truth": {"credits": truth},
+        "extra": {"title": "Hey Arnold!"},
+    }
+
+
+def test_the_show_pattern_writes_down_each_send_it_alone_made_possible_and_only_for_episodes_it_did_not_learn_from(
+    lab, monkeypatch
+):
+    reliance, record = _reliance(lab, monkeypatch)
+    offsets = [46_480, 46_630, 46_420, 46_130, 46_560, 46_500, 46_610, 46_450, 46_540, 46_590, 21_000, 46_470]
+    for number, offset in enumerate(offsets):
+        case = _arnold_credits_case(number, offset, reading_offset_ms=offset)
+        record.service.store.save_truth_case(
+            f"va{number}", case["show"], case["truth"], float(number), json.dumps(case)
+        )
+    reliance.watch_patterns(1.0)
+    rows = {r["version_id"]: r for r in record._query("SELECT * FROM reprise_shadow WHERE name=?", SHOW_PATTERN)}
+    assert sorted(rows) == ["va11", "va8", "va9"]  # never the first eight it was learned from
+    assert all(r["claim"] and r["kind"] == "credits" for r in rows.values())
+    # va10's credits are 21 s long, nowhere near the pattern
+    record.resolve({v: {"credits": [1_416_000 - 46_500, 1_416_000]} for v in rows}, {v: 1_416_000 for v in rows})
+    assert record.tally(SHOW_PATTERN).harmful == 0
+    stamp = dict(reliance.state)
+    reliance.watch_patterns(1.0)
+    assert dict(reliance.state) == stamp
+
+
+def test_the_show_pattern_is_used_for_a_new_episode_only_while_the_ability_is_on_and_not_taken_back(lab, monkeypatch):
+    from types import SimpleNamespace
+
+    from media_preview_generator.reprise.learning import Learner
+
+    reliance, record = _reliance(lab, monkeypatch)
+    for number, offset in enumerate([46_480, 46_630, 46_420, 46_130, 46_560, 46_500, 46_610, 46_450, 46_540]):
+        case = _arnold_credits_case(number, offset)
+        record.service.store.save_truth_case(
+            f"va{number}", case["show"], case["truth"], float(number), json.dumps(case)
+        )
+    learner = Learner(SimpleNamespace(store=record.service.store), None)
+    learner.voided = record.voided
+    reliance.service.learner = learner
+    show, duration = "plex-home:23420", 1_416_500
+    assert reliance.habits("new", show, 1, duration) == {}  # watching only
+    assert record.turn_on(SHOW_PATTERN)
+    (credits,) = reliance.habits("new", show, 1, duration).items()
+    assert credits[0] == "credits" and abs(credits[1].start_ms - (duration - 46_500)) <= 100
+    assert credits[1].end_ms == duration
+    record.void_pattern(show, "credits", "you corrected it", 1.0)
+    assert reliance.habits("new", show, 1, duration) == {}
+    assert reliance.habits("new", "another show", 1, duration) == {}
