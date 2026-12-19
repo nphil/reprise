@@ -36,6 +36,9 @@ Nothing.
    and two existing rules ("much of the intro was not found in other episodes", "sources more than 1.5 s apart on
    the start") hold it. Add evidence that settles those (the intro theme audio matched across the season) before
    touching either rule.
+10. **Manual real-vendor test run fails to start.** The opt-in `e2e-real-vendors` CI job (manual dispatch only) stops
+   while making its test movies: the CI FFmpeg build has no `libx265` encoder, so the HEVC sample cannot be made.
+   Push runs do not include this job.
 
 ## Owner decisions pending
 
