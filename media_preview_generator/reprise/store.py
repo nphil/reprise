@@ -1094,6 +1094,17 @@ class RepriseStore:
                     found.setdefault(kind, []).append([int(span[0]), int(span[1]), int(duration)])
         return found
 
+    def peer_cases(self, show_key, season, exclude):
+        """``[(truth, chapters, duration_ms)]`` of the other episodes of this season of a show the owner confirmed (every
+        episode but ``exclude``): their answers, their chapters and their lengths, for ``chapterfit``."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT truth,json_extract(data,'$.chapters'),json_extract(data,'$.duration_ms') "
+                "FROM reprise_truth_cases WHERE show_key=? AND json_extract(data,'$.season')=? AND version_id<>?",
+                (show_key, season, exclude),
+            ).fetchall()
+        return [(json.loads(t), json.loads(ch or "[]"), int(d or 0)) for t, ch, d in rows]
+
     def truth_stamp(self):
         """``[how many cases, when the latest was kept]``: it changes whenever the cases do."""
         with self.marker_store._reading() as c:

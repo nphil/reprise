@@ -39,6 +39,16 @@ Nothing.
 10. **Manual real-vendor test run fails to start.** The opt-in `e2e-real-vendors` CI job (manual dispatch only) stops
    while making its test movies: the CI FFmpeg build has no `libx265` encoder, so the HEVC sample cannot be made.
    Push runs do not include this job.
+11. **Chapter-fit needs a look at its first real episodes.** "Whole opening or ending, not a piece" ships watching only
+   (2026-12-20). It reads only the owner's confirmed episodes of a season as peers, so a season with fewer than 3 never
+   completes. A chapter that starts at 0:00 and holds a cold open (One Piece style) is deliberately not completed from
+   its start side. Credits whose start is late inside their chapter (Plex's 12 s marker of a 90 s ending, My Hero
+   Academia S2E22) are not found by it either: only the end of an opening/ending that starts a chapter is guarded.
+12. **Food Wars! S3E5, E6, E11 openings.** The owner-approved spans (19.6 to 82.0 s, 113.7 to 160.5 s, 127.3 to 190.6 s)
+   are shorter than the files' "Opening" chapters (19.0 to 109.0 s, 74.0 to 164.0 s, 127.0 to 217.0 s) that the frames
+   show are exactly the opening. Reprise never rewrites an approval: ask the owner and fix by hand if he agrees.
+13. **Fool Night S1E9** keeps Reprise's own 65.0 to 142.6 s intro (the opening is 56.5 to 145.8 s). Its analysis is stale
+   (two audio streams), so the correction cannot be approved until it is analysed again.
 
 ## Owner decisions pending
 

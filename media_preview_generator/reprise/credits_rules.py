@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from . import chapters
+from . import chapterfit, chapters
 
 NEAR_END_MS = 30_000  # a credits marker that stops short of the file's end by less than this is a button at the end
 SHORT_FILE_MS = 180_000  # in a file this short 30 s is no "end of the file": the near-end rule does not apply
@@ -105,9 +105,11 @@ def automatic_problem(
 ) -> str | None:
     """Why Reprise must not send this ``kind`` span by itself, in plain words, or None. The limit holds for every
     automatic send, however sure the finder was: credits are at least ten seconds long and start after half of the
-    file; an intro ends before half of it. Given the file's chapters ``marks`` (empty for a file with
-    none; None while they are not known: the publisher then checks them itself, see ``problems``), credits also leave a
-    player nothing to get wrong: no stop short of the end of the file with no story after it, no story under them.
+    file; an intro ends before half of it; and neither starts where a typical-length chapter starts and stops well short
+    of its end (``chapterfit.piece_problem``: a piece of an opening or ending is never sent as the whole). Given the
+    file's chapters ``marks`` (empty for a file with none; None while they are not known: the publisher then checks
+    them itself, see ``problems``), credits also leave a player nothing to get wrong: no stop short of the end of the
+    file with no story after it, no story under them.
     Nothing is checked while the file's length is unknown."""
     if duration_ms <= 0:
         return None
@@ -125,4 +127,4 @@ def automatic_problem(
             return " ".join(p.sentence for p in found) + " They are left for you."
     elif kind == "intro" and end_ms > duration_ms * AUTO_HALF:
         return f"This intro ends at {_clock(end_ms)}, in the second half of the file, so it is left for you."
-    return None
+    return chapterfit.piece_problem(kind, start_ms, end_ms, duration_ms, marks)

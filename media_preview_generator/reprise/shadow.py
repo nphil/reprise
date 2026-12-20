@@ -39,6 +39,7 @@ AUDIT = "nightly_audit"
 REPLACE = "replace_partial"
 ESCALATE = "escalate"
 SHOW_PATTERN = "show_pattern"
+CHAPTER_FIT = "chapter_fit"
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,14 @@ CAPABILITIES: dict[str, Capability] = {
             "skip by itself)",
             False,
         ),
+        Capability(
+            CHAPTER_FIT,
+            "Whole opening or ending, not a piece",
+            "completes a found opening or ending that is only part of its chapter to the whole chapter, when the other "
+            "sources or the picture and the sound stand on both edges and your confirmed episodes of the season show "
+            "that chapter is the opening or ending there",
+            True,
+        ),
     )
 }
 
@@ -170,7 +179,7 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     """How one written-down decision of ability ``name`` compares with the owner's answer ``truth`` (``[start, end]`` of
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
-    if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN):
+    if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == POST_CREDITS:
         if would["final"]:

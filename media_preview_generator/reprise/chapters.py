@@ -105,6 +105,11 @@ def is_story_title(title: str) -> bool:
     return bool(_STORY.match(title))
 
 
+def is_after_credits(title: str) -> bool:
+    """Whether the chapter is named like what follows an ending without being story (a preview of the next episode)."""
+    return bool(_AFTER_CREDITS.match(_key(title)))
+
+
 _NUMBERED = re.compile(r"^\W*(scene|part|act|chapter|chap|chapitre|kapitel)\W*\d+\W*$", re.IGNORECASE)
 
 

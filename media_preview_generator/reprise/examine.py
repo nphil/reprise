@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from loguru import logger
 
 from . import (
+    chapterfit,
     chapters,
     consensus,
     credits_rules,
@@ -38,7 +39,17 @@ from . import (
     truthcases,
 )
 from .eyes import Eyes
-from .shadow import AUDIT, BOUNDARY, ESCALATE, POST_CREDITS, REPLACE, SAME_SEGMENT, SHOW_PATTERN, TEXT_VETO
+from .shadow import (
+    AUDIT,
+    BOUNDARY,
+    CHAPTER_FIT,
+    ESCALATE,
+    POST_CREDITS,
+    REPLACE,
+    SAME_SEGMENT,
+    SHOW_PATTERN,
+    TEXT_VETO,
+)
 
 LOGIC = "self-reliance-2"
 PATTERN_LOGIC = "show-pattern-1"  # the show pattern ability's own rules: its record is made again when they change
@@ -49,6 +60,7 @@ AUDIT_MIN_MS = replay.NEAR_MS  # the picture must put an approved edge further t
 RETRY_S = 12 * 3600  # an episode that needed the model while it was not loaded is looked at again after this
 NOTE_BOUNDARY = "Checked against the picture and the sound."
 NOTE_STORY = "The story carries on after the credits, so the skip stops where it starts."
+NOTE_CHAPTER = "The opening or ending is the whole chapter: the other sources and your confirmed episodes agree."
 NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
 NOTE_LONG = "Needs your look: this ending is much longer than the ones you approved for this season."
 
@@ -275,6 +287,50 @@ def refine_finding(
     return Finding(SAME_SEGMENT, kind, {"span": answer.span()}, {"span": list(span), "how": "plex"}, True)
 
 
+def chapter_finding(
+    case: replay.Case,
+    kind: str,
+    answer: replay.Answer,
+    peers: Sequence[chapterfit.Peer],
+    eyes: Eyes | None = None,
+) -> Finding | None:
+    """What the whole-chapter ability (``chapterfit``) would do for ``kind``: when the answer is only a piece of the one
+    typical-length chapter the readings are the opening or ending of, the whole chapter, with the answer next to it.
+    ``eyes`` (None: nobody looks at the picture, only the readings count) confirms a chapter edge no reading reaches."""
+    _, layout, plex, online, ranges, evidence = replay._inputs(case)
+    seen = consensus.opinions(kind, case.duration_ms, layout, plex, online, ranges, evidence)
+    readings = [(s.start_ms, s.end_ms) for s in seen.sources if s.role != consensus.CHAPTER]
+    readings += consensus.merged(seen.confirmed)
+    readings.append((answer.start_ms, answer.end_ms))
+
+    def confirm(edge: str, ms: int) -> bool:
+        if eyes is None:
+            return False
+        role = "start" if edge == "start" else "end"
+        found = refine.refine_edge(eyes, role, ms, case.duration_ms)
+        return found.claims and abs(found.at_ms - ms) <= refine.SAME_MS
+
+    found = chapterfit.complete(kind, readings, _marks(case), case.duration_ms, peers, confirm)
+    if found is None or not chapterfit.extends(found, answer.span()):
+        return None
+    would = {
+        "span": [found.start_ms, found.end_ms],
+        "anchored": list(found.anchored),
+        "confirmed": list(found.confirmed),
+        "peers": list(found.peers),
+        "basis": answer.basis,
+    }
+    return Finding(CHAPTER_FIT, kind, would, {"span": answer.span(), "how": answer.how}, True)
+
+
+def peers_of(rows: Sequence[tuple]) -> list[chapterfit.Peer]:
+    """The owner's other confirmed episodes of a season as ``chapterfit`` reads them (``store.peer_cases``)."""
+    return [
+        chapterfit.Peer(truth, tuple((str(t), int(a), int(b)) for t, a, b in marks), int(duration))
+        for truth, marks, duration in rows
+    ]
+
+
 def _marks(case: replay.Case):
     return tuple((str(t), int(a), int(b)) for t, a, b in case.chapters)
 
@@ -285,6 +341,7 @@ def findings(
     eyes: Eyes,
     own: dict[str, tuple[int, int]] | None = None,
     owned: Mapping[str, Sequence[Sequence[int]]] | None = None,
+    peers: Sequence[chapterfit.Peer] = (),
 ) -> list[Finding]:
     """Everything the abilities would say about one episode: its answers (``decide_case``) are checked, the owner's
     approved skips, if it has any, are audited, and where Reprise's own earlier send (``own``) is shorter than the
@@ -314,6 +371,9 @@ def findings(
         story = story_finding(kind, answer.span(), answer.how, case.chapters, case.duration_ms, eyes)
         if story is not None:
             found.append(story)
+        whole = chapter_finding(case, kind, answer, peers, eyes) if peers else None
+        if whole is not None:
+            found.append(whole)
     found += audit_findings(case, eyes) if case.truth else []
     return found
 
@@ -342,6 +402,15 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
         elif row["name"] == POST_CREDITS and would.get("final") is False and pick.final:
             out[row["kind"]] = replace(
                 pick, end_ms=would["end_ms"], final=False, sure=False, notes=(*pick.notes, NOTE_STORY)
+            )
+        elif row["name"] == CHAPTER_FIT:
+            out[row["kind"]] = replace(
+                pick,
+                start_ms=would["span"][0],
+                end_ms=would["span"][1],
+                sure=True,
+                final=_final(duration_ms, would["span"][1]),
+                notes=(*pick.notes, NOTE_CHAPTER),
             )
         elif row["name"] == ESCALATE:
             note = NOTE_LONG if would.get("escalate") == LONG else NOTE_DISPUTED
@@ -448,6 +517,7 @@ class SelfReliance:
         """Compare the record with what the owner has since decided, then let the abilities turn on or off."""
         store = self.service.store
         if not self._hold() and not self._paused():
+            self.watch_chapters(now)
             self.watch_patterns(now)  # a replay of the owner's answers: not while Plex plays or processing is paused
         waiting = {
             r["version_id"]
@@ -486,6 +556,39 @@ class SelfReliance:
         self.record.drop_unacted(SHOW_PATTERN, set(owner.values()), keep)
         self._pattern_notices(cases)
         self.state.put("pattern_watch", stamp)
+
+    def watch_chapters(self, now: float) -> None:
+        """The whole-chapter ability's record for the episodes the owner has answered: decide every one again and write
+        down each one whose answer is only a piece of its chapter, with the other episodes of the season (never its own
+        answer) as the evidence the chapter is the opening or ending there. No frame is looked at: only the readings
+        stand on the edges. Done again only when the owner's answers or the rules changed."""
+        store = self.service.store
+        stamp = [chapterfit.LOGIC, consensus.LOGIC, store.truth_stamp()]
+        if self.state.get("chapter_watch") == stamp:
+            return
+        rows = store.truth_cases()
+        cases = [replay.case_from_json(json.loads(data)) for _, _, _, _, data in rows]
+        owner = {case.id: row[0] for case, row in zip(cases, rows, strict=True)}
+        seasons: dict[tuple[str, int], list[replay.Case]] = {}
+        for case in cases:
+            seasons.setdefault((case.show, case.season), []).append(case)
+        answers = replay.replay(cases, learn=True, brake=False).answers
+        keep = set()
+        for case in cases:
+            peers = [
+                chapterfit.Peer(other.truth, _marks(other), other.duration_ms)
+                for other in seasons[case.show, case.season]
+                if other.id != case.id
+            ]
+            for kind, answer in answers.get(case.id, {}).items():
+                f = chapter_finding(case, kind, answer, peers)
+                if f is not None:
+                    self.record.record(
+                        f.name, owner[case.id], f.kind, chapterfit.LOGIC, f.would, f.actual, claim=f.claim
+                    )
+                    keep.add((owner[case.id], f.kind))
+        self.record.drop_unacted(CHAPTER_FIT, set(owner.values()), keep)
+        self.state.put("chapter_watch", stamp)
 
     def _pattern_notices(self, cases: Sequence[replay.Case]) -> None:
         """One notice when a show's pattern the ability was using stops holding (the confirmed episodes stopped agreeing).
@@ -553,7 +656,9 @@ class SelfReliance:
             lessons = learner.lessons(case.show) if learner else ()
             answers = replay.decide_case(case, lessons)
             owned = store.owned_answers(case.show, case.season, version_id)
-            found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR), owned)
+            # an episode the owner has answered is the replay's (``watch_chapters``), which keeps its own record of it
+            peers = [] if case.truth else peers_of(store.peer_cases(case.show, case.season, version_id))
+            found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR), owned, peers)
             if learner and (shown := learner.show_patterns(case.show, case.season)):
                 found += pattern_findings(answers, replay.decide_case(case, lessons, shown))
         except Exception as exc:
