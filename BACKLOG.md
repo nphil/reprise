@@ -56,6 +56,10 @@ Nothing.
 
 ## Owner decisions pending
 
+- The show-level hold (`patterns.paused`) forgets a miss when that episode's file is replaced or removed, because the
+  case is dropped with it (`learning._build` keeps only files still in the library). Keeping such cases needs one case per
+  episode, so a replaced file's answer is not counted twice.
+
 - Replace the web login key (`webhook_secret`): a helper printed it in a log on the server.
 - Attack on Titan S3E17 has a harmless 0.7 s credits marker from November. Fix it only if the owner asks.
 

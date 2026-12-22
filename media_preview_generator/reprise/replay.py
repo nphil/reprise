@@ -26,7 +26,7 @@ from typing import Any
 
 from . import chapters, consensus, patterns, showpattern
 from .analysis import with_cross_check
-from .autosend import local_runs, sure_runs
+from .autosend import is_sure, local_runs, sure_runs
 from .models import (
     AnalysisDraft,
     AnalysisResult,
@@ -426,11 +426,39 @@ def _was_wrong(case: Case, kind: str, answer: Answer) -> bool:
     return max(abs(start), abs(end)) > HOLD_MS
 
 
+def compared(case: Case) -> dict[str, bool]:
+    """``{kind: was it off}`` for each kind the owner answered and the comparison of episodes confirmed a span for,
+    whether or not that span is what would be sent (see ``patterns.comparison_off``)."""
+    found = {}
+    ranges = [_range(r) for r in case.ranges]
+    for kind, truth in case.truth.items():
+        pieces = [r for r in ranges if r.kind == kind and is_sure(r, set())]
+        if truth and pieces:
+            span = min(r.start_ms for r in pieces), max(r.end_ms for r in pieces)
+            found[kind] = max(map(abs, edge_errors(case.duration_ms, truth, span))) > HOLD_MS
+    return found
+
+
+def compared_off(cases: Sequence[Case]) -> dict[str, frozenset[str]]:
+    """``{show: kinds}`` whose spans found only by comparing episodes should wait for the owner now. Give the cases
+    oldest confirmation first."""
+    runs: dict[tuple[str, str], list[bool]] = defaultdict(list)
+    for case in cases:
+        for kind, off in compared(case).items():
+            runs[case.show, kind].append(off)
+    found: dict[str, set[str]] = defaultdict(set)
+    for (show, kind), history in runs.items():
+        if patterns.comparison_off(history):
+            found[show].add(kind)
+    return {show: frozenset(kinds) for show, kinds in found.items()}
+
+
 def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, show_patterns: bool = False) -> Report:
     """Decide every case again and score it. With ``learn`` each case is decided with what the owner's *other* episodes
     of the same show taught (never its own answer: that would be reading the answer off the key). With ``brake`` a send
     is kept back as a suggestion when the show's other episodes show Reprise's own recent sends for that kind were wrong
-    (``patterns.paused``). With ``show_patterns`` a show's pattern (``showpattern``: learned from the owner's earliest
+    (``patterns.paused``), and a send found only by comparing episodes also when the comparison was off on most of the
+    show's other episodes (``patterns.comparison_off``). With ``show_patterns`` a show's pattern (``showpattern``: learned from the owner's earliest
     confirmed episodes of it, in the order the cases are given, oldest confirmation first) backs a lone reading of the
     episodes after those; the episodes it was learned from are decided without it."""
     by_show: dict[str, Score] = defaultdict(Score)
@@ -441,7 +469,10 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, sho
     answers: dict[str, dict[str, Answer]] = {}
     sends: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)  # (show, kind) -> [(case id, was wrong)]
     confirmed: dict[str, list[showpattern.Confirmed]] = defaultdict(list)
+    runs: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)  # the comparison's: (case id, was off)
     for case in cases:
+        for kind, off in compared(case).items():
+            runs[case.show, kind].append((case.id, off))
         if show_patterns and (known := showpattern.confirmed(case)) is not None:
             confirmed[case.show].append(known)
     shown: dict[tuple[str, int], dict[str, showpattern.Pattern]] = {}
@@ -474,7 +505,10 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, sho
             held = False
             if brake and found is not None and found.how == "sent":
                 others = [wrong for cid, wrong in sends[case.show, kind] if cid != case.id]
-                if patterns.paused(others):
+                if patterns.paused(others) or (
+                    found.basis == "matches"
+                    and patterns.comparison_off([off for cid, off in runs[case.show, kind] if cid != case.id])
+                ):
                     found, held = replace(found, how="suggested", sure=False, basis=f"{found.basis}, held"), True
             one = judge(case, kind, found)
             one.held = int(held)

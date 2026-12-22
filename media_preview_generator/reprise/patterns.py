@@ -141,3 +141,13 @@ def paused(sends: Sequence[bool]) -> bool:
     One wrong span among the latest few is enough: what Reprise reads off its sources does not fit how this owner
     marks this show, and a wrong send costs more than a missed one."""
     return any(sends[-PAUSE_WINDOW:])
+
+
+def comparison_off(runs: Sequence[bool]) -> bool:
+    """Whether a span found only by comparing episodes should wait for the owner: ``runs`` says, oldest first, whether
+    each span the comparison confirmed for the show's owner-confirmed episodes (sent or not) was off (as for
+    :func:`paused`). More than half of the latest ones off means the comparison cuts this show somewhere else than the
+    owner does, so its word alone is not enough. Unlike :func:`paused` this does not rest on a single episode, so it
+    outlives one file of the show being replaced."""
+    recent = runs[-PAUSE_WINDOW:]
+    return 2 * sum(recent) > len(recent)

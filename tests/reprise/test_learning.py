@@ -427,3 +427,12 @@ def test_an_episode_that_went_stale_is_skipped_by_the_preview_warmer_without_a_t
     assert not warmer._warm_queue
     assert [r["level"].name for r in lines] == ["DEBUG", "DEBUG"]
     assert all(r["exception"] is None for r in lines)
+
+
+def test_the_learner_holds_a_shows_comparison_as_soon_as_the_answers_are_kept_without_waiting_for_a_score(store):
+    run = {"id": "run", "kind": "intro", "action": "skip", "start_ms": 1_126, "end_ms": 86_712}
+    run |= {"origin": "detector", "reason_code": "native_signal_match"}
+    case = replay.Case("e1", "Show", 3, 1, 1_440_000, [], [], [], [run], [], [], {"intro": [0, 90_000]})
+    store.save_truth_case("e1", "Show", case.truth, 1.0, json.dumps(case.to_json()))
+    learner = Learner(SimpleNamespace(store=store), None)
+    assert learner.compared_off("Show") == frozenset({"intro"}) and learner.compared_off("another") == frozenset()
