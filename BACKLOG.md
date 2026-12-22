@@ -10,51 +10,56 @@ Nothing.
 
 ## Next
 
-1. **Fuller end-credits reading.** Hey Arnold season 3: in 15 of 17 episodes the local model saw only the last 6 to 24 s
+1. **Find the ending from its own first and last picture.** In every My Hero Academia season the ending song starts and
+   stops on the same two pictures and lasts the same 89.97 s (checked on frames on 62 episodes, 2026-12-22). Once two or
+   three episodes of a season agree, matching those two pictures finds the whole ending in the rest, without Plex
+   markers, chapters or five confirmed episodes. Openings behave the same way. Watch-only first. Test set: these 62
+   episodes (`/data/home/tmp/reprise/ra2/dry-credits.txt`, owner workspace); in 7 of them a story scene follows the song
+   at once (S4E23, S4E25, S5E13, S5E16, S5E18, S5E25, S7E17), so the end picture must be matched, never assumed.
+2. **Plex's credits skip over a season finale's story.** Names that roll over the closing scenes make Plex mark the whole
+   stretch as credits, and the story check raised none of these My Hero Academia cases (frames checked 2026-12-22): S2E25
+   (21:17 to 22:33, dialogue and the closing ceremony), S8E9 (21:54 to 22:36, an epilogue scene before the ending song) and
+   S8E11 (20:54 to 23:20, the "8 years later" cards). S2E25 had a complete analysis, the other two had none, so the check
+   must also run on episodes that were never analyzed. Counter-example that must stay quiet: S6E25 (a plain roll).
+3. **Fuller end-credits reading.** Hey Arnold season 3: in 15 of 17 episodes the local model saw only the last 6 to 24 s
    of the ~46 s credits. Detect the credit cards themselves (text cards on a plain background, the same cards across a
    season), or scan only keyframes of the last ~2 minutes, so credits come out whole. Cases are listed in
    `/data/home/tmp/reprise/review-sheets/arnold/s3-credits-left.json` (owner workspace).
-2. **Episodes with no proposal at all.** About 20 Hey Arnold intros got no local-model span even though the theme is
+4. **Episodes with no proposal at all.** About 20 Hey Arnold intros got no local-model span even though the theme is
    identical in every episode. When the season's theme audio repeats, take the span from the audio match and use the
    model only to confirm it.
-3. **Restarts lose running analyses.** Every deploy interrupts the episodes being analysed (split-credits fixes slipped
+5. **Restarts lose running analyses.** Every deploy interrupts the episodes being analysed (split-credits fixes slipped
    several days because of this). Analyses should resume from a checkpoint, or Reprise should wait for the running ones
    to finish before restarting.
-4. **Measure throughput.** Results carry no completion times, so episodes per hour and finish estimates are guesses.
+6. **Measure throughput.** Results carry no completion times, so episodes per hour and finish estimates are guesses.
    Store started and finished times per analysis and show the rate in the UI.
-5. **A new show's first miss.** The per-show hold only acts after a miss, so a brand-new show's first wrong send cannot be
+7. **A new show's first miss.** The per-show hold only acts after a miss, so a brand-new show's first wrong send cannot be
    held back. Consider a stricter bar for a show's first sends.
-6. **Re-detected markers after a removal.** Undoing "skip" on a card raised because Plex re-detected a marker does not
+8. **Re-detected markers after a removal.** Undoing "skip" on a card raised because Plex re-detected a marker does not
    bring the removal back. This is documented. Make it symmetric.
-7. **Credit text in other languages.** The text spotter reads only Latin letters, so Japanese credit cards count as
+9. **Credit text in other languages.** The text spotter reads only Latin letters, so Japanese credit cards count as
    "some text". The vision-model study (2026-12-08) is the evidence. Use the model only as a tiebreaker if the study
    supports it.
-8. **Edge check ability** restarted its 30-episode trial on 2026-12-11 after 4 wrong out of 12 while watch-only. Review
+10. **Edge check ability** restarted its 30-episode trial on 2026-12-11 after 4 wrong out of 12 while watch-only. Review
    its score before it promotes.
-9. **Hey Arnold intros that only the pattern backs.** With the show pattern the model's 0 to 48 s reading matches the
+11. **Hey Arnold intros that only the pattern backs.** With the show pattern the model's 0 to 48 s reading matches the
    owner's confirmed episodes, but most intros (23 of 24 in the 2026-12-18 replay) still wait because the comparison confirms only pieces of the intro
    and two existing rules ("much of the intro was not found in other episodes", "sources more than 1.5 s apart on
    the start") hold it. Add evidence that settles those (the intro theme audio matched across the season) before
    touching either rule.
-10. **Manual real-vendor test run fails to start.** The opt-in `e2e-real-vendors` CI job (manual dispatch only) stops
+12. **Manual real-vendor test run fails to start.** The opt-in `e2e-real-vendors` CI job (manual dispatch only) stops
    while making its test movies: the CI FFmpeg build has no `libx265` encoder, so the HEVC sample cannot be made.
    Push runs do not include this job.
-11. **Chapter-fit needs a look at its first real episodes.** "Whole opening or ending, not a piece" ships watching only
+13. **Chapter-fit needs a look at its first real episodes.** "Whole opening or ending, not a piece" ships watching only
    (2026-12-20). It reads only the owner's confirmed episodes of a season as peers, so a season with fewer than 3 never
    completes. A chapter that starts at 0:00 and holds a cold open (One Piece style) is deliberately not completed from
    its start side. Credits whose start is late inside their chapter (Plex's 12 s marker of a 90 s ending, My Hero
    Academia S2E22) are not found by it either: only the end of an opening/ending that starts a chapter is guarded.
-12. **Whole ending from the season needs its first real episodes.** Watching only (2026-12-22); the saved cases hold no
+14. **Whole ending from the season needs its first real episodes.** Watching only (2026-12-22); the saved cases hold no
     episode it could act on, so check its first findings on frames. It needs 5 confirmed episodes of a season with the
     same ending offsets, so a season's first episodes are never helped.
-13. **Food Wars! S3E6 and E11 openings.** The owner said yes (2026-12-20) to extending the approved spans to the files'
-   "Opening" chapters (S3E6 74.0 to 164.0 s, S3E11 127.0 to 217.0 s; frames checked, no story cut). S3E5 is done
-   (19.0 to 109.0 s). E6 and E11 were refused because their analysis is `failed`/stale (two audio streams). Exact spans no
-   longer need one: after the next release, approve the intro with those exact spans and send.
-13. **Fool Night S1E9** keeps Reprise's own 65.0 to 142.6 s intro (the opening is 56.5 to 145.8 s). Its analysis is
-   stale (two audio streams). Exact spans no longer need one: after the next release, approve 56.5 to 145.8 s and send.
-14. The episode list still says "Not analyzed" for an episode that has a skip you set yourself and no analysis.
-15. The comparison hold (`patterns.comparison_off`) has a thin margin on show 21556: its intro comparison is off on exactly
+15. The episode list still says "Not analyzed" for an episode that has a skip you set yourself and no analysis.
+16. The comparison hold (`patterns.comparison_off`) has a thin margin on show 21556: its intro comparison is off on exactly
   5 of its latest 10 confirmed episodes, so one more miss holds its comparison-only intros (2 right sends on the 12-22
   cases).
 
