@@ -103,7 +103,7 @@ _REFINE_ATTEMPTS_TABLE = "reprise_autopilot_refine_attempts"
 NO_SKIP_NOTE = "You removed Plex's {kind} skip from this episode, so Reprise sends none."
 
 
-def _is_sure(item, decided):
+def is_sure(item, decided):
     """A skip the detector confirmed by picture and sound that nobody has touched. A hole filled between two
     confirmed pieces ("bridged") was not itself compared, so it is not sure."""
     return (
@@ -120,6 +120,13 @@ def _paused(service, bindings, meta):
     """The kinds whose automatic sending is held back for this episode's show (none while nothing was learned)."""
     learner = service.learner
     return learner.paused(patterns.show_of(bindings[0][1], meta)) if learner else frozenset()
+
+
+def _compared_off(service, bindings, meta):
+    """The kinds whose spans found only by comparing episodes wait for this episode's show (see
+    ``patterns.comparison_off``)."""
+    learner = service.learner
+    return learner.compared_off(patterns.show_of(bindings[0][1], meta)) if learner else frozenset()
 
 
 def _meets(start, end, first, last):
@@ -161,7 +168,7 @@ def sure_runs(
             notes.append(f"The {kind} was cross-checked against other sources, so that is what gets sent.")
             continue
         sure = sorted(
-            (r for r in result.ranges if r.kind == kind and _is_sure(r, decided)), key=lambda r: (r.start_ms, r.id)
+            (r for r in result.ranges if r.kind == kind and is_sure(r, decided)), key=lambda r: (r.start_ms, r.id)
         )
         if not sure:
             continue
@@ -395,7 +402,7 @@ class AutoSender:
             store.owner_decided_ids(version_id),
             store.owner_keep_ranges(version_id),
             self._deferred(result),
-            _paused(self.service, bindings, meta),
+            _paused(self.service, bindings, meta) | _compared_off(self.service, bindings, meta),
             self._duration(version_id),
             self._removed(version_id),
             self._marks(version_id),
