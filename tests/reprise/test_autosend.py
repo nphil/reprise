@@ -24,13 +24,14 @@ from media_preview_generator.reprise.autosend import AutoSender, label_of, sure_
 from media_preview_generator.reprise.autostate import AutopilotState, Concerns
 from media_preview_generator.reprise.identity import media_version
 from media_preview_generator.reprise.models import (
+    AUTO_ACTOR,
     AnalysisResult,
     DecisionRange,
     Evidence,
     PlaybackIdentity,
     PublicationRefused,
 )
-from media_preview_generator.reprise.publishing import AUTO_ACTOR, ReprisePublisher
+from media_preview_generator.reprise.publishing import ReprisePublisher
 from media_preview_generator.reprise.report import episode_row
 from media_preview_generator.reprise.service import RepriseService, _mapping_fingerprint
 from media_preview_generator.reprise.store import RepriseStore, RevisionConflict

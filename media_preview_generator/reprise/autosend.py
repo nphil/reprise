@@ -33,9 +33,17 @@ from loguru import logger
 from ..markers.publishers import plex_db
 from ..shutdown import is_shutting_down
 from . import consensus, credits_rules, patterns, plexbackup
-from .models import ORIGIN_OWNER, REASON_OWNER_SPAN, DecisionRange, NothingToPublish, ReviewRefused, is_owner_span
+from .models import (
+    AUTO_ACTOR,
+    ORIGIN_OWNER,
+    REASON_OWNER_SPAN,
+    DecisionRange,
+    NothingToPublish,
+    ReviewRefused,
+    is_owner_span,
+)
 from .policy import eligible_ranges
-from .publishing import AUTO_ACTOR, needs_fresh_analysis, owner_sentence
+from .publishing import needs_fresh_analysis, owner_sentence
 from .review import plex_projection
 from .store import RevisionConflict
 from .verification_profile import ACCEPTED_POLICY_VERSIONS
@@ -1271,7 +1279,7 @@ class QueuedSender(AutoSender):
 
         service, publisher = self.service, self.service.publisher
         result, bindings = service.store.get_result(version_id), service._bindings(version_id)
-        if result is None or not bindings or not service.eligible_ranges(result, bindings[0][0]):
+        if result is None or not bindings or not service.sendable_ranges(result, bindings[0][0]):
             publisher.unqueue_send(version_id)  # taken back, or no longer in the library
             return "gone"
         cfg = service.registry.get_config(bindings[0][1])

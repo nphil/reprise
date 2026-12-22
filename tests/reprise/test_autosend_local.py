@@ -10,8 +10,7 @@ from flask import Flask
 
 from media_preview_generator.reprise import approvals, autosend, localvision, plexbackup
 from media_preview_generator.reprise.autosend import LocalModelSender
-from media_preview_generator.reprise.models import PublicationRefused
-from media_preview_generator.reprise.publishing import AUTO_ACTOR
+from media_preview_generator.reprise.models import AUTO_ACTOR, PublicationRefused
 from media_preview_generator.reprise.store import RevisionConflict
 from media_preview_generator.web.routes.api_reprise import create_reprise_blueprint
 from tests.reprise.test_approvals import SURE_CREDITS, SURE_INTRO, analyse, owner_spans

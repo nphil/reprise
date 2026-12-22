@@ -741,7 +741,9 @@ def create_reprise_blueprint(service):
             for edit in data["edits"]
         ):
             raise ReviewRefused(NEEDS_OWNER_SPAN_ACKNOWLEDGMENT)
-        return jsonify(_json(service.review(media_id, data["expected_revision"], data["edits"], "owner")))
+        return jsonify(
+            _json(service.review(media_id, data["expected_revision"], data["edits"], "owner", own_times=True))
+        )
 
     @bp.get("/api/reprise/jobs")
     @owner

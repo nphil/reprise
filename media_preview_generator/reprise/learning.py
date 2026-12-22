@@ -236,9 +236,12 @@ class Learner:
         store = self.service.store
         with store.marker_store._reading() as conn:
             current = {v: truthcases.truth_of(conn, v) for v in truthcases.versions_with_truth(conn)}
-        kept = {v: truth for v, _, truth, _, _ in store.truth_cases()}
+            rows = store.truth_cases()
+            # a case kept before its episode was analysed is built again once it is
+            stale = {v for v, _, _, _, data in rows if '"analysed":false' in data and truthcases.analysed(conn, v)}
+        kept = {v: truth for v, _, truth, _, _ in rows}
         store.forget_truth_cases(set(current))
-        waiting = [v for v, truth in current.items() if kept.get(v) != truth]
+        waiting = [v for v, truth in current.items() if kept.get(v) != truth or v in stale]
         built = 0
         for version_id in waiting:
             if built >= CASES_PER_PASS:

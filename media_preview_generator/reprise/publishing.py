@@ -27,7 +27,12 @@ from ..markers.publishers.base import Capability
 from . import chapters, credits_rules
 from .admission import stable_metadata
 from .identity import is_current
-from .models import NothingToPublish, PlaybackIdentity, PublicationRefused
+from .models import (
+    AUTO_ACTOR,
+    NothingToPublish,
+    PlaybackIdentity,
+    PublicationRefused,
+)
 from .review import plex_projection
 from .store import RevisionConflict
 
@@ -39,10 +44,6 @@ class PublicationConflict(RevisionConflict, ValueError):
 # How long a queued send waits before its first retry, doubling after each failure up to the longest wait.
 QUEUE_RETRY_S = 5 * 60
 QUEUE_RETRY_MAX_S = 6 * 3600
-
-# Who the journal names for a change Reprise made by itself (its automatic sending); the owner's carry their own name.
-AUTO_ACTOR = "reprise-auto"
-
 
 # What the owner is told when sending to Plex is refused. The refusals above and in ``review.py`` are worded for the
 # code (they name generations, bindings and revisions); each group of them is one sentence here that says what happened
@@ -481,8 +482,13 @@ class ReprisePublisher:
             version_id = version_ids.pop()
             version = self.store.get_media(version_id)
             result = self.store.get_result(version_id)
-            if not version or not is_current(version) or not result or result.freshness != "current":
-                raise PublicationConflict("A playable media version or its evidence is no longer current")
+            stale = "A playable media version or its evidence is no longer current"
+            if not version or not is_current(version) or not result:
+                raise PublicationConflict(stale)
+            # Without an analysis that counts, a send by a person still writes the exact skips a person set.
+            unbacked = actor != AUTO_ACTOR and not remove and not self.service.analysis_sound(result)
+            if result.freshness != "current" and not unbacked:
+                raise PublicationConflict(stale)
             if version_id == media_version_id and result.result_revision != expected_revision:
                 raise PublicationConflict("The reviewed revision changed")
             audio = [
@@ -530,12 +536,19 @@ class ReprisePublisher:
                 if remove:
                     projection = []
                 else:
+                    if unbacked:
+                        sendable = self.service.sendable_ranges(result, bound)
+                        if not sendable:
+                            raise PublicationConflict(stale)
+                    else:
+                        sendable = self.service.eligible_ranges(result, bound)
                     projected = plex_projection(
                         result,
                         bound,
-                        self.service.eligible_ranges(result, bound),
+                        sendable,
                         plex_now,
                         self.store.chapters_of([version_id]).get(version_id, ()),
+                        spans_only=unbacked,
                     )
                     projection = _projection(projected)
                 if wanted is None:

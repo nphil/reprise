@@ -188,6 +188,15 @@ def cut_windows(case: Case) -> list[tuple[int, int]]:
     return out
 
 
+def analysed(conn: sqlite3.Connection, version_id: str) -> bool:
+    """Whether an analysis of this episode ever finished (the owner may answer before one has)."""
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM reprise_analysis_runs WHERE version_id=? AND status='complete' LIMIT 1", (version_id,)
+        ).fetchone()
+    )
+
+
 def make_case(
     conn: sqlite3.Connection,
     version_id: str,
@@ -226,6 +235,7 @@ def make_case(
         [list(c) for c in cuts],
         truth,
         meta.get("kind") == "movie",
+        analysed(conn, version_id),
     )
     return case
 

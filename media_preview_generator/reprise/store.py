@@ -16,6 +16,7 @@ from loguru import logger
 from .admission import pair_provenance, restamp_provenance, stable_metadata
 from .identity import _once, is_current, remember
 from .models import (
+    AUTO_ACTOR,
     ORIGIN_OWNER,
     ORIGIN_PLEX,
     REASON_OWNER_SPAN,
@@ -821,6 +822,17 @@ class RepriseStore:
             )
         }
 
+    def person_range_ids(self, media_version_id):
+        """The ranges a person (not Reprise by itself) set or changed, and whose review still stands."""
+        with self.marker_store._reading() as c:
+            return {
+                row["range_id"]
+                for row in c.execute(
+                    "SELECT range_id FROM reprise_manual_overrides WHERE version_id=? AND quarantined=0 AND actor<>?",
+                    (media_version_id, AUTO_ACTOR),
+                )
+            }
+
     def owner_keep_ranges(self, media_version_id):
         """The (start, end) of every range the owner keeps: added or locked by them, or a keep they reviewed. A new
         analysis preserves these, so it must not fill a gap across one."""
@@ -874,7 +886,7 @@ class RepriseStore:
                 "MAX(r.status='complete') AS upgrade,"
                 f"MAX(r.status='complete' AND r.policy_version IN ({_ACCEPTED_MARKS}) AND EXISTS ({_OWNER_DECIDED_SQL})) AS suggest "
                 "FROM reprise_bindings b LEFT JOIN reprise_decision_results r ON r.version_id=b.version_id "
-                "WHERE b.active=1 AND (r.version_id IS NULL OR r.status IN ('failed','cancelled') "
+                "WHERE b.active=1 AND (r.version_id IS NULL OR r.status IN ('missing','failed','cancelled') "
                 f"OR (r.status='complete' AND r.policy_version<>? AND (r.policy_version NOT IN ({_ACCEPTED_MARKS}) "
                 f"OR NOT EXISTS ({_OWNER_DECIDED_SQL}) OR NOT EXISTS (SELECT 1 FROM reprise_upgrade_checks k "
                 "WHERE k.version_id=b.version_id AND k.policy_version=?)))) "
@@ -1805,16 +1817,27 @@ class RepriseStore:
             tracks,
         )
 
-    def save_review(self, media_version_id, expected_revision, edits, actor):
+    def save_review(self, media_version_id, expected_revision, edits, actor, *, spans_only=False):
+        """Apply ``edits`` to the result at ``expected_revision`` (0 for an episode never analysed). The analysis must
+        be complete and current, unless ``spans_only``: then only the exact skips a person sets may change (never on
+        Reprise's own authority), and the caller has checked that the file is as it was read."""
+        spans_only = spans_only and str(actor) != AUTO_ACTOR
         with self.transaction() as c:
             result = self._result(c, media_version_id)
-            if (
-                not result
-                or result.result_revision != expected_revision
-                or result.analysis_status != "complete"
-                or result.freshness != "current"
+            if (result.result_revision if result else 0) != expected_revision or not (
+                spans_only or (result and result.analysis_status == "complete" and result.freshness == "current")
             ):
                 raise RevisionConflict("result changed or is not current")
+            if result is None:
+                if not c.execute(
+                    "SELECT 1 FROM reprise_bindings WHERE version_id=? AND active=1", (media_version_id,)
+                ).fetchone():
+                    raise KeyError(media_version_id)
+                c.execute(
+                    "INSERT INTO reprise_decision_results VALUES (?,?,?,?,?,?,?)",
+                    (media_version_id, "", 0, "", POLICY_VERSION, "missing", "[]"),
+                )
+                result = self._result(c, media_version_id)
             version = MediaVersion(
                 **json.loads(
                     c.execute("SELECT data FROM reprise_media_versions WHERE id=?", (media_version_id,)).fetchone()[
@@ -1939,6 +1962,13 @@ class RepriseStore:
                     blockers = owner_blockers(list(current.values()), item)
                     if blockers:
                         raise ReviewRefused(blocked_sentence(item, blockers))
+            if spans_only:
+                before = {r.id: r for r in result.ranges}
+                changed = (rid for rid in before.keys() | current.keys() if before.get(rid) != current.get(rid))
+                if not all(is_owner_span(r) for rid in changed for r in (before.get(rid), current.get(rid)) if r):
+                    raise RevisionConflict(
+                        "There is no up-to-date analysis of this episode, so only a skip you set yourself can be saved."
+                    )
             if edits:
                 c.execute("DELETE FROM reprise_ranges WHERE version_id=?", (media_version_id,))
                 for r in current.values():

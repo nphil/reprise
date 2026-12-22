@@ -67,6 +67,7 @@ class Case:
     cuts: list[list]
     truth: dict[str, list[int]]
     movie: bool = False
+    analysed: bool = True  # False: no analysis had finished, so the rules had nothing of theirs to decide from
     extra: dict[str, Any] = field(default_factory=dict)  # anything else worth keeping, e.g. ``title``: the show's name
 
     @property
@@ -89,6 +90,7 @@ class Case:
             "evidence": self.evidence,
             "cuts": self.cuts,
             "truth": self.truth,
+            **({} if self.analysed else {"analysed": False}),
             **({"extra": self.extra} if self.extra else {}),
         }
 
@@ -108,6 +110,7 @@ def case_from_json(data: dict) -> Case:
         data.get("cuts", []),
         data.get("truth", {}),
         data.get("movie", False),
+        data.get("analysed", True),
         data.get("extra", {}),
     )
 
@@ -446,8 +449,8 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, sho
             confirmed[case.show].append(known)
     shown: dict[tuple[str, int], dict[str, showpattern.Pattern]] = {}
     for case in cases:
-        if not case.truth:
-            continue
+        if not case.truth or not case.analysed:
+            continue  # the answer still teaches the show, but there is no decision of Reprise's to score
         lessons = (
             patterns.learn(
                 s for other in cases if other.show == case.show and other.id != case.id for s in samples[other.id]
@@ -465,7 +468,7 @@ def replay(cases: Sequence[Case], *, learn: bool = True, brake: bool = True, sho
             if answer.how == "sent" and case.truth.get(kind):
                 sends[case.show, kind].append((case.id, _was_wrong(case, kind, answer)))
     for case in cases:
-        if not case.truth:
+        if not case.truth or not case.analysed:
             continue
         for kind, truth in case.truth.items():
             if not truth:
