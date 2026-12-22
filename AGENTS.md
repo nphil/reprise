@@ -28,7 +28,8 @@ Reprise is unsure, it says nothing and leaves Plex unchanged. Asking the owner a
    numbers, so the same kind of mistake cannot come back and never needs a person again.
 5. **Hard gates are never loosened to get more sends.** These are the minimum lengths, the first-half and second-half
    rules, the chapters check, the piece-of-a-chapter check (an opening or ending that starts with a 60 to 110 s chapter and
-   stops 8 s or more before its end is never sent by itself, see `reprise/chapterfit.py`), the story-after-credits check
+   stops 8 s or more before its end is never sent by itself, see `reprise/chapterfit.py`; credits under 15 s at the very end of the file are never sent, `credits_rules.END_CARD_MS`;
+   the whole ending from the season's pattern is `reprise/seasonending.py`, watch only), the story-after-credits check
    and the per-show hold after a miss. If something is stuck,
    add evidence. Do not lower the bar.
 6. **The owner's decisions are protected.** Reprise never rewrites an owner-approved skip. It may only suggest a

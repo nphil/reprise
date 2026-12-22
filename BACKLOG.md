@@ -44,7 +44,10 @@ Nothing.
    completes. A chapter that starts at 0:00 and holds a cold open (One Piece style) is deliberately not completed from
    its start side. Credits whose start is late inside their chapter (Plex's 12 s marker of a 90 s ending, My Hero
    Academia S2E22) are not found by it either: only the end of an opening/ending that starts a chapter is guarded.
-12. **Food Wars! S3E6 and E11 openings.** The owner said yes (2026-12-20) to extending the approved spans to the files'
+12. **Whole ending from the season needs its first real episodes.** Watching only (2026-12-22); the saved cases hold no
+    episode it could act on, so check its first findings on frames. It needs 5 confirmed episodes of a season with the
+    same ending offsets, so a season's first episodes are never helped.
+13. **Food Wars! S3E6 and E11 openings.** The owner said yes (2026-12-20) to extending the approved spans to the files'
    "Opening" chapters (S3E6 74.0 to 164.0 s, S3E11 127.0 to 217.0 s; frames checked, no story cut). S3E5 is done
    (19.0 to 109.0 s). E6 and E11 could not be approved because their analysis is `failed`/stale (two audio streams);
    a re-analysis was queued 2026-12-20. Once each is current, approve the intro with those exact spans and send.

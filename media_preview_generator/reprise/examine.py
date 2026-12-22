@@ -34,6 +34,7 @@ from . import (
     refine,
     replay,
     reviewrules,
+    seasonending,
     shadow,
     showpattern,
     truthcases,
@@ -47,6 +48,7 @@ from .shadow import (
     POST_CREDITS,
     REPLACE,
     SAME_SEGMENT,
+    SEASON_ENDING,
     SHOW_PATTERN,
     TEXT_VETO,
 )
@@ -61,6 +63,7 @@ RETRY_S = 12 * 3600  # an episode that needed the model while it was not loaded 
 NOTE_BOUNDARY = "Checked against the picture and the sound."
 NOTE_STORY = "The story carries on after the credits, so the skip stops where it starts."
 NOTE_CHAPTER = "The opening or ending is the whole chapter: the other sources and your confirmed episodes agree."
+NOTE_ENDING = "The whole ending, from where your confirmed episodes of the season put it: the other sources agree."
 NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
 NOTE_LONG = "Needs your look: this ending is much longer than the ones you approved for this season."
 
@@ -287,6 +290,55 @@ def refine_finding(
     return Finding(SAME_SEGMENT, kind, {"span": answer.span()}, {"span": list(span), "how": "plex"}, True)
 
 
+def _readings(case: replay.Case, kind: str, answer: replay.Answer) -> list[tuple[int, int]]:
+    """Every opinion about ``kind`` of one episode that is not its chapters' own, the answer included."""
+    _, layout, plex, online, ranges, evidence = replay._inputs(case)
+    seen = consensus.opinions(kind, case.duration_ms, layout, plex, online, ranges, evidence)
+    readings = [(s.start_ms, s.end_ms) for s in seen.sources if s.role != consensus.CHAPTER]
+    readings += consensus.merged(seen.confirmed)
+    readings.append((answer.start_ms, answer.end_ms))
+    return readings
+
+
+def _confirmer(eyes: Eyes | None, duration_ms: int) -> Callable[[str, int], bool]:
+    """Whether the picture and the sound confirm an edge (``refine``); nobody looks without ``eyes``."""
+
+    def confirm(edge: str, ms: int) -> bool:
+        if eyes is None:
+            return False
+        found = refine.refine_edge(eyes, edge, ms, duration_ms)
+        return found.claims and abs(found.at_ms - ms) <= refine.SAME_MS
+
+    return confirm
+
+
+def ending_finding(
+    case: replay.Case,
+    answers: Mapping[str, replay.Answer],
+    shown: Mapping[str, showpattern.Pattern],
+    eyes: Eyes | None = None,
+) -> Finding | None:
+    """What the whole-ending ability (``seasonending``) would do: when Plex has no credits marker and the answer is only a
+    piece of the ending, the whole stretch the season's pattern (``shown``) puts it at."""
+    answer = answers.get("credits")
+    if answer is None or any(w.get("kind") == "credits" for w in case.plex):
+        return None
+    habit = showpattern.habits(shown, case.duration_ms, case.id).get("credits")
+    if habit is None:
+        return None
+    readings = _readings(case, "credits", answer)
+    found = seasonending.propose(answer.span(), readings, habit, _confirmer(eyes, case.duration_ms))
+    if found is None:
+        return None
+    would = {
+        "span": [found.start_ms, found.end_ms],
+        "anchored": list(found.anchored),
+        "confirmed": list(found.confirmed),
+        "basis": answer.basis,
+    }
+    return Finding(SEASON_ENDING, "credits", would, {"span": answer.span(), "how": answer.how}, True)
+
+
 def chapter_finding(
     case: replay.Case,
     kind: str,
@@ -297,18 +349,8 @@ def chapter_finding(
     """What the whole-chapter ability (``chapterfit``) would do for ``kind``: when the answer is only a piece of the one
     typical-length chapter the readings are the opening or ending of, the whole chapter, with the answer next to it.
     ``eyes`` (None: nobody looks at the picture, only the readings count) confirms a chapter edge no reading reaches."""
-    _, layout, plex, online, ranges, evidence = replay._inputs(case)
-    seen = consensus.opinions(kind, case.duration_ms, layout, plex, online, ranges, evidence)
-    readings = [(s.start_ms, s.end_ms) for s in seen.sources if s.role != consensus.CHAPTER]
-    readings += consensus.merged(seen.confirmed)
-    readings.append((answer.start_ms, answer.end_ms))
-
-    def confirm(edge: str, ms: int) -> bool:
-        if eyes is None:
-            return False
-        role = "start" if edge == "start" else "end"
-        found = refine.refine_edge(eyes, role, ms, case.duration_ms)
-        return found.claims and abs(found.at_ms - ms) <= refine.SAME_MS
+    readings = _readings(case, kind, answer)
+    confirm = _confirmer(eyes, case.duration_ms)
 
     found = chapterfit.complete(kind, readings, _marks(case), case.duration_ms, peers, confirm)
     if found is None or not chapterfit.extends(found, answer.span()):
@@ -403,14 +445,14 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
             out[row["kind"]] = replace(
                 pick, end_ms=would["end_ms"], final=False, sure=False, notes=(*pick.notes, NOTE_STORY)
             )
-        elif row["name"] == CHAPTER_FIT:
+        elif row["name"] in (CHAPTER_FIT, SEASON_ENDING):
             out[row["kind"]] = replace(
                 pick,
                 start_ms=would["span"][0],
                 end_ms=would["span"][1],
                 sure=True,
                 final=_final(duration_ms, would["span"][1]),
-                notes=(*pick.notes, NOTE_CHAPTER),
+                notes=(*pick.notes, NOTE_CHAPTER if row["name"] == CHAPTER_FIT else NOTE_ENDING),
             )
         elif row["name"] == ESCALATE:
             note = NOTE_LONG if would.get("escalate") == LONG else NOTE_DISPUTED
@@ -518,6 +560,7 @@ class SelfReliance:
         store = self.service.store
         if not self._hold() and not self._paused():
             self.watch_chapters(now)
+            self.watch_endings(now)
             self.watch_patterns(now)  # a replay of the owner's answers: not while Plex plays or processing is paused
         waiting = {
             r["version_id"]
@@ -590,6 +633,28 @@ class SelfReliance:
         self.record.drop_unacted(CHAPTER_FIT, set(owner.values()), keep)
         self.state.put("chapter_watch", stamp)
 
+    def watch_endings(self, now: float) -> None:
+        """The whole-ending ability's record for the episodes the owner has answered: decide every one again and write down
+        each one whose answer is only a piece of the season's ending (an episode never uses a pattern learned from it, see
+        ``showpattern.habits``). No frame is looked at. Done again only when the owner's answers or the rules changed."""
+        store = self.service.store
+        learner = getattr(self.service, "learner", None)
+        stamp = [seasonending.LOGIC, consensus.LOGIC, store.truth_stamp()]
+        if learner is None or self.state.get("ending_watch") == stamp:
+            return
+        rows = store.truth_cases()
+        cases = [replay.case_from_json(json.loads(data)) for _, _, _, _, data in rows]
+        owner = {case.id: row[0] for case, row in zip(cases, rows, strict=True)}
+        answers = replay.replay(cases, learn=True, brake=False).answers
+        keep = set()
+        for case in cases:
+            f = ending_finding(case, answers.get(case.id, {}), learner.show_patterns(case.show, case.season))
+            if f is not None:
+                self.record.record(f.name, owner[case.id], f.kind, seasonending.LOGIC, f.would, f.actual, claim=f.claim)
+                keep.add((owner[case.id], f.kind))
+        self.record.drop_unacted(SEASON_ENDING, set(owner.values()), keep)
+        self.state.put("ending_watch", stamp)
+
     def _pattern_notices(self, cases: Sequence[replay.Case]) -> None:
         """One notice when a show's pattern the ability was using stops holding (the confirmed episodes stopped agreeing).
         While the ability only watches, nothing is said."""
@@ -661,6 +726,9 @@ class SelfReliance:
             found = findings(case, answers, eyes, store.own_sends(version_id, publishing.AUTO_ACTOR), owned, peers)
             if learner and (shown := learner.show_patterns(case.show, case.season)):
                 found += pattern_findings(answers, replay.decide_case(case, lessons, shown))
+                ending = None if case.truth else ending_finding(case, answers, shown, eyes)
+                if ending is not None:
+                    found.append(ending)
         except Exception as exc:
             logger.warning("An episode could not be looked at: {}", type(exc).__name__)
             self.record.mark_examined(version_id, LOGIC, now, now + RETRY_S)

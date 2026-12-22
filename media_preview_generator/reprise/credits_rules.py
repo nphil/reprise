@@ -19,6 +19,7 @@ SHORT_FILE_MS = 180_000  # in a file this short 30 s is no "end of the file": th
 STORY_OVERLAP_MS = 2000  # a credits marker over this much of a story chapter cuts story
 TOUCH_MS = 1500  # a chapter's end this close to a marker's end is where the marker stops
 AUTO_MIN_CREDITS_MS = 10_000  # credits Reprise sends by itself are at least this long ...
+END_CARD_MS = 15_000  # ... and are never a lone end card: this short at the very end of the file it is not the credits
 AUTO_HALF = 0.5  # ... and start after this share of the file; an intro it sends by itself ends before that point
 
 SPLIT, PREVIEW_ONLY, NEAR_END, OVER_STORY = "split", "preview_only", "near_end", "over_story"
@@ -105,7 +106,8 @@ def automatic_problem(
 ) -> str | None:
     """Why Reprise must not send this ``kind`` span by itself, in plain words, or None. The limit holds for every
     automatic send, however sure the finder was: credits are at least ten seconds long and start after half of the
-    file; an intro ends before half of it; and neither starts where a typical-length chapter starts and stops well short
+    file and are not just a card of a few seconds at
+    its very end; an intro ends before half of it; and neither starts where a typical-length chapter starts and stops well short
     of its end (``chapterfit.piece_problem``: a piece of an opening or ending is never sent as the whole). Given the
     file's chapters ``marks`` (empty for a file with none; None while they are not known: the publisher then checks
     them itself, see ``problems``), credits also leave a player nothing to get wrong: no stop short of the end of the
@@ -118,6 +120,11 @@ def automatic_problem(
             return (
                 f"These credits ({_clock(start_ms)} to {_clock(end_ms)}) are shorter than "
                 f"{AUTO_MIN_CREDITS_MS // 1000} seconds, so they are left for you."
+            )
+        if duration_ms >= SHORT_FILE_MS and end_ms - start_ms < END_CARD_MS and end_ms >= duration_ms - END_CARD_MS:
+            return (
+                f"These credits ({_clock(start_ms)} to {_clock(end_ms)}) are only a card at the very end of the file, "
+                "not the whole credits, so they are left for you."
             )
         if start_ms < duration_ms * AUTO_HALF:
             return (
