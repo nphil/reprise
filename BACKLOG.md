@@ -53,8 +53,16 @@ Nothing.
    longer need one: after the next release, approve the intro with those exact spans and send.
 13. **Fool Night S1E9** keeps Reprise's own 65.0 to 142.6 s intro (the opening is 56.5 to 145.8 s). Its analysis is
    stale (two audio streams). Exact spans no longer need one: after the next release, approve 56.5 to 145.8 s and send.
+14. The episode list still says "Not analyzed" for an episode that has a skip you set yourself and no analysis.
+15. The comparison hold (`patterns.comparison_off`) has a thin margin on show 21556: its intro comparison is off on exactly
+  5 of its latest 10 confirmed episodes, so one more miss holds its comparison-only intros (2 right sends on the 12-22
+  cases).
 
 ## Owner decisions pending
+
+- The show-level hold (`patterns.paused`) forgets a miss when that episode's file is replaced or removed, because the
+  case is dropped with it (`learning._build` keeps only files still in the library). Keeping such cases needs one case per
+  episode, so a replaced file's answer is not counted twice.
 
 - Replace the web login key (`webhook_secret`): a helper printed it in a log on the server.
 - Attack on Titan S3E17 has a harmless 0.7 s credits marker from November. Fix it only if the owner asks.

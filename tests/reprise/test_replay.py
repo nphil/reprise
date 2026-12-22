@@ -82,3 +82,36 @@ def test_a_send_two_seconds_off_counts_against_its_show_so_the_next_episodes_wai
     assert replay._was_wrong(case, "intro", replay.Answer(0, 92_176, "sent", True, "matches"))
     assert not replay._was_wrong(case, "intro", replay.Answer(0, 91_400, "sent", True, "matches"))
     assert patterns.paused([False, True])
+
+
+def _comparison_case(episode, run, truth, *, agreeing=False):
+    """An episode the comparison confirmed ``run`` for. With ``agreeing`` Plex and the database both have the intro the
+    owner confirmed, so what would be sent for it is theirs, not the comparison's."""
+    found = {"id": "run", "kind": "intro", "action": "skip", "start_ms": run[0], "end_ms": run[1]}
+    found |= {"origin": "detector", "reason_code": "native_signal_match"}
+    span = {"kind": "intro", "start_ms": 0, "end_ms": 90_000}
+    plex = [span | {"source": "plex"}] if agreeing else []
+    online = [span | {"sources": ["IntroDB"], "dissent": []}] if agreeing else []
+    return replay.Case(
+        f"e{episode}", "Show", 3, episode, 1_440_000, [], plex, online, [found], [], [], {"intro": list(truth)}
+    )
+
+
+def test_a_show_the_comparison_usually_cuts_elsewhere_is_not_sent_on_the_comparisons_word_alone():
+    # The Apothecary Diaries: the comparison ran 3 s short of the 90 s intro on episode after episode (others' spans
+    # were sent for those), and the one episode whose send would have shown it left the library with its file. The
+    # next comparison-only intro (0.8 to 89.3 s against the owner's 2.3 to 93.0 s) then went out.
+    short = [_comparison_case(n, (1_126, 86_712), (0, 90_000), agreeing=True) for n in range(1, 5)]
+    lone = _comparison_case(11, (792, 89_256), (2_252, 93_010))
+    report = replay.replay([*short, lone])
+    assert report.answers["e11"]["intro"].basis == "matches"
+    assert report.total.wrong_sends == 0
+    assert [(miss["episode"], miss["how"]) for miss in report.total.misses] == [(11, "suggested")]
+    assert replay.compared_off(short) == {"Show": frozenset({"intro"})}
+
+
+def test_the_comparison_is_still_sent_alone_where_it_is_off_on_no_more_than_half_of_a_shows_episodes():
+    right = [_comparison_case(n, (0, 90_000), (0, 90_000)) for n in range(1, 3)]
+    short = [_comparison_case(n, (1_126, 86_712), (0, 90_000), agreeing=True) for n in range(3, 5)]
+    assert replay.compared_off([*right, *short]) == {}
+    assert patterns.comparison_off([False] * 5 + [True] * 6) and not patterns.comparison_off([False] * 5 + [True] * 5)

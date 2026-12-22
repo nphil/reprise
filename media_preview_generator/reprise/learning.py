@@ -123,6 +123,7 @@ class Learner:
         self._lessons: dict[str, tuple[Lesson, ...]] = {}
         self._confirmed: dict[str, list[showpattern.Confirmed]] = {}
         self._shown: dict[tuple[str, int], dict[str, showpattern.Pattern]] = {}
+        self._compared_off: dict[str, frozenset[str]] = {}
         self.voided = lambda show: frozenset()  # the kinds whose pattern was taken back for a show (see ``shadow``)
         self.patterns_on = lambda: False  # whether the show pattern ability acts (the score then counts what it sent)
 
@@ -136,13 +137,16 @@ class Learner:
             if stamp != self._stamp:
                 by_show = defaultdict(list)
                 confirmed = defaultdict(list)
+                cases = []
                 for _, show, _, _, data in store.truth_cases():  # oldest confirmation first
                     case = replay.case_from_json(json.loads(data))
+                    cases.append(case)
                     by_show[show].extend(replay.samples_of(case))
                     if (known := showpattern.confirmed(case)) is not None:
                         confirmed[show].append(known)
                 self._lessons = {show: patterns.learn(samples) for show, samples in by_show.items()}
                 self._confirmed, self._shown = dict(confirmed), {}
+                self._compared_off = replay.compared_off(cases)
                 self._stamp = stamp
             return self._lessons
 
@@ -153,6 +157,16 @@ class Learner:
         except Exception as exc:
             logger.warning("What was learned from your answers could not be read: {}", type(exc).__name__)
             return ()
+
+    def compared_off(self, show) -> frozenset[str]:
+        """The kinds of ``show`` whose spans found only by comparing episodes wait for the owner (see
+        ``patterns.comparison_off``)."""
+        try:
+            self._view()
+            return self._compared_off.get(show, frozenset())
+        except Exception as exc:
+            logger.warning("What was learned from your answers could not be read: {}", type(exc).__name__)
+            return frozenset()
 
     def show_patterns(self, show, season) -> dict[str, showpattern.Pattern]:
         """``{kind: Pattern}``: what the owner's confirmed episodes of ``show`` have in common for an episode of
