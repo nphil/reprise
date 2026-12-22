@@ -950,8 +950,10 @@ class TestNextRunAfterAFire:
         assert callback.call_args.kwargs["parent_schedule_id"] == sid
         live = scheduler_manager.scheduler.get_job(sid).next_run_time
         assert live > fire_at
-        local = live.astimezone(tz)
-        assert (local.date(), local.hour, local.minute) == ((now + timedelta(days=1)).date(), 2, 0), dst_case
+        # Compared as instants: on the gap day 02:00 does not exist, and APScheduler releases differ in whether they
+        # name that same instant 02:00 or 03:00.
+        due = (now + timedelta(days=1)).replace(hour=2, minute=0, second=0)
+        assert live.astimezone(UTC) == due.astimezone(UTC), dst_case
         assert stored()["last_run"] is not None
         # A datetime inside a DST gap or overlap compares unequal to any other zone's datetime (PEP 495),
         # so compare the instants in UTC rather than the ISO string's fixed offset against the scheduler's zone.
