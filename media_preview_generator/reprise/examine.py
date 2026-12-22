@@ -327,7 +327,7 @@ def ending_finding(
     if habit is None:
         return None
     readings = _readings(case, "credits", answer)
-    found = seasonending.propose(answer.span(), readings, habit, _confirmer(eyes, case.duration_ms))
+    found = seasonending.propose((answer.start_ms, answer.end_ms), readings, habit, _confirmer(eyes, case.duration_ms))
     if found is None:
         return None
     would = {
