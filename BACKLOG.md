@@ -49,10 +49,14 @@ Nothing.
     same ending offsets, so a season's first episodes are never helped.
 13. **Food Wars! S3E6 and E11 openings.** The owner said yes (2026-12-20) to extending the approved spans to the files'
    "Opening" chapters (S3E6 74.0 to 164.0 s, S3E11 127.0 to 217.0 s; frames checked, no story cut). S3E5 is done
-   (19.0 to 109.0 s). E6 and E11 could not be approved because their analysis is `failed`/stale (two audio streams);
-   a re-analysis was queued 2026-12-20. Once each is current, approve the intro with those exact spans and send.
+   (19.0 to 109.0 s). E6 and E11 were refused because their analysis is `failed`/stale (two audio streams). Exact spans no
+   longer need one: after the next release, approve the intro with those exact spans and send.
 13. **Fool Night S1E9** keeps Reprise's own 65.0 to 142.6 s intro (the opening is 56.5 to 145.8 s). Its analysis is
-   stale (two audio streams); a re-analysis was queued 2026-12-20. Once it is current, approve 56.5 to 145.8 s and send.
+   stale (two audio streams). Exact spans no longer need one: after the next release, approve 56.5 to 145.8 s and send.
+14. The episode list still says "Not analyzed" for an episode that has a skip you set yourself and no analysis.
+15. The comparison hold (`patterns.comparison_off`) has a thin margin on show 21556: its intro comparison is off on exactly
+  5 of its latest 10 confirmed episodes, so one more miss holds its comparison-only intros (2 right sends on the 12-22
+  cases).
 
 ## Owner decisions pending
 

@@ -34,7 +34,7 @@ def _not_sendable(approved, eligible):
     return f"{base} {found} Open the episode and adjust the skip to what is confirmed, or use Set a skip exactly, then send again."
 
 
-def plex_projection(result, identity, eligible, plex_now=None, marks=()):
+def plex_projection(result, identity, eligible, plex_now=None, marks=(), *, spans_only=False):
     """Return exact approved skips Plex can represent, otherwise refuse.
 
     ``eligible`` must come from the central policy for this exact identity.
@@ -45,11 +45,13 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=()):
     ``(kind, start_ms, end_ms)`` of each marker Plex holds right now (none when Plex holds none), for a caller that
     has read them. It is the truth about what Plex has, which the saved ranges are not: a re-analysis cuts Plex's
     suggestion away from under a span, and a span already sent is no suggestion at all. Without it Plex is taken to
-    hold the ranges it suggested.
+    hold the ranges it suggested. With ``spans_only`` the analysis does not count (missing, failed or out of date):
+    only ``eligible``, the skips a person set, can be written; the saved ranges still say what is protected.
     """
-    if result.analysis_status != "complete" or result.freshness != "current":
+    if not spans_only and (result.analysis_status != "complete" or result.freshness != "current"):
         raise ValueError("This episode's analysis isn't finished or is out of date. Analyze it again.")
-    spans = [r for r in result.ranges if is_owner_span(r) and r.review_status == "approved"]
+    ranges = tuple(eligible) if spans_only else result.ranges
+    spans = [r for r in ranges if is_owner_span(r) and r.review_status == "approved"]
     for span in spans:
         blockers = owner_blockers(result.ranges, span)
         if blockers:
@@ -74,7 +76,7 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=()):
         return r.origin != ORIGIN_PLEX and r.kind not in owned and (r.kind, r.start_ms, r.end_ms) not in plex_now
 
     approved = sorted(
-        (r for r in result.ranges if r.action == "skip" and r.review_status == "approved" and sent(r)),
+        (r for r in ranges if r.action == "skip" and r.review_status == "approved" and sent(r)),
         key=lambda r: (r.start_ms, r.end_ms, r.id),
     )
     eligible = sorted((r for r in eligible if sent(r)), key=lambda r: (r.start_ms, r.end_ms, r.id))
@@ -82,7 +84,7 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=()):
         raise NothingToPublish("Plex already has exactly the skip you set, so there's nothing to send")
     if not approved and any(
         r.review_status == "approved" and (r.origin == ORIGIN_PLEX or (r.kind, r.start_ms, r.end_ms) in plex_now)
-        for r in result.ranges
+        for r in ranges
     ):
         raise NothingToPublish("Those suggestions are already in Plex, so there's nothing to send")
     if not approved or approved != eligible:

@@ -592,7 +592,7 @@ def build_report(service, show, season=None):
                 },
                 "rating_key": identity.rating_key,
                 "library_id": str(meta.get("library_id", "")),
-                "result": service.store.get_result(version_id) if current["analysis_status"] != "missing" else None,
+                "result": service.store.get_result(version_id),
                 "current": current,
                 "why": why,
             }

@@ -57,9 +57,16 @@ from .consensus import SOURCE_NAME as CROSS_CHECK
 from .consensus import VISION as VISION_ROLE
 from .identity import one_look
 from .localvision import display_names
-from .models import ORIGIN_PLEX, SUGGESTION_ORIGINS, NothingToPublish, ReviewRefused, is_owner_span
+from .models import (
+    AUTO_ACTOR,
+    ORIGIN_PLEX,
+    SUGGESTION_ORIGINS,
+    NothingToPublish,
+    ReviewRefused,
+    is_owner_span,
+)
 from .policy import blocked_sentence, owner_blockers, span_limit
-from .publishing import AUTO_ACTOR, owner_sentence, worth_trying_again
+from .publishing import owner_sentence, worth_trying_again
 from .replay import NEAR_MS
 from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, _protected, read_plex_markers
 from .store import RevisionConflict
@@ -408,7 +415,7 @@ def _joined(pieces):
 def _ready(service, version_id, meta, result, duration_ms, settled):
     """What the owner approved for this episode that Plex does not have yet, or None. An episode already sent (or sent
     and then undone on purpose) at this very revision has nothing left to send."""
-    if not _current(result):
+    if not result:
         return None
     state = settled.get(version_id)
     if state and state[1] == result.result_revision:
@@ -416,7 +423,7 @@ def _ready(service, version_id, meta, result, duration_ms, settled):
     bindings = service._bindings(version_id)
     if not bindings:
         return None
-    pieces = service.eligible_ranges(result, bindings[0][0])
+    pieces = service.sendable_ranges(result, bindings[0][0])
     if not pieces:
         return None
     return {
@@ -1178,14 +1185,15 @@ def decide(
             service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, change_id
         )
     stored = service.store.get_result(media_version_id)
-    if stored is None:
+    if stored is None and (decision != "skip" or service.store.get_media(media_version_id) is None):
         raise KeyError(media_version_id)
-    edits = _hold_edits(stored.ranges)
-    by_id = {r.id: r for r in stored.ranges}
+    ranges = stored.ranges if stored else ()  # none yet: an episode never analysed still takes the owner's own times
+    edits = _hold_edits(ranges)
+    by_id = {r.id: r for r in ranges}
     undo = {"decision": "restore", "kind": kind, "span_id": None, "range_ids": []}
     extra = []
     reviewed = True  # whether the decision changes anything in the analysis (answering a story item does not)
-    story = _story_ranges(service, media_version_id, stored, kind)
+    story = _story_ranges(service, media_version_id, stored, kind) if stored else []
     reopen = False
     if decision == "skip":
         if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms:
@@ -1203,7 +1211,7 @@ def decide(
     elif decision == "keep":
         pending = [
             r.id
-            for r in stored.ranges
+            for r in ranges
             if r.action == "skip" and r.kind == kind and r.review_status == "proposed" and r.origin != ORIGIN_PLEX
         ]
         if not pending and not story:
@@ -1231,7 +1239,10 @@ def decide(
     else:
         raise ReviewRefused("A decision is skip, keep or restore.")
     if reviewed:
-        saved = service.review(media_version_id, expected_revision, [*edits.values(), *extra], OWNER)
+        # A person's times (and taking them back) need no analysis; "keep" answers a suggestion, which does.
+        saved = service.review(
+            media_version_id, expected_revision, [*edits.values(), *extra], OWNER, own_times=decision != "keep"
+        )
     elif stored.result_revision != expected_revision:
         raise RevisionConflict("result changed or is not current")
     else:
@@ -1277,10 +1288,11 @@ def _on_copy(service, media_version_id, kind, decision, **given):
     None when the copy has nothing to decide (no result yet, nothing left of this kind to keep) or moved on meanwhile.
     A copy that cannot take it never stops the answer for the one the owner clicked."""
     stored = service.store.get_result(media_version_id)
-    if stored is None:
+    if stored is None and decision != "skip":
         return None
+    revision = stored.result_revision if stored else 0
     try:
-        return decide(service, media_version_id, stored.result_revision, kind, decision, copies=(), **given)["undo"]
+        return decide(service, media_version_id, revision, kind, decision, copies=(), **given)["undo"]
     except (ReviewRefused, RevisionConflict, KeyError) as exc:
         logger.info("Copy {} of an episode did not take the same answer: {}", media_version_id[:8], type(exc).__name__)
         return None
@@ -1483,12 +1495,13 @@ RELOOK_SOURCE = "Looked at again"
 RELOOK_DIFFERS_MS = (
     reviewrules.OWNER_EDGE_MS
 )  # a skip the new look confirms must differ from the approved one by more than this
+UNBACKED_DIFFERS_MS = 3000  # ... and by more than this from one set with no analysis behind it
 RELOOK_NOTE = "Found when Reprise looked at this episode again: the sound and the picture both match there."
 
 
-def suggest_corrections(service, media_version_id, draft):
+def suggest_corrections(service, media_version_id, draft, differs_ms=RELOOK_DIFFERS_MS):
     """Offer a correction wherever a new analysis (``draft``) confirms a skip that differs from the one the owner
-    approved by more than ``RELOOK_DIFFERS_MS`` at an edge. Only skips the comparison itself confirmed count (origin
+    approved by more than ``differs_ms`` at an edge. Only skips the comparison itself confirmed count (origin
     ``detector``), and every correction goes through ``add_correction``'s own checks. The approval and the stored
     result are not touched. Returns the kinds it suggested a correction for."""
     suggested = []
@@ -1511,7 +1524,7 @@ def suggest_corrections(service, media_version_id, draft):
                 pick.end_ms,
                 RELOOK_NOTE,
                 source=RELOOK_SOURCE,
-                differs_ms=RELOOK_DIFFERS_MS,
+                differs_ms=differs_ms,
             )
         except ReviewRefused:
             continue

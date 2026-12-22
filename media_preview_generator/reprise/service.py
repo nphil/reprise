@@ -33,7 +33,7 @@ from .models import (
     PlaybackIdentity,
     is_owner_span,
 )
-from .policy import eligible_ranges
+from .policy import eligible_ranges, owner_blockers
 from .setup_guide import plex_database_findings, sending_refusal
 from .verification_profile import PROFILE_FINGERPRINT, is_accepted_policy, is_current_profile
 
@@ -998,6 +998,40 @@ class RepriseService:
             return ()
         return eligible_ranges(result, identity.audio_stream_id)
 
+    def analysis_sound(self, result):
+        """Whether the stored analysis counts as it stands: complete, current, comparison episodes included."""
+        return bool(
+            result
+            and result.analysis_status == "complete"
+            and result.freshness == "current"
+            and self._references_current(result)
+        )
+
+    def sendable_ranges(self, result, identity):
+        """What the owner's own sends may write for this exact identity: the eligible skips of an analysis that counts.
+        Without one, only the exact skips a person set, which need the file to be as it was read and nothing from an
+        analysis. Never used for a send Reprise makes by itself."""
+        if result.analysis_status == "complete" and result.freshness == "current":
+            eligible = self.eligible_ranges(result, identity)
+            if eligible or self._references_current(result):
+                return eligible
+        version = self.store.resolve_binding(identity)
+        if not version or version.id != result.media_version_id or self.store.get_result(version.id) != result:
+            return ()
+        bindings = [b for b in self._bindings(version.id) if b[0] == identity]
+        if len(bindings) != 1 or not self._valid_binding(version, *bindings[0]):
+            return ()
+        mine = self.store.person_range_ids(version.id)
+        return tuple(
+            r
+            for r in result.ranges
+            if r.id in mine
+            and is_owner_span(r)
+            and r.review_status == "approved"
+            and identity.audio_stream_id in r.audio_stream_ids
+            and not owner_blockers(result.ranges, r)
+        )
+
     def list_media(self, server_id=None, cursor=None, limit=50, show=None, season=None, search=None):
         rows = self.store.catalogue(server_id)
         needle = str(search).lower() if search else ""
@@ -1035,7 +1069,7 @@ class RepriseService:
                 continue
             bindings = self._bindings(version_id)
             current, why = self._lookup(bindings[0][0]) if bindings else (None, None)
-            stored = self.store.get_result(version_id) if current and current["analysis_status"] != "missing" else None
+            stored = self.store.get_result(version_id) if current else None
             items.append(
                 {
                     "id": version_id,
@@ -1206,14 +1240,24 @@ class RepriseService:
                 raise FileNotFoundError("Media changed during the jump preview")
         return data
 
-    def review(self, media_version_id, expected_revision, edits, actor):
+    def review(self, media_version_id, expected_revision, edits, actor, *, own_times=False):
+        """Save the owner's review. With ``own_times`` (the caller was given the times by a person) an episode whose
+        analysis is missing, failed, unfinished or out of date still takes changes to the exact skips a person sets,
+        and nothing else. The file must be as Reprise read it either way."""
         version = self.store.get_media(media_version_id)
         if not version or not any(self._valid_binding(version, *b) for b in self._bindings(media_version_id)):
             raise ValueError("Media is unavailable or stale")
         result = self.store.get_result(media_version_id)
-        if result is None or result.freshness != "current" or not self._references_current(result):
+        usable = bool(result) and result.freshness == "current" and self._references_current(result)
+        if not usable and not own_times:
             raise ValueError("Analysis is unavailable or stale")
-        return self.store.save_review(media_version_id, expected_revision, edits, actor)
+        return self.store.save_review(
+            media_version_id,
+            expected_revision,
+            edits,
+            actor,
+            spans_only=own_times and not self.analysis_sound(result),
+        )
 
     def approve_confident(self, show, season, only=None):
         """Approve, for one season of a show, every suggestion the local vision model rated high confidence, as the
@@ -2721,6 +2765,8 @@ class RepriseService:
             except memory.MemoryLimit as exc:
                 self.job_manager.complete_job(job_id, error=str(exc))
                 return
+            # A skip a person set while no analysis counted is checked against this one.
+            unbacked = not self.analysis_sound(self.store.get_result(mid))
             with recovery.LOCK:
                 if is_shutting_down():
                     return  # the stop came while this episode was prepared: nothing was started, nothing to undo
@@ -2801,6 +2847,13 @@ class RepriseService:
                         recorded_failure = True
                         self.job_manager.cancel_job(job_id)
                         return
+                    if unbacked:
+                        from .approvals import UNBACKED_DIFFERS_MS, suggest_corrections
+
+                        try:
+                            suggest_corrections(self, mid, draft, UNBACKED_DIFFERS_MS)
+                        except Exception:
+                            logger.opt(exception=True).warning("Reprise could not check your skip for episode {}", mid)
                     if getattr(self, "autopilot", None) is not None:
                         self._warm_after_analysis(mid)
             except memory.MemoryLimit as exc:

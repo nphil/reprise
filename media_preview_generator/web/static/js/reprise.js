@@ -460,6 +460,11 @@
         if (!r) return;
         const reasons = rawReasons(r), plain = [...new Set((r.reasons || []).filter(x => x !== 'unapproved_or_unverified').map(plainReason).filter(Boolean))];
         const details = box => { if (reasons.length) { const d = el('details'); d.append(el('summary', 'Details'), el('ul')); reasons.forEach(x => d.lastChild.append(el('li', x))); box.append(d); } };
+        const mine = state.edits.filter(x => isOwnerSpan(x) && x.review_status === 'approved');
+        if (mine.length && (stale ? stale.action === 'analyze' : !['complete', 'running'].includes(r.analysis_status))) {
+            const who = joinAnd(mine.map(x => `the ${kindLabel(x.kind)} skip`));
+            return setOutcome('found', `You set ${who} yourself.`, 'It can be sent to Plex without an analysis, and a later analysis never changes it.', details);
+        }
         if (stale) {
             return setOutcome('stale', stale.message, stale.next, box => {
                 if (stale.action === 'refresh') { const actions = el('div', null, 'rp-actions'); actions.append(button('Refresh library', startRefresh)); box.append(actions); }
@@ -616,11 +621,12 @@
             state.edits.forEach(range => renderRange(list, range));
             renderEvidence(); renderFacts(); renderPublication();
         }
-        const current = r.freshness === 'current' && r.result_revision != null;
-        $('rpEditRanges').hidden = !current;
-        $('rpSave').disabled = !state.dirty || !current; $('rpDiscard').disabled = !state.dirty; $('rpAddKeep').disabled = !current; $('rpSetSkip').disabled = !current;
+        // A skip you set yourself needs only the file as Reprise read it; everything else needs an analysis that counts.
+        const fileOk = r.freshness === 'current' || staleOf(r)?.action === 'analyze', analysed = r.freshness === 'current' && r.analysis_status === 'complete';
+        $('rpEditRanges').hidden = !fileOk;
+        $('rpSave').disabled = !state.dirty || !fileOk; $('rpDiscard').disabled = !state.dirty; $('rpAddKeep').disabled = !analysed; $('rpSetSkip').disabled = !fileOk;
         $('rpSaveBar').hidden = !state.dirty;
-        $('rpSaveState').textContent = r.freshness !== 'current' ? (staleOf(r)?.action === 'analyze' ? 'This result is out of date, so its review can’t be saved until you analyze it again.' : 'This file has changed, so its review can’t be saved until the library is refreshed.') : state.dirty ? 'You have unsaved changes.' : 'Saving a review never changes Plex.';
+        $('rpSaveState').textContent = !fileOk ? 'This file has changed, so its review can’t be saved until the library is refreshed.' : state.dirty ? 'You have unsaved changes.' : analysed ? 'Saving a review never changes Plex.' : 'There is no up-to-date analysis of this episode. A skip you set yourself can still be saved and sent.';
         syncOffList(); renderOutcome();
     }
     function renderEvidence() {
@@ -710,7 +716,7 @@
         const edits = state.edits.map(r => isOwnerSpan(r) && !r.id
             ? { range_id: null, kind: r.kind, start_ms: r.start_ms, end_ms: r.end_ms, review_status: 'approved', acknowledge_owner_span: true }
             : { range_id: r.id || null, action: r.action, kind: r.kind, start_ms: r.start_ms, end_ms: r.end_ms, review_status: r.review_status || 'proposed', locked: !!r.locked, reason: r.reason || '', ...(isSuggestion(r) && r.review_status === 'approved' && r.acknowledged ? { acknowledge_suggestion: true } : {}), ...(isOwnerSpan(r) && r.review_status === 'approved' ? { acknowledge_owner_span: true } : {}) });
-        try { $('rpSave').disabled = true; await api(`/api/reprise/media/${encodeURIComponent(state.item.id)}/review`, { method: 'PATCH', body: { expected_revision: state.result.result_revision, edits } }); state.dirty = false; await openItem(state.item, true); message('Review saved. Nothing was sent to Plex.'); }
+        try { $('rpSave').disabled = true; await api(`/api/reprise/media/${encodeURIComponent(state.item.id)}/review`, { method: 'PATCH', body: { expected_revision: state.result.result_revision ?? 0, edits } }); state.dirty = false; await openItem(state.item, true); message('Review saved. Nothing was sent to Plex.'); }
         catch (error) { fail(error); $('rpSave').disabled = false; }
     }
 
@@ -1096,10 +1102,7 @@
         }
         if (!item) { message('That episode is not in the library list any more.', true); return; }
         if (await openItem(item) && location.hash === '#fix') {
-            if ($('rpEditRanges').hidden) {
-                if (!needsRefresh(state.result)) message('Analyze this episode before setting or changing a skip.');
-                return;
-            }
+            if ($('rpEditRanges').hidden) return;
             openExactEditor(link.get('kind') === 'credits' ? 'credits' : 'intro');
         }
     });

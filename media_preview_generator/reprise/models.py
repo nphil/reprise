@@ -50,6 +50,9 @@ class Evidence:
 # (``plex``), or the times an online database (IntroDB, SkipDB, TheIntroDB) gives for the episode (``online``). A
 # suggestion is never eligible to skip until the owner approves that exact range. When Plex and a database agree it is
 # one suggestion, origin ``plex`` (Plex already has the marker), naming both in ``suggested_by``.
+# Who the journal and the review records name for what Reprise did by itself; a person's carry their own name.
+AUTO_ACTOR = "reprise-auto"
+
 ORIGIN_PLEX = "plex"
 ORIGIN_ONLINE = "online"
 SUGGESTION_ORIGINS = (ORIGIN_PLEX, ORIGIN_ONLINE)
