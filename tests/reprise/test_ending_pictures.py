@@ -147,17 +147,17 @@ def test_a_season_with_two_ending_songs_uses_the_one_this_episode_plays():
 
 def test_two_confirmed_episodes_must_both_find_the_song_in_the_episode(monkeypatch):
     songs, target = [*refs(), reference(1_200_000, story=22)], episode(1_250_000)
-    where = {id(songs[0]): ep.Found(1_250_000, 1_339_970), id(songs[2]): ep.Found(1_250_100, 1_340_000)}
-    monkeypatch.setattr(ep, "same_song", lambda a, b: True)
-    monkeypatch.setattr(ep, "find", lambda keys, pictures, song, earliest, latest: where.get(id(song)))
+    where = {id(songs[0].frames): ep.Found(1_250_000, 1_339_970), id(songs[2].frames): ep.Found(1_250_100, 1_340_000)}
+    monkeypatch.setattr(ep, "shared_ms", lambda a, b: SONG_MS)
+    monkeypatch.setattr(ep, "find", lambda keys, pictures, song, earliest, latest: where.get(id(song.frames)))
 
     assert ask(target, songs[:2]) is None  # one of the two did not see it
     assert ask(target, songs) == ep.Found(1_250_000, 1_339_970)  # a third did
-    where[id(songs[2])] = ep.Found(1_250_000, 1_360_000)
+    where[id(songs[2].frames)] = ep.Found(1_250_000, 1_360_000)
     assert ask(target, songs) is None  # ... unless it puts it somewhere else
 
 
-def test_only_other_episodes_with_an_ending_of_the_same_length_are_witnesses():
+def test_only_other_episodes_with_an_ending_that_can_hold_the_song_are_witnesses():
     def confirmed(name, episode_number, length=SONG_MS):
         return ep.Confirmed(name, 1_300_000, 1_300_000 + length, DUR, episode_number)
 
@@ -165,11 +165,10 @@ def test_only_other_episodes_with_an_ending_of_the_same_length_are_witnesses():
     itself = confirmed("other file of episode 2", 2)
     short, longer = confirmed("short", 4, 30_000), confirmed("through the preview", 5, SONG_MS + 31_000)
 
-    assert ep.references([far, copy, longer, near, itself, short], 2, 6) == [near, far]
+    assert ep.references([far, copy, longer, near, itself, short], 2, 6) == [near, longer, far]
     assert ep.references([far, near, confirmed("x", 4)], 2, 2) == [near, confirmed("x", 4)]  # the nearest ones
-    # a second file of the same episode, or an ending of another length, is nobody to agree with
-    assert ep.references([near, copy], 2, 6) == []
-    assert ep.references([near, longer], 2, 6) == []
+    assert ep.references([near, copy], 2, 6) == [near]  # a second file of an episode is no second witness
+    assert ep.references([confirmed("x", 4, SONG_MS + 130_000)], 2, 6) == []  # too long for a song and a preview
 
 
 def test_an_ending_in_the_first_half_of_the_file_is_never_proposed():
@@ -178,6 +177,81 @@ def test_an_ending_in_the_first_half_of_the_file_is_never_proposed():
 
 def test_a_reference_that_is_not_the_length_of_an_ending_song_is_not_one():
     assert ep.read_song(episode(1_400_000).pictures, 1_400_000, 1_410_000, DUR) is None
+
+
+# -- skips that run on through the next-episode preview -------------------------------------------------------------
+
+CARD_MS = 2_000  # the "next episode" card every preview opens with
+
+
+def card(ms: int) -> np.ndarray:
+    return shot(888_888)
+
+
+def followed(start_ms: int, after_ms: int, *, story: int, preview: bool = True, names=None) -> Episode:
+    """Story, the song, then ``after_ms`` more: the card and this episode's own preview, or a story scene."""
+    end = start_ms + SONG_MS
+    opening = [(end, end + CARD_MS, card, 0)] if preview else []
+    sung = [(start_ms, end, song(), 0)]
+    if names:
+        a, b = names
+        sung.insert(0, (start_ms + a, start_ms + b, scene(story + 70), 0))
+    return Episode(
+        (0, start_ms, scene(story), 0),
+        *sung,
+        *opening,
+        (end + (CARD_MS if preview else 0), end + after_ms, scene(story + 50), 0),
+        duration_ms=end + after_ms,
+    )
+
+
+def to_the_end(start_ms: int, after_ms: int, **kw) -> ep.Song:
+    """A confirmed skip that runs through the preview to the end of its file."""
+    e = followed(start_ms, after_ms, **kw)
+    return ep.read_song(e.pictures, start_ms, e.duration_ms, e.duration_ms)
+
+
+def previews(**kw) -> list[ep.Song]:
+    return [to_the_end(1_310_063, 31_030, story=11, **kw), to_the_end(1_282_119, 32_700, story=12, **kw)]
+
+
+def test_two_previews_share_the_song_and_the_card_they_open_with():
+    a, b = previews()
+    assert abs(ep.shared_ms(a, b) - (SONG_MS + CARD_MS)) <= 250
+    a, b = previews(preview=False)
+    assert abs(ep.shared_ms(a, b) - SONG_MS) <= 250
+
+
+def test_names_that_differ_for_a_while_inside_the_song_do_not_end_it():
+    a = to_the_end(1_310_063, 31_030, story=11, preview=False, names=(44_000, 49_000))
+    b = to_the_end(1_282_119, 32_700, story=12, preview=False)
+    assert abs(ep.shared_ms(a, b) - SONG_MS) <= 250
+
+
+def test_skips_that_stop_short_of_the_song_end_say_nothing_about_where_it_ends():
+    short = [
+        ep.read_song(episode(start, story=seed).pictures, start, start + 70_000, DUR)
+        for start, seed in ((1_310_063, 11), (1_282_119, 12))
+    ]
+    assert ep.shared_ms(*short) is None
+
+
+@pytest.mark.parametrize(("after", "preview"), [(29_300, True), (32_700, True), (31_030, False)])
+def test_a_preview_after_the_song_is_skipped_to_the_end_of_the_file(after, preview):
+    target = followed(1_300_000, after, story=13, preview=preview)
+    assert close(ask(target, previews()), 1_300_000, target.duration_ms)
+
+
+@pytest.mark.parametrize("after", [45_000, 57_000, 120_000])  # S5E16, S7E4: story follows the song
+def test_a_story_scene_after_the_song_stops_the_skip_with_the_song(after):
+    target = followed(1_233_000, after, story=13, preview=False)
+    assert close(ask(target, previews()), 1_233_000, 1_233_000 + SONG_MS)
+
+
+def test_references_that_stop_with_the_song_never_reach_the_end_of_the_file():
+    songs = [*refs()[:1], to_the_end(1_282_119, 31_030, story=12)]
+    target = followed(1_300_000, 31_030, story=13)
+    assert close(ask(target, songs), 1_300_000, 1_300_000 + SONG_MS)
 
 
 # -- the background pass --------------------------------------------------------------------------------------------
