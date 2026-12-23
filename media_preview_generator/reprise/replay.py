@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import chapters, consensus, patterns, showpattern
+from . import chapters, consensus, credits_rules, patterns, showpattern
 from .analysis import with_cross_check
 from .autosend import is_sure, local_runs, sure_runs
 from .models import (
@@ -231,19 +231,62 @@ def samples_of(case: Case) -> list[patterns.Sample]:
     ]
 
 
+def _picks(case: Case, lessons: Sequence[Lesson] = (), shown: Mapping[str, showpattern.Pattern] | None = None):
+    """``consensus.picks`` for a saved case: ``({kind: Pick}, {kind: where story follows})``."""
+    kinds, layout, plex, online, ranges, evidence = _inputs(case)
+    marks = tuple((str(t), int(a), int(b)) for t, a, b in case.chapters)
+    habits = showpattern.habits(shown, case.duration_ms, case.id) if shown else None
+    return consensus.picks(
+        kinds,
+        case.duration_ms,
+        layout,
+        plex,
+        online,
+        ranges,
+        evidence,
+        SavedCuts(case.cuts),
+        lessons,
+        marks,
+        habits,
+    )
+
+
+def fillable(kind: str, span: Sequence[int], duration_ms: int, layout, plex, online, ranges, evidence) -> bool:
+    """Whether ``span`` may be offered for a kind that has no pick at all (the arguments are ``consensus.opinions``'s).
+    Plex has no marker for it (with one, this is not a missing skip), and no other source, nor the comparison with other
+    episodes, puts a stretch as long as an end card outside it: that would say this episode's ending is not where the
+    season's is. A card of a few seconds elsewhere (after a preview) says nothing."""
+    if any(window.kind == kind for window in plex):
+        return False
+    seen = consensus.opinions(kind, duration_ms, layout, plex, online, ranges, evidence)
+    readings = [(s.start_ms, s.end_ms) for s in seen.sources] + consensus.merged(seen.confirmed)
+    first, last = span[0] - consensus.TOLERANCE_MS, span[1] + consensus.TOLERANCE_MS
+    return not any(
+        end - start >= credits_rules.END_CARD_MS and (start < first or end > last) for start, end in readings
+    )
+
+
+def standing(case: Case, kind: str, span: Sequence[int], lessons: Sequence[Lesson] = ()) -> str | None:
+    """How a skip found some other way stands to the cross-check's: ``"corrects"`` when the cross-check has a skip of
+    ``kind`` for this case, ``"fills"`` when it has none and ``span`` may be offered as one (``fillable``), None
+    otherwise (Plex has a marker of its own, or something else speaks against it)."""
+    if kind in _picks(case, lessons)[0]:
+        return "corrects"
+    _, layout, plex, online, ranges, evidence = _inputs(case)
+    if fillable(kind, span, case.duration_ms, layout, plex, online, ranges, evidence):
+        return "fills"
+    return None
+
+
 def decide_case(
     case: Case, lessons: Sequence[Lesson] = (), shown: Mapping[str, showpattern.Pattern] | None = None
 ) -> dict[str, Answer]:
     """``{kind: Answer}`` for the kinds the rules answer, from nothing but what the case saved (and what the show's
     ``lessons`` teach, and, when given, the ``shown`` patterns of its confirmed episodes, see ``showpattern``)."""
     duration = case.duration_ms
-    kinds, layout, plex, online, ranges, evidence = _inputs(case)
-    cuts = SavedCuts(case.cuts)
+    kinds, _, _, _, ranges, evidence = _inputs(case)
     marks = tuple((str(t), int(a), int(b)) for t, a, b in case.chapters)
-    habits = showpattern.habits(shown, duration, case.id) if shown else None
-    picks, stories = consensus.picks(
-        kinds, duration, layout, plex, online, ranges, evidence, cuts, lessons, marks, habits
-    )
+    picks, stories = _picks(case, lessons, shown)
     media = MediaVersion(case.id, "", 0, 0, 0, duration, _SIGNATURE)
     draft = with_cross_check(AnalysisDraft(evidence, ranges, "complete", ()), media, picks, kinds, (), stories)
     result = AnalysisResult(case.id, "replay", 1, "complete", "current", "", "", draft.ranges, draft.evidence, ())
