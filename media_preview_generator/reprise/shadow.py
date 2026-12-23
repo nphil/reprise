@@ -44,6 +44,7 @@ SEASON_ENDING = "season_ending"
 ENDING_PICTURES = "ending_pictures"
 ENDING_FILL = "ending_fill"
 STORY_INSIDE = "story_inside"
+PREVIEW_TAIL = "preview_tail"
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,13 @@ CAPABILITIES: dict[str, Capability] = {
             "approve, at most three at a time; it never sends or changes anything by itself",
             True,
         ),
+        Capability(
+            PREVIEW_TAIL,
+            "Skip the next-episode preview too",
+            "runs a new episode's credits through the next-episode preview to the end of the file, as your confirmed "
+            "episodes of the show do, after the pictures and the sound show no story in it",
+            True,
+        ),
     )
 }
 
@@ -211,16 +219,8 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     """How one written-down decision of ability ``name`` compares with the owner's answer ``truth`` (``[start, end]`` of
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
-    if name in (
-        BOUNDARY,
-        REPLACE,
-        SAME_SEGMENT,
-        SHOW_PATTERN,
-        CHAPTER_FIT,
-        SEASON_ENDING,
-        ENDING_PICTURES,
-        ENDING_FILL,
-    ):
+    edge_names = (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES)
+    if name in (*edge_names, ENDING_FILL, PREVIEW_TAIL):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == STORY_INSIDE:
         # ``would["span"]`` is Plex's skip: right when the owner's credits start well after it does
