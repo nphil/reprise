@@ -165,6 +165,12 @@ def test_two_openings_in_one_season_do_not_mix():
     assert near(answer(Episode("mine", played(83_000)), refs), 83_000, 113_000)
 
 
+def test_a_longer_version_in_one_reference_does_not_silence_the_two_that_agree():
+    longer = confirmed(3, 70_000, OP_MS + 2_000)
+
+    assert near(answer(Episode("mine", played(83_000)), [*season(), longer]), 83_000, 113_000)
+
+
 def test_one_reference_alone_is_no_answer():
     refs = [confirmed(1, 60_000), confirmed(2, 70_000, OP_MS, played(70_000, source="second"))]
 

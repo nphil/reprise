@@ -8,7 +8,7 @@ set to its pictures:
 * A reference (one confirmed opening) counts for an episode only when nearly all of it sounds alike at one place there,
   with no unlike stretch anywhere in it, its first and last second included. That catches a shorter version, another
   opening and story that only shares the background music.
-* Those that match must start at one place, and two must put the end at the same one.
+* Two that match must put both edges at the same place.
 * The answer is the nearest reference's own start and end, moved by the lag, then set to the picture: a detailed picture
   just inside each edge must show what the reference shows there. Pictures are compared by shape, never brightness.
   Only the end may differ, on a title card that differs between the references too, and then only at a hard cut.
@@ -306,8 +306,8 @@ def find(
     duration_ms: int,
 ) -> Found | None:
     """The opening of an episode from the season's ``openings`` (nearest episodes first), looked for in ``look`` (see
-    ``window``). Every one that matches by sound must start at the same place; the end is the one most of them agree on
-    (the earlier one on a tie), and it takes two. None otherwise, or when the pictures do not bear it out."""
+    ``window``). Two that match by sound must put both edges at the same place, and the pictures must bear it out.
+    None otherwise."""
     lo, hi = look
     heard: np.ndarray | None = None
     matched: list[tuple[Opening, int]] = []  # references that matched, and where their opening starts here (ms)
@@ -318,15 +318,25 @@ def find(
         offset = locate(opening.sound, heard, lead) if len(heard) >= ALIKE_FRAMES else None
         if offset is not None:
             matched.append((opening, lo + offset))
-    if len(matched) < 2 or any(abs(at - matched[0][1]) > SAME_SPAN_MS for _, at in matched):
-        return None
-    ends = [at + opening.length_ms for opening, at in matched]
-    groups = [
-        [i] + [k for k, end in enumerate(ends) if k != i and abs(end - ends[i]) <= SAME_SPAN_MS]
-        for i in range(len(ends))
-    ]
-    agreed = max(groups, key=lambda group: (len(group), -ends[group[0]]))
-    if len(agreed) < 2:
-        return None  # no two of them put the end at one place
-    (nearest, at), (other, _) = matched[agreed[0]], matched[agreed[1]]
-    return _exact(nearest, other, pictures, at, duration_ms)
+    spans = [(at, at + opening.length_ms) for opening, at in matched]
+    groups: list[list[int]] = []  # each: a reference first, then those putting both edges where it does
+    for i, (start, end) in enumerate(spans):
+        group = [i] + [
+            k
+            for k, (a, b) in enumerate(spans)
+            if k != i and abs(a - start) <= SAME_SPAN_MS and abs(b - end) <= SAME_SPAN_MS
+        ]
+        if len(group) >= 2:
+            groups.append(group)
+    # The span most references agree on first, the shorter of two on a tie; the next one only if the pictures say no.
+    groups.sort(key=lambda group: (-len(group), spans[group[0]][1] - spans[group[0]][0]))
+    tried: list[tuple[int, int]] = []
+    for group in groups:
+        (nearest, at), (other, _) = matched[group[0]], matched[group[1]]
+        span = spans[group[0]]
+        if any(abs(a - span[0]) <= SAME_SPAN_MS and abs(b - span[1]) <= SAME_SPAN_MS for a, b in tried):
+            continue
+        tried.append(span)
+        if found := _exact(nearest, other, pictures, at, duration_ms):
+            return found
+    return None
