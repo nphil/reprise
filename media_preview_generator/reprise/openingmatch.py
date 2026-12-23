@@ -275,9 +275,7 @@ def _cut_at(seen: vm.Frames, at_ms: int) -> int | None:
     return min(times, key=lambda t: abs(t - at_ms)) if times else None
 
 
-def _exact(
-    opening: Opening, other: Opening, pictures: Pictures, start_ms: int, duration_ms: int
-) -> Found | None:
+def _exact(opening: Opening, other: Opening, pictures: Pictures, start_ms: int, duration_ms: int) -> Found | None:
     """The opening whose sound starts at ``start_ms``, set to the pictures; ``other`` is the reference that agreed."""
     end_ms = start_ms + opening.length_ms
     inside = min(EDGE_READ_MS, opening.length_ms)
@@ -323,7 +321,10 @@ def find(
     if len(matched) < 2 or any(abs(at - matched[0][1]) > SAME_SPAN_MS for _, at in matched):
         return None
     ends = [at + opening.length_ms for opening, at in matched]
-    groups = [[i] + [k for k, end in enumerate(ends) if k != i and abs(end - ends[i]) <= SAME_SPAN_MS] for i in range(len(ends))]
+    groups = [
+        [i] + [k for k, end in enumerate(ends) if k != i and abs(end - ends[i]) <= SAME_SPAN_MS]
+        for i in range(len(ends))
+    ]
     agreed = max(groups, key=lambda group: (len(group), -ends[group[0]]))
     if len(agreed) < 2:
         return None  # no two of them put the end at one place

@@ -6,7 +6,7 @@ played."""
 
 import json
 import zlib
-from functools import lru_cache
+from functools import cache
 
 import numpy as np
 import pytest
@@ -24,7 +24,7 @@ def seed(*parts) -> int:
     return zlib.crc32(repr(parts).encode())
 
 
-@lru_cache(maxsize=None)
+@cache
 def tune(name: str) -> np.ndarray:
     """100 s of a source's sound."""
     rng = np.random.default_rng(seed(name, "sound"))
@@ -75,9 +75,7 @@ class Episode:
         times = np.arange(max(0, lo), min(hi, self.duration_ms), 1000 // vm.FPS)
         if not len(times):
             return vm.frames(times, np.zeros((0, vm.THUMB_W * vm.THUMB_H)))
-        frames = [
-            BLACK if any(a <= t < b for a, b in self.black) else picture(*self._at(int(t), False)) for t in times
-        ]
+        frames = [BLACK if any(a <= t < b for a, b in self.black) else picture(*self._at(int(t), False)) for t in times]
         return vm.frames(times, np.stack(frames))
 
 
