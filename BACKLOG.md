@@ -10,12 +10,11 @@ Nothing.
 
 ## Next
 
-1. **Exact openings, what is left.** `opening_match` and `opening_fill` find an opening from the season's confirmed
-   ones (`DESIGN.md`) but only write down what they find: neither can act yet. To let them, the found span needs its own
-   way to Plex under the ordinary send rules (over a Plex-only marker for `opening_match`; `ending_fill`'s path is for
-   credits only). No answer today: a version of the song that only one other confirmed episode has (Parks and Recreation
-   season 1), a theme whose length changes from episode to episode (Doctor Who), titles that start over a rating card or
-   a scene that differs per episode, and an opening whose story starts before the song ends.
+1. **Exact openings, what is left.** No answer today: a version of the song that only one other confirmed episode has
+   (Parks and Recreation season 1), a theme whose length changes from episode to episode (Doctor Who), titles that start
+   over a rating card or a scene that differs per episode, and an opening whose story starts before the song ends. An
+   episode whose credits Reprise had already sent before its opening was found keeps Plex's opening (one automatic send
+   per episode).
 2. **The preview, what is left.** `preview_tail` runs credits through the next-episode preview, watch-only until its
    record earns it (`DESIGN.md`). Left: it says nothing for a preview that has no title card at its start, or ends on
    footage; a preview over 60 s; a show without 5 confirmed episodes of the same gap; and an unanswered episode that was
@@ -107,9 +106,6 @@ Nothing.
     result for the episode, though setting a skip there works. Let the owner take a skip away in both cases.
 24. **Setting skips is slow while episodes are analysed.** Setting and sending took about 10 s per episode with three
     analyses running, against under 1 s with them paused (2026-12-23). A season sent from Review waits minutes.
-25. **False alarms in the log.** Looking back at an episode makes no online call on purpose (`learning._Offline` raises), but
-    `online._answer` logs each one as "lookup failed: RuntimeError", about 150 lines an hour. Say nothing for that case, so a
-    database that really fails stands out.
 
 ## Owner decisions pending
 

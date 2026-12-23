@@ -61,7 +61,7 @@ class _StoredAnswers:
 
 class _Offline:
     def lookup(self, *args, **kwargs):
-        raise RuntimeError("no calls are made when looking back")
+        raise online.NotAsked("no calls are made when looking back")
 
 
 def build_case(service, version_id, *, need_truth=True):

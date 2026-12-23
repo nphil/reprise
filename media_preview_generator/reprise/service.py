@@ -2283,6 +2283,9 @@ class RepriseService:
                 version.id,
                 picks,
                 duration,
+                plex={
+                    kind: [[w.start_ms, w.end_ms] for w in plex if w.kind == kind] for kind in {w.kind for w in plex}
+                },
                 fillable=lambda kind, span: (
                     kind not in self.store.no_skip([version.id]).get(version.id, ())
                     and fillable(

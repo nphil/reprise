@@ -412,6 +412,42 @@ def test_a_look_back_reads_the_stored_answers_of_every_online_database_and_never
     assert lookups.asked.network == 0
 
 
+def test_a_look_back_without_a_stored_answer_says_nothing_while_a_failing_database_still_warns():
+    from loguru import logger
+
+    from media_preview_generator.markers.models import MediaIds
+    from media_preview_generator.reprise import online
+    from media_preview_generator.reprise.learning import offline_lookups
+
+    class Nothing:
+        def __init__(self):
+            self.marker_store = self
+
+        def online_answer(self, source, key):
+            return None
+
+        def series_lookups_paused_until(self, *args, **kwargs):
+            return None
+
+    class Broken:
+        def lookup(self, *args, **kwargs):
+            raise RuntimeError("unreachable")
+
+    def said(lookups):
+        lines = []
+        sink = logger.add(lambda m: lines.append(m.record["level"].name), level="DEBUG")
+        try:
+            ids = MediaIds("episode", None, "tt0903747", None, 1, 1)
+            assert lookups.windows(ids, duration_ms=40 * 60 * 1000, frame_rate=None, priority=0) == ()
+        finally:
+            logger.remove(sink)
+        return lines
+
+    assert said(offline_lookups(Nothing())) == []
+    source = online.SOURCE_ORDER[0]
+    assert said(online.OnlineLookups(Nothing(), {source: Broken()})) == ["WARNING"]
+
+
 def test_an_episode_that_went_stale_is_skipped_by_the_preview_warmer_without_a_trace(monkeypatch):
     from collections import deque
     from threading import Lock

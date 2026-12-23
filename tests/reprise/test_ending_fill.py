@@ -146,6 +146,24 @@ def test_an_episode_without_an_analysis_is_analysed_first_and_nothing_is_sent_wi
     assert sent(lab) == []
 
 
+def test_an_ending_found_while_the_ability_is_on_still_gets_its_episode_analysed(lab, fill, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(lab.service, "queue_episode_analysis", asked.append)
+    ep = lab.episode(2)
+    reliance = lab.service.selfreliance
+    found = examine.Finding(ENDING_FILL, "credits", {"span": SPAN}, None, True)  # what the pictures would say
+    monkeypatch.setattr(reliance, "_pictures_due", lambda now: (ep.vid, [], "stamp"))
+    monkeypatch.setattr(reliance, "_find_ending", lambda version_id, refs: found)
+    monkeypatch.setattr(reliance, "_second_look", lambda version_id: None)
+    fill.record.turn_on(ENDING_FILL)
+
+    assert reliance.watch_pictures(T0)
+    for _ in range(3):
+        reliance.fill_next()
+
+    assert asked == [ep.vid]
+
+
 def test_the_queued_analysis_is_the_ordinary_one_of_that_file_at_low_priority(lab, monkeypatch):  # noqa: F811
     ep = lab.episode(1)
     jobs = []
