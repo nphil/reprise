@@ -18,12 +18,12 @@ Nothing.
    those previews as story), none wrong, and all nine endings with story after the song left alone. It also needs two
    sources that agree on where the credits start, which silences 16 of 54 more.
 2. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
-   see `DESIGN.md`). On 159 confirmed episodes it answered 59 and was never wrong on frames. What gets no answer: a
-   season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become summer trees),
-   near-white first or last pictures with names that differ per episode, and shows whose saved endings run through the
-   preview or the next-episode card (now also My Hero Academia; Food Wars!, Made in Abyss, The Apothecary Diaries). Take
-   the song from what two references share, up to where they stop showing the same pictures, not from the saved end. Once
-   it has watched real episodes, try it on openings too (they behave the same way).
+   see `DESIGN.md`) and learns the song from what two references share, so skips that run through the preview work. On My Hero Academia
+   it answered 19 of 32 episodes, none wrong; 9 unanswered previews fail on the song's first picture. What
+   gets no answer: a season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become
+   summer trees), near-white first or last pictures with names that differ per episode, and shows whose saved endings run
+   over a next-episode card that is not a stretch of its own (Food Wars!, Made in Abyss, The Apothecary Diaries). Once it
+   has watched real episodes, try it on openings too (they behave the same way).
 3. **Story under Plex's credits skip: judge what it writes down.** The check shipped watching-only (`story_inside`, see
    `DESIGN.md`). It flagged 2 of 11 season finales sampled, both right; the library has 313. Before turning it on, look at
    its written-down skips on frames (at least 1 in 10 wrong keeps it watching), and at how fast it gets through them.

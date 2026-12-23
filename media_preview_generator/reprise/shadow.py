@@ -173,7 +173,7 @@ MIN_EXACT = 0.8  # ... and this share of what it claimed was within a second of 
 
 # Rules an ability's record was voided for, once each: a change that makes what it recorded so far worthless (it stood
 # behind answers the owner kept) starts its record afresh the first time the new rules run. ``{ability: rules}``.
-RESETS = {BOUNDARY: "edge-check-2", ENDING_PICTURES: "ending-pictures-2"}
+RESETS = {BOUNDARY: "edge-check-2", ENDING_PICTURES: "ending-pictures-3"}
 PROMOTE_AFTER_S = 24 * 3600  # between the message and the turning on
 MAX_ROLLBACKS = 2  # after this many drops back to watching it stays there until the owner turns it on
 

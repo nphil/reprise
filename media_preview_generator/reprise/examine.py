@@ -93,7 +93,7 @@ LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
 # whichever was written down first.
 APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, ENDING_FILL, PREVIEW_TAIL, POST_CREDITS, ESCALATE)
 SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
-SONGS_KEPT = 12  # of their songs kept in memory (under 2 MB each)
+SONGS_KEPT = 12  # of their songs kept in memory (under 5 MB each)
 TAILS_KEPT = 6  # other episodes' endings kept in memory for the story-under-names look (under 2 MB each)
 STORY_CARDS_OPEN = 3  # story-under-names questions that may wait for the owner at once, in the whole library
 STORY_GAP_S = (
