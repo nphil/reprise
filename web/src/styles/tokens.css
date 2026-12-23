@@ -1,0 +1,57 @@
+/* Lucent v2, web adaptation: the one token layer of this app. Colours come only from themes.css (--pal-*). */
+@font-face{font-family:Manrope;src:url(manrope-latin.woff2) format('woff2');font-weight:200 800;font-display:swap}
+:root{
+  color-scheme:dark;
+  --canvas:var(--pal-canvas);
+  /* Some palettes have a soft ink. It is lifted here, once, so every theme passes 4.5:1 on every surface (checked for all 42). */
+  --ink:color-mix(in srgb,var(--pal-ink) 78%,white);
+  --ink-2:color-mix(in srgb,var(--ink) 82%,var(--pal-canvas));
+  --ink-3:color-mix(in srgb,var(--ink) 71%,var(--pal-canvas));
+  --edge:color-mix(in srgb,var(--pal-ink) 11%,transparent);
+  --edge-strong:color-mix(in srgb,var(--pal-ink) 22%,transparent);
+  --hair:color-mix(in srgb,var(--pal-ink) 8%,transparent);
+  --glass:color-mix(in srgb,var(--pal-ink) 4.5%,transparent);
+  --glass-2:color-mix(in srgb,var(--pal-ink) 8%,transparent);
+  --raised:color-mix(in srgb,var(--pal-ink) 12%,var(--pal-canvas));
+  --well:color-mix(in srgb,black 24%,transparent);
+  --overlay:color-mix(in srgb,var(--pal-ink) 7%,var(--pal-canvas));
+  --hover:color-mix(in srgb,var(--pal-ink) 5%,transparent);
+  --press:color-mix(in srgb,var(--pal-ink) 9%,transparent);
+  --accent:var(--pal-accent-text);
+  --accent-fill:var(--pal-accent-fill);
+  --accent-fill-ink:var(--pal-accent-fill-ink);
+  --accent-wash:color-mix(in srgb,var(--pal-accent) 13%,transparent);
+  --good:var(--pal-positive-text);
+  --warn:var(--pal-warning-text);
+  --bad:var(--pal-danger-text);
+  --warn-wash:color-mix(in srgb,var(--pal-warning) 13%,transparent);
+  --bad-wash:color-mix(in srgb,var(--pal-danger) 13%,transparent);
+  --good-wash:color-mix(in srgb,var(--pal-positive) 13%,transparent);
+  --lit:inset 0 1px 0 rgb(255 255 255/.06);
+  --lit-raised:inset 0 1px 0 rgb(255 255 255/.10),0 6px 18px rgb(0 0 0/.28);
+  --inset:inset 0 2px 5px rgb(0 0 0/.26),inset 0 -1px 0 rgb(255 255 255/.05);
+  --float:0 18px 44px rgb(0 0 0/.34);
+  --light-a:22%; --light-b:13%; --light-c:11%;
+  --r-sheet:28px; --r-card:24px; --r-tile:18px; --r-row:16px; --r-control:14px; --r-pill:999px;
+  --ease:cubic-bezier(.33,1,.68,1); --ease-soft:cubic-bezier(.22,1,.36,1);
+  --t-press:90ms; --t-label:120ms; --t-focus:150ms; --t-card:180ms; --t-layer:220ms; --t-follow:300ms;
+  --target:48px; --edge-x:32px;
+}
+:root[data-scheme=light]{
+  color-scheme:light;
+  --ink:color-mix(in srgb,var(--pal-ink) 70%,black);
+  --ink-2:color-mix(in srgb,var(--ink) 82%,var(--pal-canvas));
+  --ink-3:color-mix(in srgb,var(--ink) 74%,var(--pal-canvas));
+  --glass:color-mix(in srgb,white 58%,transparent);
+  --glass-2:color-mix(in srgb,white 82%,transparent);
+  --raised:color-mix(in srgb,white 88%,var(--pal-canvas));
+  --well:color-mix(in srgb,var(--pal-ink) 6%,transparent);
+  --overlay:color-mix(in srgb,white 72%,var(--pal-canvas));
+  --edge:color-mix(in srgb,var(--pal-ink) 12%,transparent);
+  --lit:inset 0 1px 0 rgb(255 255 255/.8);
+  --lit-raised:inset 0 1px 0 rgb(255 255 255/.9),0 4px 14px rgb(0 0 0/.12);
+  --inset:inset 0 1px 3px rgb(0 0 0/.10);
+  --float:0 16px 40px rgb(0 0 0/.16);
+  --light-a:20%; --light-b:16%; --light-c:10%;
+}
+@media (prefers-reduced-motion:reduce){:root{--t-press:0ms;--t-label:0ms;--t-focus:0ms;--t-card:0ms;--t-layer:0ms;--t-follow:0ms}}

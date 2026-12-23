@@ -1,0 +1,35 @@
+import type { Trouble } from './types';
+
+/** A refused or failed request. `trouble.text` is a sentence for the screen. */
+export class Failed extends Error {
+  trouble: Trouble;
+  constructor(trouble: Trouble) {
+    super(trouble.text);
+    this.trouble = trouble;
+  }
+}
+
+/** A 401 anywhere leads to the sign-in screen. The address stays, so he lands where he was. */
+export const on401 = { run: () => {} };
+const csrf = () => document.querySelector<HTMLMetaElement>('meta[name=csrf-token]')?.content ?? '';
+
+export async function api<T = void>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  let response: Response;
+  try {
+    const headers: Record<string, string> = method === 'GET' ? {} : { 'content-type': 'application/json', 'x-csrftoken': csrf() };
+    response = await fetch(path, { method, signal, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Failed({ text: 'Reprise did not answer.', status: 0 });
+  }
+  const value = (await response.json().catch(() => undefined)) as unknown;
+  if (response.ok) return value as T;
+  if (response.status === 401) on401.run();
+  const said = value as { message?: string; error?: string } | undefined;
+  throw new Failed({ text: said?.message ?? said?.error ?? 'That did not work.', status: response.status });
+}
+
+export const get = <T>(path: string, signal?: AbortSignal) => api<T>('GET', path, undefined, signal);
+export const post = <T = void>(path: string, body: unknown = {}) => api<T>('POST', path, body);
+export const patch = <T = void>(path: string, body: unknown) => api<T>('PATCH', path, body);
+export const troubleOf = (error: unknown): Trouble => (error instanceof Failed ? error.trouble : { text: 'That did not work.', status: -1 });
