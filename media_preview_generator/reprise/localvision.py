@@ -86,6 +86,21 @@ SCHEMA = {
     "required": ["scene", "overlay_text"],
     "additionalProperties": False,
 }
+# A second question, for a stretch the names are on (``storyunder.names_over_story``): PROMPT calls text over footage
+# credits by definition, so it cannot tell an epilogue with names on it from credits artwork.
+PICTURE_PROMPT = (
+    "This frame is from near the end of a TV episode. Names of the staff may be printed over it: ignore all text. "
+    'What is the picture underneath? picture is exactly one of: "scene" (a moment of the story: people in a place '
+    'talking or doing something, or a place where the story is); "artwork" (something made for the credits: a still '
+    "card, a small framed picture beside names, a plain sky, pattern or colour, a music video montage, or black)."
+)
+PICTURES = ("scene", "artwork")
+PICTURE_SCHEMA = {
+    "type": "object",
+    "properties": {"picture": {"type": "string", "enum": list(PICTURES)}},
+    "required": ["picture"],
+    "additionalProperties": False,
+}
 
 
 @dataclass(frozen=True)
@@ -168,6 +183,21 @@ def model_ready(cfg: Config, timeout: float = 5) -> bool:
 
 def judge(cfg: Config, jpeg: bytes) -> tuple[str, bool] | None:
     """The model's ``(scene, overlay_text)`` for one frame; None when it could not be asked or answered oddly."""
+    answer = _ask(cfg, jpeg, PROMPT, SCHEMA)
+    if answer is None or answer.get("scene") not in SCENES or not isinstance(answer.get("overlay_text"), bool):
+        return None
+    return answer["scene"], answer["overlay_text"]
+
+
+def judge_underneath(cfg: Config, jpeg: bytes) -> bool | None:
+    """Whether the picture under any names is a moment of the story; None when it could not be asked or answered oddly."""
+    answer = _ask(cfg, jpeg, PICTURE_PROMPT, PICTURE_SCHEMA)
+    if answer is None or answer.get("picture") not in PICTURES:
+        return None
+    return answer["picture"] == "scene"
+
+
+def _ask(cfg: Config, jpeg: bytes, prompt: str, schema: dict) -> dict | None:
     body = json.dumps(
         {
             "model": cfg.model,
@@ -177,7 +207,7 @@ def judge(cfg: Config, jpeg: bytes) -> tuple[str, bool] | None:
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": PROMPT},
+                        {"type": "text", "text": prompt},
                         {
                             "type": "image_url",
                             "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()},
@@ -187,7 +217,7 @@ def judge(cfg: Config, jpeg: bytes) -> tuple[str, bool] | None:
             ],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "frame", "strict": True, "schema": SCHEMA},
+                "json_schema": {"name": "frame", "strict": True, "schema": schema},
             },
         }
     ).encode()
@@ -197,8 +227,8 @@ def judge(cfg: Config, jpeg: bytes) -> tuple[str, bool] | None:
                 cfg.base_url + "/chat/completions", body, {"Content-Type": "application/json"}
             )
             answer = json.loads(_open(request, TIMEOUT_S)["choices"][0]["message"]["content"])
-            if answer["scene"] in SCENES and isinstance(answer["overlay_text"], bool):
-                return answer["scene"], answer["overlay_text"]
+            if isinstance(answer, dict) and all(key in answer for key in schema["required"]):
+                return answer
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             continue
     return None

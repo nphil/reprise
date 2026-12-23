@@ -43,6 +43,7 @@ CHAPTER_FIT = "chapter_fit"
 SEASON_ENDING = "season_ending"
 ENDING_PICTURES = "ending_pictures"
 ENDING_FILL = "ending_fill"
+STORY_INSIDE = "story_inside"
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,13 @@ CAPABILITIES: dict[str, Capability] = {
             "ending song starts and stops on, as two of your confirmed episodes of the season show it",
             False,
         ),
+        Capability(
+            STORY_INSIDE,
+            "Story scenes under Plex's credits skip",
+            "where Plex's credits skip shows scenes of the episode with names over them, asks you about it under To "
+            "approve; it never sends or changes anything by itself",
+            True,
+        ),
     )
 }
 
@@ -214,6 +222,9 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
         ENDING_FILL,
     ):
         return _edge_state(duration_ms, truth, would["span"], shown)
+    if name == STORY_INSIDE:
+        # ``would["span"]`` is Plex's skip: right when the owner's credits start well after it does
+        return AGREED if truth[0] - would["span"][0] > NEAR_MS else WRONG
     if name == POST_CREDITS:
         if would["final"]:
             return AGREED if _final(duration_ms, truth[1]) else SILENT

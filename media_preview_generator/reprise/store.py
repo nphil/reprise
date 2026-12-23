@@ -1261,14 +1261,15 @@ class RepriseStore:
     def save_story_under(self, media_version_id, start_ms, end_ms, duration_ms, *, story, basis, from_ms, seen, now):
         """Keep what the story check found for Plex's credits skip ``start_ms``-``end_ms``: whether it covers ``story``,
         what ``basis`` says so, where the story ``from_ms`` begins (None for a skip inside the episode) and how many of
-        the frames looked at (``seen``) showed it. A check made again starts open."""
+        the frames looked at (``seen``) showed it. A check made again starts open, unless the owner already answered to
+        leave Plex's skip as it is."""
         with self.transaction() as c:
             c.execute(
                 "INSERT INTO reprise_story_under (version_id,kind,start_ms,end_ms,duration_ms,story,basis,from_ms,seen,"
                 "checked_at,status) VALUES (?,'credits',?,?,?,?,?,?,?,?,'open') "
                 "ON CONFLICT(version_id,kind,start_ms,end_ms) DO UPDATE SET duration_ms=excluded.duration_ms,"
                 "story=excluded.story,basis=excluded.basis,from_ms=excluded.from_ms,seen=excluded.seen,"
-                "checked_at=excluded.checked_at,status='open'",
+                "checked_at=excluded.checked_at,status=CASE WHEN status='kept' THEN 'kept' ELSE 'open' END",
                 (media_version_id, start_ms, end_ms, duration_ms, 1 if story else 0, basis, from_ms, seen, now),
             )
 
