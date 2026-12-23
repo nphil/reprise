@@ -51,7 +51,7 @@ def make_app(tmp_path, monkeypatch):
 
 
 def create_account(client, **request):
-    data = {"username": "nitin", "password": PASSWORD, "confirm_password": PASSWORD}
+    data = {"username": "nphil", "password": PASSWORD, "confirm_password": PASSWORD}
     return client.post("/welcome", data=data, **request)
 
 
@@ -225,7 +225,7 @@ class TestANewInstall:
 
 
 class TestAnInstallThatAlreadyWorks:
-    """Nitin's install: an account from before the guide existed, Plex connected, libraries read, sending on."""
+    """Nphil's install: an account from before the guide existed, Plex connected, libraries read, sending on."""
 
     @pytest.fixture
     def established(self, make_app, tmp_path):

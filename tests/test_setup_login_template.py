@@ -199,13 +199,13 @@ class TestWelcomePage:
     def test_a_mismatch_shows_the_error_keeps_the_username_and_makes_no_account(self, app, tmp_path):
         response = app.test_client().post(
             "/welcome",
-            data={"username": "nitin", "password": "first-password-1", "confirm_password": "second-password-2"},
+            data={"username": "nphil", "password": "first-password-1", "confirm_password": "second-password-2"},
         )
         html = response.get_data(as_text=True)
 
         assert response.status_code == 400
         assert "don't match" in htmllib.unescape(html)
-        assert 'value="nitin"' in _input(html, "username")
+        assert 'value="nphil"' in _input(html, "username")
         assert "first-password-1" not in html
         assert not (tmp_path / "auth.json").exists()
 
@@ -214,7 +214,7 @@ class TestWelcomePage:
 
         response = client.post(
             "/welcome",
-            data={"username": "nitin", "password": "first-password-1", "confirm_password": "first-password-1"},
+            data={"username": "nphil", "password": "first-password-1", "confirm_password": "first-password-1"},
         )
 
         assert response.status_code == 302
@@ -226,7 +226,7 @@ class TestWelcomePage:
 
         response = client.post(
             "/welcome",
-            data={"username": "nitin", "password": "first-password-1", "confirm_password": "first-password-1"},
+            data={"username": "nphil", "password": "first-password-1", "confirm_password": "first-password-1"},
         )
 
         assert response.status_code == 400
