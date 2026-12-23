@@ -283,7 +283,7 @@ def _changes(seen: vm.Frames, at_ms: int, duration_ms: int) -> bool:
     start or stop. At either end of the file there is nothing to compare."""
     if at_ms < BESIDE_MS or at_ms + BESIDE_MS > duration_ms or len(seen) == 0:
         return True
-    a, b = (int(np.abs(seen.t - t).argmin()) for t in (at_ms - BESIDE_MS, at_ms + BESIDE_MS))
+    a, b = (int(np.argmin(np.abs(seen.t - t))) for t in (at_ms - BESIDE_MS, at_ms + BESIDE_MS))
     if seen.flat[a] or seen.flat[b]:
         return True
     return float(seen.unit[a] @ seen.unit[b]) <= HELD_SHAPE or abs(float(seen.mean[a] - seen.mean[b])) >= HELD_MEAN
@@ -320,11 +320,11 @@ def _exact(opening: Opening, other: Opening, pictures: Pictures, start_ms: int, 
         if len(pick) == 0 or _shows(theirs) or cut is None:
             return None
         end = cut
-    start = _settled(head_seen, max(0, start_ms + head), 1, duration_ms)
-    end = _settled(tail_seen, min(end, duration_ms), -1, duration_ms)
-    if start is None or end is None:
+    first = _settled(head_seen, max(0, start_ms + head), 1, duration_ms)
+    last = _settled(tail_seen, min(end, duration_ms), -1, duration_ms)
+    if first is None or last is None:
         return None
-    return Found(start, end)
+    return Found(first, last)
 
 
 def find(
