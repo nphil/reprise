@@ -41,6 +41,7 @@ LOGIC = "cross-check-4"  # changes whenever the rules below do: episodes are loo
 
 CHAPTER, ONLINE, VISION, PLEX = "chapter", "online", "vision", "plex"
 PATTERN = "pattern"  # what the owner's confirmed episodes of the show have in common (see ``showpattern``): it only backs a reading
+PICTURES = "pictures"  # the season's ending song, found by its pictures: only ever a skip where nothing else has one
 RANK = {CHAPTER: 0, ONLINE: 1, VISION: 2, PLEX: 3, PATTERN: 4}  # whose edges a span takes when several agree
 HABIT_NAME = "Your confirmed episodes"
 

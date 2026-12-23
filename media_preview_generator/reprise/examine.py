@@ -47,6 +47,7 @@ from .shadow import (
     AUDIT,
     BOUNDARY,
     CHAPTER_FIT,
+    ENDING_FILL,
     ENDING_PICTURES,
     ESCALATE,
     POST_CREDITS,
@@ -430,13 +431,33 @@ def findings(
 # ── acting on what was found ────────────────────────────────────────────────────────────────────────────────────
 
 
-def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration_ms: int) -> tuple[dict, list[dict]]:
+def _nothing_fills(kind: str, span: Sequence[int]) -> bool:
+    return False
+
+
+def apply(
+    picks: dict,
+    rows: list[dict],
+    acting: Callable[[str], bool],
+    duration_ms: int,
+    fillable: Callable[[str, Sequence[int]], bool] = _nothing_fills,
+) -> tuple[dict, list[dict]]:
     """The cross-check's ``picks`` changed by the abilities that are on, from the rows written down for this episode.
     A row only counts while the pick is still the span it was written for (within a second): when the rules or the
-    sources moved it since, the row is stale and ignored. Every change is a plain note on the pick. Returns the new
-    picks and the rows that changed something."""
+    sources moved it since, the row is stale and ignored. The missing-ending ability is the one that makes a pick: only
+    where there is none, and only while ``fillable(kind, span)`` says nothing speaks against it. Every change is a plain
+    note on the pick. Returns the new picks and the rows that changed something."""
     out, used = dict(picks), []
     for row in rows:
+        if row["name"] == ENDING_FILL:
+            kind, span = row["kind"], row["would"]["span"]
+            if row["claim"] and acting(ENDING_FILL) and kind not in picks and fillable(kind, span):
+                source = consensus.Source(consensus.PICTURES, "Ending song", *span)
+                out[kind] = consensus.Pick(
+                    kind, *span, _final(duration_ms, span[1]), True, (source,), False, (), (NOTE_PICTURES,)
+                )
+                used.append(row)
+            continue
         base = picks.get(row["kind"])
         if base is None or not row["claim"] and row["name"] != ESCALATE or not acting(row["name"]):
             continue
@@ -519,11 +540,17 @@ class SelfReliance:
 
     # what the cross-check reads
 
-    def apply(self, version_id: str, picks: dict, duration_ms: int) -> dict:
+    def apply(
+        self,
+        version_id: str,
+        picks: dict,
+        duration_ms: int,
+        fillable: Callable[[str, Sequence[int]], bool] = _nothing_fills,
+    ) -> dict:
         """``picks`` changed by the abilities that are on (see ``apply``); unchanged while none is."""
         if not any(self.record.acting(name) for name in shadow.CAPABILITIES):
             return picks
-        out, used = apply(picks, self.record.rows_of(version_id), self.record.acting, duration_ms)
+        out, used = apply(picks, self.record.rows_of(version_id), self.record.acting, duration_ms, fillable)
         for row in used:
             self.record.mark_acted(row["name"], version_id, row["kind"])
         return out
@@ -567,6 +594,7 @@ class SelfReliance:
             if version_id is not None:
                 self.look(version_id, now)
             self.watch_pictures(now)
+            self.fill_next()
         finally:
             self._lock.release()
 
@@ -671,10 +699,12 @@ class SelfReliance:
         self.state.put("ending_watch", stamp)
 
     def watch_pictures(self, now: float) -> bool:
-        """One more episode for the ending-pictures ability (``endingpictures``): of a season with two or more
-        owner-confirmed endings, analysed or not, the owner-answered ones first (their record settles at once). It has
-        its own list of what it has looked at, because a season's answers arrive long after its episodes were looked
-        at: an episode is looked at again when the confirmed episodes nearest to it change. Returns whether one was."""
+        """One more episode for the two ending-pictures abilities (``endingpictures``): of a season with two or more
+        owner-confirmed endings, analysed or not, the owner-answered ones first (their record settles at once). What is
+        found is written down under the one it belongs to: correcting a skip Reprise has, or filling a missing one (see
+        ``_standing``). It has its own list of what it has looked at, because a season's answers arrive long after its
+        episodes were looked at: an episode is looked at again when the confirmed episodes nearest to it change, or when
+        it has been analysed since. Returns whether one was."""
         due = self._pictures_due(now)
         if due is None:
             return False
@@ -695,9 +725,11 @@ class SelfReliance:
                 found.actual,
                 claim=found.claim,
             )
-            if self.record.acting(ENDING_PICTURES):
+            if found.name == ENDING_PICTURES and self.record.acting(ENDING_PICTURES):
                 self._second_look(version_id)
-        self.record.drop_unacted(ENDING_PICTURES, {version_id}, {(version_id, "credits")} if found else set())
+        for name in (ENDING_PICTURES, ENDING_FILL):
+            keep = {(version_id, "credits")} if found is not None and found.name == name else set()
+            self.record.drop_unacted(name, {version_id}, keep)
         done = self.state.get("ending_pictures") or {}
         done[version_id] = stamp
         self.state.put("ending_pictures", done)
@@ -721,6 +753,7 @@ class SelfReliance:
             return None
         done = self.state.get("ending_pictures") or {}
         answered = {row[0] for rows in confirmed.values() for row in rows}
+        analysed = store.analysed_ids()
         listed = sorted(store.catalogue(), key=lambda row: row["version_id"] not in answered)
         for row in listed:
             meta, version_id = row["metadata"], row["version_id"]
@@ -734,7 +767,8 @@ class SelfReliance:
             if len(refs) < 2:
                 continue
             refs = [r[:4] for r in refs]
-            stamp = hashlib.sha1(json.dumps([endingpictures.LOGIC, refs]).encode()).hexdigest()[:12]
+            stamp = hashlib.sha1(json.dumps([endingpictures.LOGIC, refs, version_id in analysed]).encode())
+            stamp = stamp.hexdigest()[:12]
             if done.get(version_id) != stamp:
                 return version_id, refs, stamp
         return None
@@ -751,13 +785,11 @@ class SelfReliance:
         span = endingpictures.propose(songs, keys, eyes.pictures, duration)
         if span is None:
             return None
-        return Finding(
-            ENDING_PICTURES,
-            "credits",
-            {"span": [span.start_ms, span.end_ms]},
-            self._credits_answer(version_id),
-            True,
-        )
+        standing = self._standing(version_id, span)
+        if standing is None:
+            return None
+        name, actual = standing
+        return Finding(name, "credits", {"span": [span.start_ms, span.end_ms]}, actual, True)
 
     def _song(self, ref: tuple, cfg: localvision.Config) -> endingpictures.Song | None:
         """The song of one confirmed ending ``(version_id, start, end, duration)``, read once while it is kept."""
@@ -775,16 +807,52 @@ class SelfReliance:
             self._songs.popitem(last=False)
         return song
 
-    def _credits_answer(self, version_id: str) -> dict | None:
-        """What Reprise would do about this episode's credits without the ability, when it has anything to say."""
+    def _standing(self, version_id: str, span: Sequence[int]) -> tuple[str, dict | None] | None:
+        """Which of the two ending-pictures abilities an ending found at ``span`` belongs to, and what Reprise says
+        without it: ``(ENDING_PICTURES, its answer)`` where the cross-check has a skip to correct, ``(ENDING_FILL, None)``
+        where it has none and may take this one, None otherwise (``replay.standing``: Plex has a marker of its own, or
+        another source speaks against it)."""
         from .learning import build_case
 
         case = build_case(self.service, version_id, need_truth=False)
         if case is None:
             return None
         learner = getattr(self.service, "learner", None)
-        answer = replay.decide_case(case, learner.lessons(case.show) if learner else ()).get("credits")
-        return {"span": answer.span(), "how": answer.how} if answer is not None else None
+        lessons = learner.lessons(case.show) if learner else ()
+        standing = replay.standing(case, "credits", span, lessons)
+        if standing == "fills":
+            return ENDING_FILL, None
+        if standing is None:
+            return None
+        answer = replay.decide_case(case, lessons).get("credits")
+        return ENDING_PICTURES, {"span": answer.span(), "how": answer.how} if answer is not None else None
+
+    def fill_next(self) -> None:
+        """One more missing ending, while that ability is on: the second look that puts it in front of the senders, or,
+        for an episode with no usable analysis, that analysis (nothing is sent by itself without one; the cross-check at
+        its end takes the skip in). Those written down while the ability only watched come too. Each is asked for once."""
+        if not self.record.acting(ENDING_FILL):
+            return
+        store = self.service.store
+        asked = self.state.get("ending_fill_asked") or {}
+        for version_id, span in self.record.waiting_to_act(ENDING_FILL):
+            if asked.get(version_id) == span:
+                continue
+            asked[version_id] = span
+            self.state.put("ending_fill_asked", asked)
+            with store.marker_store._reading() as conn:
+                answered = "credits" in truthcases.truth_of(conn, version_id)
+            if answered or "credits" in store.no_skip([version_id]).get(version_id, ()):
+                continue  # the owner has spoken
+            result = store.get_result(version_id)
+            if result is not None and result.analysis_status == "complete" and result.freshness == "current":
+                self._second_look(version_id)
+                return
+            try:
+                self.service.queue_episode_analysis(version_id)
+            except Exception as exc:
+                logger.warning("An episode could not be queued for its analysis: {}", type(exc).__name__)
+            return
 
     def _pattern_notices(self, cases: Sequence[replay.Case]) -> None:
         """One notice when a show's pattern the ability was using stops holding (the confirmed episodes stopped agreeing).

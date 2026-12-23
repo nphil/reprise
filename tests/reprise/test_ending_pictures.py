@@ -188,6 +188,9 @@ class Files:
     def get_media(self, version_id):
         return type("Media", (), {"canonical_path": version_id, "duration_ms": DUR})()
 
+    def analysed_ids(self):
+        return []
+
 
 class Record:
     def __init__(self):
@@ -199,11 +202,23 @@ class Record:
     def drop_unacted(self, name, versions, keep):
         pass
 
+    def waiting_to_act(self, name):
+        return []
+
     def acting(self, name):
         return self.on
 
 
-def test_the_pass_writes_down_what_it_would_skip_looks_once_and_changes_nothing(monkeypatch):
+@pytest.mark.parametrize(
+    ("standing", "written"),
+    [
+        ((shadow.ENDING_PICTURES, None), shadow.ENDING_PICTURES),
+        ((shadow.ENDING_FILL, None), shadow.ENDING_FILL),
+        (None, None),
+    ],
+    ids=["a skip to correct", "a missing skip", "neither"],
+)
+def test_the_pass_writes_down_what_it_would_skip_looks_once_and_changes_nothing(monkeypatch, standing, written):
     files, record, state = Files(), Record(), {}
     reliance = examine.SelfReliance(
         type("Service", (), {"store": files})(),
@@ -211,12 +226,15 @@ def test_the_pass_writes_down_what_it_would_skip_looks_once_and_changes_nothing(
         record,
         make_eyes=lambda path, cfg: files.episodes[path],
     )
-    monkeypatch.setattr(reliance, "_credits_answer", lambda version_id: None)
+    monkeypatch.setattr(reliance, "_standing", lambda version_id, span: standing)
     monkeypatch.setattr(reliance, "_second_look", lambda version_id: pytest.fail("watching only"))
     while reliance.watch_pictures(1.0):
         pass
+    if written is None:
+        assert record.rows == []
+        return
     # the confirmed episodes have only one other to learn from, so nothing is said about them
     ((name, version_id, kind, would, claim),) = record.rows
-    assert (name, version_id, kind, claim) == (shadow.ENDING_PICTURES, "c", "credits", True)
+    assert (name, version_id, kind, claim) == (written, "c", "credits", True)
     assert abs(would["span"][0] - 1_122_000) <= 500 and abs(would["span"][1] - (1_122_000 + SONG_MS)) <= 500
-    assert not shadow.CAPABILITIES[shadow.ENDING_PICTURES].model
+    assert not shadow.CAPABILITIES[written].model

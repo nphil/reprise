@@ -22,7 +22,7 @@ import numpy as np
 
 from . import visionmatch as vm
 
-LOGIC = "ending-pictures-1"  # change it when the rules change: episodes are then looked at again
+LOGIC = "ending-pictures-2"  # change it when the rules change: episodes are then looked at again
 MIN_SONG_MS, MAX_SONG_MS = 60_000, 150_000
 PAD_MS = 4_000  # pictures kept either side of a reference's song
 SCAN_MS = 7 * 60_000  # the last part of a file looked at sparsely (never past its middle)

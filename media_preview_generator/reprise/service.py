@@ -1528,6 +1528,18 @@ class RepriseService:
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
 
+    def queue_episode_analysis(self, media_version_id):
+        """Queue the ordinary analysis of one episode, at the low priority of Reprise's own other work, unless its file
+        is already waiting for one."""
+        version = self.store.get_media(media_version_id)
+        bindings = self._bindings(media_version_id) if version else []
+        if not bindings or os.path.realpath(version.canonical_path) in self.queued_candidate_paths():
+            return
+        _, server_id, meta = bindings[0]
+        self.enqueue_library_analysis(
+            server_id, meta["library_id"], candidate_paths=[version.canonical_path], trigger="autopilot"
+        )
+
     def queued_candidate_paths(self):
         """The files already waiting in, or being read by, a library analysis that names its files: a new look at the
         library does not queue them a second time."""
@@ -2262,14 +2274,35 @@ class RepriseService:
             if self.selfreliance
             else None,
         )
+        if self.selfreliance is not None:
+            from .replay import fillable
+
+            # the newer abilities that are on (see ``shadow``); one may make a pick where there is none, so it is told
+            # what else speaks of the kind, and nothing where the owner took Plex's skip out of the episode
+            picks = self.selfreliance.apply(
+                version.id,
+                picks,
+                duration,
+                fillable=lambda kind, span: (
+                    kind not in self.store.no_skip([version.id]).get(version.id, ())
+                    and fillable(
+                        kind,
+                        span,
+                        duration,
+                        layout,
+                        plex,
+                        (online_windows or {}).get(version.id, ()),
+                        draft.ranges,
+                        draft.evidence,
+                    )
+                ),
+            )
         if learner:
             for kind in learner.paused(show):
                 if kind in picks and picks[kind].sure:
                     picks[kind] = replace(picks[kind], sure=False, notes=(*picks[kind].notes, consensus.PAUSED_NOTE))
         if self.selfreliance is not None:
-            # the newer abilities that are on (see ``shadow``), then what the show's pattern backed is written down
-            picks = self.selfreliance.apply(version.id, picks, duration)
-            self.selfreliance.used_patterns(version.id, picks)
+            self.selfreliance.used_patterns(version.id, picks)  # what the show's pattern backed is written down
         return picks, kinds, stories
 
     def _cross_checked(self, draft, version, bindings, ffmpeg_path, online_windows, known=()):
