@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed: a missing ending found while its check was on was never taken up.** It was marked as already done the moment it was found, so an episode Reprise had not analyzed yet was never analyzed and got no skip.
 - **The two exact-opening checks can now do it by themselves.** Once one has 30 checked openings over 7 days with nothing wrong and you turn it on, a new episode gets the exact opening without you approving anything: it takes the place of Plex's, or fills the gap, and goes out in the same send as the credits. Your own answers and "no skip here" always win, a Plex skip that changed is left alone, and every send can be undone. While they only watch, nothing changes.
 - **Fixed: false "lookup failed" lines in the log.** Looking back at an episode asks no online database on purpose, yet each such look logged a failed lookup, about 150 lines an hour. It now says nothing; a database that really fails still shows.
 - **New watching-only checks: "Exact opening, from the season" and "Missing opening, from the season".** Plex's openings often start and stop a few seconds off. Where two of your confirmed openings of a season match an episode by sound, these checks work out the exact start and end from the pictures, for an episode Plex already marks and for one with no opening at all. They only write down what they find and change nothing.

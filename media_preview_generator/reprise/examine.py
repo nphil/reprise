@@ -815,6 +815,7 @@ class SelfReliance:
                 found.would,
                 found.actual,
                 claim=found.claim,
+                acted=False,
             )
             if found.name == ENDING_PICTURES and self.record.acting(ENDING_PICTURES):
                 self._second_look(version_id)

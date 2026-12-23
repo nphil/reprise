@@ -318,7 +318,8 @@ class Record:
     def __init__(self):
         self.rows, self.on = [], False
 
-    def record(self, name, version_id, kind, logic, would, actual, *, claim):
+    def record(self, name, version_id, kind, logic, would, actual, *, claim, acted):
+        assert acted is False  # written down here, acted on only once it changes a pick
         self.rows.append((name, version_id, kind, would, claim))
 
     def drop_unacted(self, name, versions, keep):
