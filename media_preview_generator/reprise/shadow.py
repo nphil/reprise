@@ -41,6 +41,7 @@ ESCALATE = "escalate"
 SHOW_PATTERN = "show_pattern"
 CHAPTER_FIT = "chapter_fit"
 SEASON_ENDING = "season_ending"
+ENDING_PICTURES = "ending_pictures"
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,13 @@ CAPABILITIES: dict[str, Capability] = {
             "your confirmed episodes of the season put the ending, if the other sources and the picture agree",
             True,
         ),
+        Capability(
+            ENDING_PICTURES,
+            "Whole ending, from its first and last picture",
+            "finds the season's ending song in an episode by the pictures it starts and stops on, as two of your "
+            "confirmed episodes of the season show it",
+            False,
+        ),
     )
 }
 
@@ -187,7 +195,7 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     """How one written-down decision of ability ``name`` compares with the owner's answer ``truth`` (``[start, end]`` of
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
-    if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT, SEASON_ENDING):
+    if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == POST_CREDITS:
         if would["final"]:
