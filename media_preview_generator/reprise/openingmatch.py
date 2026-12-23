@@ -8,7 +8,7 @@ set to its pictures:
 * A reference (one confirmed opening) counts for an episode only when nearly all of it sounds alike at one place there,
   with no unlike stretch anywhere in it, its first and last second included. That catches a shorter version, another
   opening and story that only shares the background music.
-* Two references must put both edges at the same place.
+* Those that match must start at one place, and two must put the end at the same one.
 * The answer is the nearest reference's own start and end, moved by the lag, then set to the picture: a detailed picture
   just inside each edge must show what the reference shows there. Pictures are compared by shape, never brightness.
   Only the end may differ, on a title card that differs between the references too, and then only at a hard cut.
@@ -51,9 +51,8 @@ SHAPE = 0.88  # correlation of two thumbnails above this is the same picture
 EDGE_READ_MS = 8_000  # pictures read inside each edge ...
 OUT_READ_MS = 1_000  # ... and this much outside it
 NEAR_EDGE_MS = 6_000  # a detailed picture must lie this close inside an edge
-JUDGED = 4  # detailed pictures nearest an edge that must show the same ...
-JUDGED_SHARE = 0.75  # ... this share of them
-SCORED = 8  # detailed pictures that place the edge
+JUDGED = 8  # detailed pictures nearest an edge: they place it, and ...
+JUDGED_SHARE = 0.5  # ... at least this share of them must show the same
 SEARCH_MS = 375  # an edge may sit this far (in picture steps) from where the sound puts it
 BETTER = 0.1  # the picture moves an edge only when clearly better than leaving it
 CUT_MS = 400  # a hard cut this close to the end stands in for a title card
@@ -232,7 +231,7 @@ def _judged(ref: vm.Frames, skip_ms: int, length_ms: int, head: bool) -> np.ndar
     depth = (ref.t - edge) * (1 if head else -1)
     inside = (depth >= (0 if head else 1)) & (depth <= NEAR_EDGE_MS) & ~ref.flat
     at = np.flatnonzero(inside)
-    return at[np.argsort(depth[at], kind="stable")][:SCORED]
+    return at[np.argsort(depth[at], kind="stable")][:JUDGED]
 
 
 def _beside(ref: vm.Frames, pick: np.ndarray, seen: vm.Frames, start_ms: int, slack: int = 1) -> np.ndarray:
@@ -247,8 +246,7 @@ def _beside(ref: vm.Frames, pick: np.ndarray, seen: vm.Frames, start_ms: int, sl
 
 
 def _shows(similar: np.ndarray) -> bool:
-    judged = similar[:JUDGED]
-    return bool(len(judged) and (judged >= SHAPE).mean() >= JUDGED_SHARE)
+    return bool(len(similar) and (similar >= SHAPE).mean() >= JUDGED_SHARE)
 
 
 def _place(ref: vm.Frames, pick: np.ndarray, seen: vm.Frames, start_ms: int) -> int | None:
@@ -294,7 +292,7 @@ def _exact(
     if tail is not None:
         end = end_ms + tail
     else:
-        theirs = _beside(opening.tail, pick[:JUDGED], other.tail, other.length_ms - opening.length_ms)
+        theirs = _beside(opening.tail, pick, other.tail, other.length_ms - opening.length_ms)
         cut = _cut_at(tail_seen, end_ms)
         if len(pick) == 0 or _shows(theirs) or cut is None:
             return None
@@ -309,9 +307,9 @@ def find(
     look: tuple[int, int],
     duration_ms: int,
 ) -> Found | None:
-    """The opening of an episode from the season's ``openings`` (nearest episodes first, read only as far as needed),
-    looked for in ``look`` (see ``window``). None unless two of them put both edges at one place and no other one that
-    matched says otherwise, and the pictures bear it out."""
+    """The opening of an episode from the season's ``openings`` (nearest episodes first), looked for in ``look`` (see
+    ``window``). Every one that matches by sound must start at the same place; the end is the one most of them agree on
+    (the earlier one on a tie), and it takes two. None otherwise, or when the pictures do not bear it out."""
     lo, hi = look
     heard: np.ndarray | None = None
     matched: list[tuple[Opening, int]] = []  # references that matched, and where their opening starts here (ms)
@@ -320,20 +318,14 @@ def find(
             heard = features(sound(lo, hi))
         lead = LEAD_MS // STEP_MS if lo == 0 else 0
         offset = locate(opening.sound, heard, lead) if len(heard) >= ALIKE_FRAMES else None
-        if offset is None:
-            continue
-        start = lo + offset
-        agreeing = [
-            one
-            for one, at in matched
-            if abs(at - start) <= SAME_SPAN_MS
-            and abs(at + one.length_ms - start - opening.length_ms) <= SAME_SPAN_MS
-        ]
-        matched.append((opening, start))
-        if not agreeing:
-            continue
-        if len(agreeing) != len(matched) - 1:
-            return None  # another reference that matched puts it elsewhere
-        nearest, at = matched[0]
-        return _exact(nearest, opening, pictures, at, duration_ms)
-    return None
+        if offset is not None:
+            matched.append((opening, lo + offset))
+    if len(matched) < 2 or any(abs(at - matched[0][1]) > SAME_SPAN_MS for _, at in matched):
+        return None
+    ends = [at + opening.length_ms for opening, at in matched]
+    groups = [[i] + [k for k, end in enumerate(ends) if k != i and abs(end - ends[i]) <= SAME_SPAN_MS] for i in range(len(ends))]
+    agreed = max(groups, key=lambda group: (len(group), -ends[group[0]]))
+    if len(agreed) < 2:
+        return None  # no two of them put the end at one place
+    (nearest, at), (other, _) = matched[agreed[0]], matched[agreed[1]]
+    return _exact(nearest, other, pictures, at, duration_ms)
