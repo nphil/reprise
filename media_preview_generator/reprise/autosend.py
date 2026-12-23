@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from loguru import logger
@@ -246,6 +247,8 @@ class AutoSender:
     """Looks at the episodes whose analysis changed and sends the sure ones, one at a time."""
 
     TABLE = _ATTEMPTS_TABLE  # where this sender writes down what it decided (a fixed name, never request data)
+    # ``(version id, now)``: True while the episode has to wait for its next picks (``SelfReliance.before_send``).
+    before_send: Callable[[str, float], bool] | None = None
 
     def __init__(
         self,
@@ -374,6 +377,9 @@ class AutoSender:
         for held in (publisher.automatic_hold(v) for v in (version_id, *copies)):
             if held:  # one change was sent for all the copies together: any copy's history holds them all
                 return self._decline(version_id, revision, held, now)
+        # One change is sent for all the copies together, so all of them are brought up to date first.
+        if self.before_send and any([self.before_send(v, now) for v in (version_id, *copies)]):
+            return "waiting"
         return result, bindings, meta
 
     def _deferred(self, result):

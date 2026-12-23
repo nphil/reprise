@@ -18,8 +18,9 @@ import statistics
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 
 from loguru import logger
 
@@ -80,6 +81,7 @@ NOTE_STORY = "The story carries on after the credits, so the skip stops where it
 NOTE_CHAPTER = "The opening or ending is the whole chapter: the other sources and your confirmed episodes agree."
 NOTE_ENDING = "The whole ending, from where your confirmed episodes of the season put it: the other sources agree."
 NOTE_PICTURES = "The whole ending, found by the pictures the season's ending song starts and stops on."
+NOTE_OPENING = "Set to the exact opening, as in two of your confirmed episodes of the season"
 NOTE_PREVIEW = "The next-episode preview after the song is skipped too, as in your confirmed episodes."
 NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
 NOTE_LONG = "Needs your look: this ending is much longer than the ones you approved for this season."
@@ -94,7 +96,26 @@ LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
 # What an ability that is on does to a pick, in this order: an edge is moved, the whole opening or ending takes its place
 # (and then runs on through the preview), and what keeps story in or sends the pick to Review has the last word,
 # whichever was written down first.
-APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, ENDING_FILL, PREVIEW_TAIL, POST_CREDITS, ESCALATE)
+APPLY_ORDER = (
+    BOUNDARY,
+    CHAPTER_FIT,
+    SEASON_ENDING,
+    ENDING_PICTURES,
+    ENDING_FILL,
+    OPENING_MATCH,
+    OPENING_FILL,
+    PREVIEW_TAIL,
+    POST_CREDITS,
+    ESCALATE,
+)
+OPENINGS = (OPENING_MATCH, OPENING_FILL)
+# Abilities whose findings written down while they only watched are acted on once they are on, one episode a pass:
+# (ability, kind, where what was already asked for is remembered).
+ACT_LATER = (
+    (ENDING_FILL, "credits", "ending_fill_asked"),
+    (OPENING_FILL, "intro", "opening_fill_asked"),
+    (OPENING_MATCH, "intro", "opening_match_asked"),
+)
 SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
 SONGS_KEPT = 12  # of their songs kept in memory (under 5 MB each)
 OPENING_REFS = 6  # confirmed episodes of the season (nearest first) its opening is compared with
@@ -457,28 +478,45 @@ def _nothing_fills(kind: str, span: Sequence[int]) -> bool:
     return False
 
 
+def _from_pictures(kind: str, span: Sequence[int], duration_ms: int, label: str, note: str) -> consensus.Pick:
+    """A sure skip that rests on what an ability read from the episode itself."""
+    start, end = span
+    source = consensus.Source(consensus.PICTURES, label, start, end)
+    return consensus.Pick(kind, start, end, _final(duration_ms, end), True, (source,), False, (), (note,))
+
+
 def apply(
     picks: dict,
     rows: list[dict],
     acting: Callable[[str], bool],
     duration_ms: int,
     fillable: Callable[[str, Sequence[int]], bool] = _nothing_fills,
+    plex: Mapping[str, Sequence[Sequence[int]]] = MappingProxyType({}),
+    spoken: Collection[str] = (),
 ) -> tuple[dict, list[dict]]:
     """The cross-check's ``picks`` changed by the abilities that are on, from the rows written down for this episode.
     A row only counts while the pick is still the span it was written for (within a second): when the rules or the
-    sources moved it since, the row is stale and ignored. The missing-ending ability is the one that makes a pick: only
-    where there is none, and only while ``fillable(kind, span)`` says nothing speaks against it. Every change is a plain
-    note on the pick. Returns the new picks and the rows that changed something."""
+    sources moved it since, the row is stale and ignored. Two kinds of row make a pick where Reprise has none: a missing
+    ending or opening, only while ``fillable(kind, span)`` says nothing speaks against it, and an exact opening next to
+    Plex's, only while Plex's marker of that kind (``plex``: kind to its spans) is still the one that was looked at. No
+    opening is touched for a kind in ``spoken``: the owner has answered it or said it gets no skip. Every change is a
+    plain note on the pick. Returns the new picks and the rows that changed something."""
     out, used = dict(picks), []
     for row in sorted((r for r in rows if r["name"] in APPLY_ORDER), key=lambda r: APPLY_ORDER.index(r["name"])):
-        if row["name"] == ENDING_FILL:
-            kind, span = row["kind"], row["would"]["span"]
-            if row["claim"] and acting(ENDING_FILL) and kind not in picks and fillable(kind, span):
-                start, end = span
-                source = consensus.Source(consensus.PICTURES, "Ending song", start, end)
-                out[kind] = consensus.Pick(
-                    kind, start, end, _final(duration_ms, end), True, (source,), False, (), (NOTE_PICTURES,)
-                )
+        name, kind = row["name"], row["kind"]
+        if name in OPENINGS and kind in spoken:
+            continue
+        if name in (ENDING_FILL, OPENING_FILL):
+            span = row["would"]["span"]
+            if row["claim"] and acting(name) and kind not in picks and fillable(kind, span):
+                label, note = ("Ending song", NOTE_PICTURES) if name == ENDING_FILL else ("Opening", NOTE_OPENING)
+                out[kind] = _from_pictures(kind, span, duration_ms, label, note)
+                used.append(row)
+            continue
+        if name == OPENING_MATCH and (row["actual"] or {}).get("how") == "plex":
+            unchanged = list(plex.get(kind, ())) == [row["actual"]["span"]]
+            if row["claim"] and acting(name) and unchanged and not (kind in picks and picks[kind].sure):
+                out[kind] = _from_pictures(kind, row["would"]["span"], duration_ms, "Opening", NOTE_OPENING)
                 used.append(row)
             continue
         base = picks.get(row["kind"])
@@ -496,7 +534,7 @@ def apply(
             out[row["kind"]] = replace(
                 pick, end_ms=would["end_ms"], final=False, sure=False, notes=(*pick.notes, NOTE_STORY)
             )
-        elif row["name"] in (CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES):
+        elif row["name"] in (CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, OPENING_MATCH):
             out[row["kind"]] = replace(
                 pick,
                 start_ms=would["span"][0],
@@ -505,9 +543,12 @@ def apply(
                 final=_final(duration_ms, would["span"][1]),
                 notes=(
                     *pick.notes,
-                    {CHAPTER_FIT: NOTE_CHAPTER, SEASON_ENDING: NOTE_ENDING, ENDING_PICTURES: NOTE_PICTURES}[
-                        row["name"]
-                    ],
+                    {
+                        CHAPTER_FIT: NOTE_CHAPTER,
+                        SEASON_ENDING: NOTE_ENDING,
+                        ENDING_PICTURES: NOTE_PICTURES,
+                        OPENING_MATCH: NOTE_OPENING,
+                    }[row["name"]],
                 ),
             )
         elif row["name"] == PREVIEW_TAIL:  # the end only: it never makes a pick sure
@@ -564,6 +605,7 @@ class SelfReliance:
         self._pictures_later: dict[str, float] = {}
         self._openings: OrderedDict[tuple[str, int, int], openingmatch.Opening | None] = OrderedDict()
         self._openings_later: dict[str, float] = {}
+        self._cases: dict[str, tuple[int, tuple[int, int, int] | None]] = {}  # saved cases already parsed
         self._tails: OrderedDict[str, vm.Frames] = OrderedDict()
         self._previews_later: dict[str, float] = {}
         self._story_looked = 0.0
@@ -576,14 +618,24 @@ class SelfReliance:
         picks: dict,
         duration_ms: int,
         fillable: Callable[[str, Sequence[int]], bool] = _nothing_fills,
+        plex: Mapping[str, Sequence[Sequence[int]]] = MappingProxyType({}),
     ) -> dict:
         """``picks`` changed by the abilities that are on (see ``apply``); unchanged while none is."""
         if not any(self.record.acting(name) for name in shadow.CAPABILITIES):
             return picks
-        out, used = apply(picks, self.record.rows_of(version_id), self.record.acting, duration_ms, fillable)
+        rows = self.record.rows_of(version_id)
+        spoken = self._spoken(version_id) if any(row["name"] in OPENINGS for row in rows) else ()
+        out, used = apply(picks, rows, self.record.acting, duration_ms, fillable, plex, spoken)
         for row in used:
             self.record.mark_acted(row["name"], version_id, row["kind"])
         return out
+
+    def _spoken(self, version_id: str) -> set[str]:
+        """The kinds of this episode the owner has answered or said get no skip."""
+        store = self.service.store
+        with store.marker_store._reading() as conn:
+            answered = set(truthcases.truth_of(conn, version_id))
+        return answered | set(store.no_skip([version_id]).get(version_id, ()))
 
     def habits(self, version_id: str, show: str, season: int, duration_ms: int) -> dict:
         """``{kind: consensus.Habit}``: where the show's pattern puts each kind for this file, while the show pattern
@@ -763,6 +815,7 @@ class SelfReliance:
                 found.would,
                 found.actual,
                 claim=found.claim,
+                acted=False,
             )
             if found.name == ENDING_PICTURES and self.record.acting(ENDING_PICTURES):
                 self._second_look(version_id)
@@ -774,22 +827,35 @@ class SelfReliance:
         self.state.put("ending_pictures", done)
         return True
 
+    def _confirmed(self, kind: str, make: Callable) -> dict[tuple[str, int], list]:
+        """The owner's answers of ``kind`` as ``make(version_id, start, end, duration, episode)``, by show and season,
+        for the seasons that hold two or more. Both picture-reading abilities ask every pass, so each saved case is
+        parsed once and kept until it changes (3,900 cases take about 0.2 s to parse)."""
+        found: dict[tuple[str, int], list] = {}
+        for version_id, show, truth, _, data in self.service.store.truth_cases():
+            span = truth.get(kind)
+            if not span:
+                continue
+            mark = hash(data)
+            kept = self._cases.get(version_id)
+            if kept is None or kept[0] != mark:
+                case = json.loads(data)
+                episode = None
+                if not case.get("movie"):
+                    episode = (case["season"], int(case["duration_ms"]), case["episode"] or 0)
+                kept = self._cases[version_id] = (mark, episode)
+            if kept[1] is None:
+                continue
+            season, duration_ms, number = kept[1]
+            found.setdefault((show, season), []).append(
+                make(version_id, int(span[0]), int(span[1]), duration_ms, number)
+            )
+        return {key: rows for key, rows in found.items() if len(rows) >= 2}
+
     def _pictures_due(self, now: float) -> tuple[str, list[tuple], str] | None:
         """``(episode, its season's nearest confirmed endings as (version_id, start, end, duration), stamp)``."""
         store = self.service.store
-        confirmed: dict[tuple[str, int], list[endingpictures.Confirmed]] = {}
-        for version_id, show, truth, _, data in store.truth_cases():
-            span = truth.get("credits")
-            if not span:
-                continue
-            case = json.loads(data)
-            if not case.get("movie"):
-                confirmed.setdefault((show, case["season"]), []).append(
-                    endingpictures.Confirmed(
-                        version_id, int(span[0]), int(span[1]), int(case["duration_ms"]), case["episode"] or 0
-                    )
-                )
-        confirmed = {key: rows for key, rows in confirmed.items() if len(rows) >= 2}
+        confirmed = self._confirmed("credits", endingpictures.Confirmed)
         if not confirmed:
             return None
         done = self.state.get("ending_pictures") or {}
@@ -847,53 +913,100 @@ class SelfReliance:
     def watch_openings(self, now: float) -> bool:
         """One more episode for the two opening abilities (``openingmatch``), the way ``watch_pictures`` does it for
         endings: of a season with two or more owner-confirmed openings, the owner-answered episodes first. An episode is
-        looked at again when the confirmed episodes nearest to it or the rules change. They only watch. Returns whether
-        one was looked at."""
+        looked at again when the confirmed episodes nearest to it or the rules change. Returns whether one was looked
+        at."""
         due = self._openings_due(now)
-        if due is None:
-            return False
+        return due is not None and self._look_opening(due, now) is not None
+
+    def _look_opening(self, due: tuple, now: float) -> bool | None:
+        """Look for one episode's opening and write down what was found; where the ability that found it is on, do the
+        episode's cross-check again so its picks carry it, and return True. ``None``: it could not be looked for (tried
+        again later)."""
         version_id, refs, confirmed, stamp = due
         try:
             found = self._find_opening(version_id, refs, confirmed)
         except Exception as exc:
             logger.warning("An opening could not be looked for: {}", type(exc).__name__)
             self._openings_later[version_id] = now + RETRY_S
-            return False
+            return None
         if found is not None:
             self.record.record(
-                found.name, version_id, found.kind, openingmatch.LOGIC, found.would, found.actual, claim=found.claim
+                found.name,
+                version_id,
+                found.kind,
+                openingmatch.LOGIC,
+                found.would,
+                found.actual,
+                claim=found.claim,
+                acted=False,
             )
-        for name in (OPENING_MATCH, OPENING_FILL):
+        for name in OPENINGS:
             keep = {(version_id, "intro")} if found is not None and found.name == name else set()
             self.record.drop_unacted(name, {version_id}, keep)
         done = self.state.get("opening_match") or {}
         done[version_id] = stamp
         self.state.put("opening_match", done)
+        if found is None or not self.record.acting(found.name):
+            return False
+        self._second_look(version_id)
         return True
 
+    def before_send(self, version_id: str, now: float) -> bool:
+        """Whether an automatic sender has to wait for this episode's next picks. Reprise sends an episode by itself
+        only once, so while an opening ability is on its opening is looked for before anything of it is sent; and an
+        opening that was to take the place of a Plex marker is taken back when that marker has changed since."""
+        if not any(self.record.acting(name) for name in OPENINGS):
+            return False
+        due = self._openings_due(now, version_id)
+        if due is not None:
+            if self._hold() or self._paused():
+                return True
+            return bool(self._look_opening(due, now))
+        if not self._plex_moved(version_id):
+            return False
+        self._second_look(version_id)
+        return True
+
+    def _plex_moved(self, version_id: str) -> bool:
+        """Whether the episode's result still offers an opening in place of a Plex marker that has changed since."""
+        rows = [
+            row
+            for row in self.record.rows_of(version_id, (OPENING_MATCH,))
+            if (row["actual"] or {}).get("how") == "plex"
+        ]
+        result = self.service.store.get_result(version_id) if rows else None
+        offered = result is not None and any(
+            r.kind == "intro"
+            and r.review_status == "proposed"
+            and r.suggested_by == (consensus.SOURCE_NAME,)
+            and [r.start_ms, r.end_ms] == rows[0]["would"]["span"]
+            for r in result.ranges
+        )
+        if not offered:
+            return False
+        meta = self.service._bindings(version_id)[0][2]
+        there = [[c["start_ms"], c["end_ms"]] for c in meta.get("candidates") or () if c.get("kind") == "intro"]
+        return there != [rows[0]["actual"]["span"]]
+
     def _openings_due(
-        self, now: float
+        self, now: float, only: str | None = None
     ) -> tuple[str, list[openingmatch.Confirmed], list[openingmatch.Confirmed], str] | None:
-        """``(episode, the confirmed openings nearest to it, all of its season's, stamp)``."""
+        """``(episode, the confirmed openings nearest to it, all of its season's, stamp)``, of the whole library or of
+        the episode ``only``."""
         store = self.service.store
-        confirmed: dict[tuple[str, int], list[openingmatch.Confirmed]] = {}
-        for version_id, show, truth, _, data in store.truth_cases():
-            span = truth.get("intro")
-            if not span:
-                continue
-            case = json.loads(data)
-            if not case.get("movie"):
-                confirmed.setdefault((show, case["season"]), []).append(
-                    openingmatch.Confirmed(
-                        version_id, int(span[0]), int(span[1]), int(case["duration_ms"]), case["episode"] or 0
-                    )
-                )
-        confirmed = {key: rows for key, rows in confirmed.items() if len(rows) >= 2}
+        confirmed = self._confirmed("intro", openingmatch.Confirmed)
         if not confirmed:
             return None
         done = self.state.get("opening_match") or {}
         answered = {row.version_id for rows in confirmed.values() for row in rows}
-        for row in sorted(store.catalogue(), key=lambda row: row["version_id"] not in answered):
+        if only is None:
+            listed = sorted(store.catalogue(), key=lambda row: row["version_id"] not in answered)
+        else:
+            listed = [
+                {"version_id": only, "server_id": server_id, "metadata": meta}
+                for _, server_id, meta in self.service._bindings(only)[:1]
+            ]
+        for row in listed:
             meta, version_id = row["metadata"], row["version_id"]
             rows = confirmed.get((patterns.show_of(row["server_id"], meta), meta.get("season")))
             if not rows or self._openings_later.get(version_id, 0) > now:
@@ -1074,24 +1187,25 @@ class SelfReliance:
         return ENDING_PICTURES, {"span": answer.span(), "how": answer.how} if answer is not None else None
 
     def fill_next(self) -> None:
-        """One more missing ending, while that ability is on: the second look that puts it in front of the senders, or,
-        for an episode with no usable analysis, that analysis (nothing is sent by itself without one; the cross-check at
-        its end takes the skip in). Those written down while the ability only watched come too. Each is asked for once."""
-        if not self.record.acting(ENDING_FILL):
-            return
-        store = self.service.store
-        asked = self.state.get("ending_fill_asked") or {}
-        for version_id, would in self.record.waiting_to_act(ENDING_FILL):
+        """One more episode each for the abilities in ``ACT_LATER`` that are on: the second look that puts what was
+        written down in front of the senders, or, for an episode with no usable analysis, that analysis (nothing is sent
+        by itself without one; the cross-check at its end takes the skip in). Those written down while the ability only
+        watched come too. Each is asked for once."""
+        for name, kind, key in ACT_LATER:
+            if self.record.acting(name):
+                self._act_on_next(name, kind, key)
+
+    def _act_on_next(self, name: str, kind: str, key: str) -> None:
+        asked = self.state.get(key) or {}
+        for version_id, would in self.record.waiting_to_act(name):
             span = would["span"]
             if asked.get(version_id) == span:
                 continue
             asked[version_id] = span
-            self.state.put("ending_fill_asked", asked)
-            with store.marker_store._reading() as conn:
-                answered = "credits" in truthcases.truth_of(conn, version_id)
-            if answered or "credits" in store.no_skip([version_id]).get(version_id, ()):
-                continue  # the owner has spoken
-            result = store.get_result(version_id)
+            self.state.put(key, asked)
+            if kind in self._spoken(version_id):
+                continue
+            result = self.service.store.get_result(version_id)
             if result is not None and result.analysis_status == "complete" and result.freshness == "current":
                 self._second_look(version_id)
                 return
