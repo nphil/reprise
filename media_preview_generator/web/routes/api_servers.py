@@ -824,6 +824,41 @@ def refresh_server_libraries(server_id: str):
 # ---------------------------------------------------------------------------
 
 
+def add_server(payload: dict) -> tuple[dict | None, str, int]:
+    """Check and save one new server entry: ``(entry, "", 201)``, or ``(None, why not, status)``."""
+    entry, error = _validate_server_payload(payload, is_update=False)
+    if entry is None:
+        return None, error, 400
+
+    # Generate id when the client didn't supply one (typical), or keep
+    # the supplied id (useful for migrations / scripted deploys) provided
+    # it doesn't collide.
+    if not entry["id"]:
+        entry["id"] = uuid.uuid4().hex
+    if _find_server(entry["id"]) is not None:
+        return None, f"server id {entry['id']!r} already exists", 409
+
+    # Best-effort: probe the new server so the webhook router can match
+    # inbound vendor payloads by identity. Skipped silently when the
+    # client supplied an explicit identity or the probe fails.
+    if not entry.get("server_identity"):
+        identity = _probe_for_identity(entry)
+        if identity:
+            entry["server_identity"] = identity
+
+    with get_settings_manager().locked():
+        servers = _get_media_servers()
+        if any(isinstance(s, dict) and s.get("id") == entry["id"] for s in servers):
+            return None, f"server id {entry['id']!r} already exists", 409
+        error = chosen_node_error(entry.get("markers"), None)
+        if error:
+            return None, error, 400
+        servers.append(entry)
+        _save_media_servers(servers)
+    logger.info("Added media server {!r} (id={})", entry["name"], entry["id"])
+    return entry, "", 201
+
+
 @api.route("/servers", methods=["POST"])
 @setup_or_auth_required
 def create_server():
@@ -840,38 +875,9 @@ def create_server():
     the wizard typically calls first. Saving an unreachable server is
     deliberately allowed so users can prepare config offline.
     """
-    payload = request.get_json(silent=True) or {}
-    entry, error = _validate_server_payload(payload, is_update=False)
+    entry, error, status = add_server(request.get_json(silent=True) or {})
     if entry is None:
-        return jsonify({"error": error}), 400
-
-    # Generate id when the client didn't supply one (typical), or keep
-    # the supplied id (useful for migrations / scripted deploys) provided
-    # it doesn't collide.
-    if not entry["id"]:
-        entry["id"] = uuid.uuid4().hex
-    if _find_server(entry["id"]) is not None:
-        return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
-
-    # Best-effort: probe the new server so the webhook router can match
-    # inbound vendor payloads by identity. Skipped silently when the
-    # client supplied an explicit identity or the probe fails.
-    if not entry.get("server_identity"):
-        identity = _probe_for_identity(entry)
-        if identity:
-            entry["server_identity"] = identity
-
-    with get_settings_manager().locked():
-        servers = _get_media_servers()
-        if any(isinstance(s, dict) and s.get("id") == entry["id"] for s in servers):
-            return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
-        error = chosen_node_error(entry.get("markers"), None)
-        if error:
-            return jsonify({"error": error}), 400
-        servers.append(entry)
-        _save_media_servers(servers)
-    logger.info("Added media server {!r} (id={})", entry["name"], entry["id"])
-
+        return jsonify({"error": error}), status
     return (
         jsonify(
             {
@@ -884,25 +890,14 @@ def create_server():
     )
 
 
-@api.route("/servers/<server_id>", methods=["PUT", "PATCH"])
-@setup_or_auth_required
-def update_server(server_id: str):
-    """Update fields on an existing server.
-
-    Both PUT and PATCH accept a partial body — fields the client
-    omits keep their current value. Auth fields are merged: any
-    secret coming back as ``"***REDACTED***"`` is treated as
-    "leave alone" so the UI can safely send back the form payload
-    after a redacted GET.
-    """
-    payload = request.get_json(silent=True) or {}
-
+def change_server(server_id: str, payload: dict) -> tuple[dict | None, str, int]:
+    """Change what ``payload`` names on one saved server: ``(entry, "", 200)``, or ``(None, why not, status)``."""
     entry = _find_server(server_id)
     if entry is None:
-        return jsonify({"error": f"server {server_id!r} not found"}), 404
+        return None, f"server {server_id!r} not found", 404
     updated, error = _validate_server_payload(payload, is_update=True, existing=entry)
     if updated is None:
-        return jsonify({"error": error}), 400
+        return None, error, 400
     updated["id"] = server_id  # never let id be changed via update
 
     # Re-probe identity when URL or auth changed; otherwise keep the existing identity so we don't lose it if the
@@ -916,21 +911,38 @@ def update_server(server_id: str):
         servers = _get_media_servers()
         index = next((i for i, s in enumerate(servers) if isinstance(s, dict) and s.get("id") == server_id), None)
         if index is None:
-            return jsonify({"error": f"server {server_id!r} not found"}), 404
+            return None, f"server {server_id!r} not found", 404
         if servers[index] != entry:
             # Edited while we were probing: apply this payload on top of the current entry instead.
             updated, error = _validate_server_payload(payload, is_update=True, existing=servers[index])
             if updated is None:
-                return jsonify({"error": error}), 400
+                return None, error, 400
             updated["id"] = server_id
         error = chosen_node_error(updated.get("markers"), servers[index].get("markers"))
         if error:
-            return jsonify({"error": error}), 400
+            return None, error, 400
         if fresh_identity:
             updated["server_identity"] = fresh_identity
         servers[index] = updated
         _save_media_servers(servers)
     logger.info("Updated media server {!r} (id={})", updated["name"], server_id)
+    return updated, "", 200
+
+
+@api.route("/servers/<server_id>", methods=["PUT", "PATCH"])
+@setup_or_auth_required
+def update_server(server_id: str):
+    """Update fields on an existing server.
+
+    Both PUT and PATCH accept a partial body — fields the client
+    omits keep their current value. Auth fields are merged: any
+    secret coming back as ``"***REDACTED***"`` is treated as
+    "leave alone" so the UI can safely send back the form payload
+    after a redacted GET.
+    """
+    updated, error, status = change_server(server_id, request.get_json(silent=True) or {})
+    if updated is None:
+        return jsonify({"error": error}), status
     return jsonify(
         {
             **server_config_to_dict(server_config_from_dict(updated)),

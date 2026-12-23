@@ -12,6 +12,7 @@ a plain sentence; nothing is invented in its place.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -29,6 +30,11 @@ MIN_STEP_MS = 250
 MAX_STEP_MS = 10000
 SCENE = 0.3  # how different two pictures must be (0 to 1) to count as a cut
 MAX_CUT_WINDOW_MS = 30000
+EDGE_MS = 4000  # every picture this far either side of one end of a skip
+WIDE_MS = 32000  # and a rough one now and then this far
+_COLUMNS = 12
+_MOST = 240  # pictures on one sheet
+_DARK = 26  # mean brightness (16 is black in video) below which a picture shows nothing
 _PRUNE_EVERY = 32  # include existing entries on the first write after a restart
 _CUT_MEMORY = 256  # cut lists kept in memory
 
@@ -36,7 +42,7 @@ _CUT_MEMORY = 256  # cut lists kept in memory
 class Frames:
     """Makes and remembers the pictures of the approval screen. One instance serves the whole app."""
 
-    def __init__(self, ffmpeg, directory, *, slots=2, keep=KEEP):
+    def __init__(self, ffmpeg, directory, *, slots=3, keep=KEEP):
         self.ffmpeg, self.directory, self.keep = ffmpeg, directory, keep
         self._slots = threading.BoundedSemaphore(slots)
         self._lock = threading.Lock()
@@ -100,7 +106,7 @@ class Frames:
         found = []
         for folder, _, names in os.walk(self.directory):
             for name in names:
-                if name.endswith(".jpg"):
+                if name.endswith((".jpg", ".json")):
                     path = os.path.join(folder, name)
                     try:
                         info = os.stat(path)
@@ -202,6 +208,79 @@ class Frames:
             raise OSError("Reprise could not read the pictures around this time.")
         self._write(path, done.stdout)
         return done.stdout
+
+    # -- the pictures around one end of a skip --------------------------------------------------------------------
+
+    def edge(self, version, at_ms, *, wide=False):
+        """Everything the editor needs around one end of a skip, from one read of the file: ``{"name", "columns",
+        "ratio", "times", "dark", "cuts"}``. ``name`` is the sheet of small pictures (``sheet`` returns it), ``times``
+        when each is on screen (ms), ``dark`` the ones that show nothing, ``cuts`` where the scene changes. Every single
+        picture close by; with ``wide`` only a rough one now and then, but much further."""
+        at_ms = min(max(0, int(at_ms)), version.duration_ms)
+        path = self._path(version, "edge", at_ms, wide)
+        name = os.path.basename(path)[: -len(".jpg")]
+        known = self._read(path + ".json")
+        if known and self._read(path):
+            return {"name": name, **json.loads(known)}
+        reach = WIDE_MS if wide else EDGE_MS
+        start = max(0, at_ms - reach)
+        for limit in ("", "fps=25,"):  # 50 or 60 pictures a second do not fit on the sheet: then every second one
+            done = self._run(
+                [
+                    *(["-skip_frame", "nokey"] if wide else []),
+                    "-ss",
+                    f"{start / 1000:.3f}",
+                    "-t",
+                    f"{(at_ms + reach - start) / 1000:.3f}",
+                    "-copyts",
+                    "-i",
+                    version.canonical_path,
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-filter_complex",
+                    f"[0:v:0]{limit}scale=192:-2,format=yuv420p,split[a][b];[a]showinfo@all,tile={_COLUMNS}x{_MOST // _COLUMNS}[out];"
+                    f"[b]select='gt(scene,{SCENE})',showinfo@cut,nullsink",
+                    "-map",
+                    "[out]",
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-c:v",
+                    "mjpeg",
+                    "-q:v",
+                    "6",
+                    "-",
+                ],
+                120,
+                "info",
+            )
+            shown = re.findall(
+                rb"showinfo@all @.*? pts_time:\s*(-?[0-9.]+).*? s:(\d+)x(\d+).*? mean:\[(\d+)", done.stderr
+            )
+            if len(shown) <= _MOST:
+                break
+        if not done.stdout or not shown:
+            raise OSError("Reprise could not read the pictures around this time.")
+        times = [round(float(t) * 1000) for t, *_ in shown[:_MOST]]
+        cuts = {round(float(t) * 1000) for t in re.findall(rb"showinfo@cut @.*? pts_time:\s*(-?[0-9.]+)", done.stderr)}
+        facts = {
+            "columns": _COLUMNS,
+            "ratio": round(int(shown[0][1]) / int(shown[0][2]), 4),
+            "times": times,
+            "dark": [i for i, row in enumerate(shown[:_MOST]) if int(row[3]) < _DARK],
+            "cuts": [] if wide else sorted(cuts),  # between two rough pictures a cut could be anywhere
+        }
+        self._write(path, done.stdout)
+        self._write(path + ".json", json.dumps(facts).encode())
+        return {"name": name, **facts}
+
+    def sheet(self, name):
+        """The small pictures ``edge`` made, or None when they are gone (then ``edge`` makes them again)."""
+        if not re.fullmatch(r"[0-9a-f]{40}", name):
+            return None
+        return self._read(os.path.join(self.directory, name[:2], name + ".jpg"))
 
     # -- cuts ---------------------------------------------------------------------------------------------------
 

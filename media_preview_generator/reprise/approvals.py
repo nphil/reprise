@@ -888,6 +888,13 @@ def queue(service):
             entry[bucket] += s[bucket]
     return {
         "shows": list(shows.values()),
+        # Every single one in that same order, for the pages that ask one question after the other.
+        "cards": [
+            {**card, "show": s["show"], "season": s["season"]}
+            for s in seasons
+            for bucket in (NEEDS, SURE)
+            for card in groups[(s["show"], s["season"])][bucket]
+        ],
         "totals": {
             SURE: sum(s[SURE] for s in seasons),
             NEEDS: sum(s[NEEDS] for s in seasons),

@@ -812,6 +812,34 @@ class RepriseStore:
             )
         return media, bindings
 
+    def places(self, media_version_ids):
+        """``{version_id: (server_id, identity, metadata, duration_ms)}`` for the files a server still has."""
+        ids = list(media_version_ids)
+        with self.marker_store._reading(snapshot=True) as c:
+            media, bindings = self._media_and_bindings(c, ids)
+        found = {}
+        for i in ids:
+            remember(("bindings", i), bindings.get(i, []))
+            if i in media and i in bindings:
+                identity, server_id, metadata = bindings[i][0]
+                found[i] = (server_id, identity, metadata, json.loads(media[i])["duration_ms"])
+        return found
+
+    def has_media(self):
+        """Whether a library was read yet."""
+        with self.marker_store._reading() as c:
+            return c.execute("SELECT 1 FROM reprise_bindings WHERE active=1 LIMIT 1").fetchone() is not None
+
+    def files_of(self, server_id, rating_keys):
+        """``{rating_key: version_id}`` for the items of one server Reprise knows (the first file of each)."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT rating_key,min(version_id) AS version_id FROM reprise_bindings "
+                "WHERE active=1 AND server_id=? AND rating_key IN (SELECT value FROM json_each(?)) GROUP BY rating_key",
+                (server_id, json.dumps([str(key) for key in rating_keys])),
+            ).fetchall()
+        return {row["rating_key"]: row["version_id"] for row in rows}
+
     @staticmethod
     def _override_ids(c, media_version_id):
         return {

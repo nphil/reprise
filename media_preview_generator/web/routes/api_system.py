@@ -644,11 +644,11 @@ def _get_version_info() -> dict:
     return result
 
 
-def navbar_version_info() -> dict:
-    """The version every page's navbar shows, built without waiting on GitHub.
+def version_facts() -> dict:
+    """The version Settings shows, without waiting on GitHub.
 
     Reads the last cached check whatever its age: it only flags a newer release, and the
-    startup pre-warm, the Dashboard and Settings refresh it. Until the first check lands it
+    startup pre-warm refreshes it. Until the first check lands it
     falls back to the installed version with no update flag.
 
     Returns:

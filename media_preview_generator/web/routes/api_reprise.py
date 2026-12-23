@@ -7,26 +7,16 @@ from dataclasses import asdict, is_dataclass
 from functools import wraps
 
 from flask import Blueprint, Response, g, jsonify, request, send_file, stream_with_context
-from loguru import logger
 
 from ...reprise import acceleration, approvals, boundary, queuewatch
 from ...reprise import autopilot as automatic_work
-from ...reprise import setup_guide as guide
 from ...reprise.api_auth import DEFAULT_SCOPES, SCOPES, bearer_secret, require_client
 from ...reprise.jump_preview import JumpPreviewBusy
 from ...reprise.models import AnalysisRefused, PlaybackIdentity, PublicationRefused, ReportRefused, ReviewRefused
 from ...reprise.publishing import owner_sentence
 from ...reprise.report import render_text
 from ...reprise.store import NEEDS_OWNER_SPAN_ACKNOWLEDGMENT
-from ..auth import (
-    SETUP_GUIDE_COMPLETED,
-    SETUP_GUIDE_DISMISSED,
-    _check_token_headers,
-    api_token_required,
-    get_setup_guide_state,
-    set_setup_guide_state,
-)
-from ..settings_manager import get_settings_manager
+from ..auth import _check_token_headers, api_token_required
 
 _ID_FIELDS = (
     "plex_machine_identifier",
@@ -168,15 +158,8 @@ def _stream(file, version):
     return response
 
 
-def create_reprise_blueprint(service):
-    bp = Blueprint("reprise_api", __name__)
-    store = service.store
-
-    @bp.after_request
-    def no_store(response):
-        if "Cache-Control" not in response.headers:
-            response.headers["Cache-Control"] = "no-store"
-        return response
+def owner_only(store):
+    """A decorator for what only the owner may do: signed in, or with the app's own secret, never with a client's key."""
 
     def owner(view):
         @wraps(view)
@@ -192,6 +175,20 @@ def create_reprise_blueprint(service):
             return view(*args, **kwargs)
 
         return wrapped
+
+    return owner
+
+
+def create_reprise_blueprint(service):
+    bp = Blueprint("reprise_api", __name__)
+    store = service.store
+    owner = owner_only(store)
+
+    @bp.after_request
+    def no_store(response):
+        if "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     @bp.errorhandler(KeyError)
     def missing(_error):
@@ -858,35 +855,6 @@ def create_reprise_blueprint(service):
         if autopilot is None:
             return jsonify(error=no_autopilot), 400
         return jsonify(_json(autopilot.send_test_alert()))
-
-    @bp.route("/api/reprise/setup-guide", methods=["GET", "POST"])
-    @owner
-    def setup_guide():
-        """The setup guide's seven steps with their live state (GET), and the owner's answer to it (POST).
-
-        GET reads saved settings, a few folder checks, one indexed count and in-memory state: no Plex call, no walk of
-        the catalogue, nothing written. POST remembers ``dismissed`` (stop opening it by itself) or ``completed``.
-        """
-        settings = get_settings_manager()
-        if request.method == "POST":
-            state = _body({"state"}, {"state"})["state"]
-            if state not in (SETUP_GUIDE_DISMISSED, SETUP_GUIDE_COMPLETED):
-                raise ValueError("Invalid state")
-            try:
-                set_setup_guide_state(state)
-            except OSError:
-                logger.exception("Could not save the setup guide's state")
-                return jsonify(error="Reprise couldn't save this. Check that its config folder is writable."), 500
-            return jsonify(state=state)
-        return jsonify(
-            guide.build_status(
-                service,
-                settings,
-                base_url=request.host_url.rstrip("/"),
-                guide_state=get_setup_guide_state(configured=settings.is_configured()),
-                wizard_complete=settings.is_setup_complete(),
-            )
-        )
 
     @bp.route("/api/reprise/clients", methods=["GET", "POST"])
     @owner
