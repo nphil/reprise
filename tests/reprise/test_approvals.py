@@ -475,6 +475,22 @@ def test_undoing_a_new_time_gives_back_the_skip_it_replaced_on_every_copy(lab, a
     assert times() == [[(5_000, 20_000)]] * 2
 
 
+def test_an_older_credits_approval_just_short_of_the_end_does_not_block_another_answer(lab):
+    # Community S3E7: credits approved to 4.6 s before the end of the file, before such an end ran to the end of it
+    ep = lab.episode(1)
+    done = approvals.decide(lab.service, ep.vid, 0, "credits", "skip", start_ms=80_000, end_ms=DURATION)
+    with lab.store.transaction() as conn:
+        for table in ("reprise_ranges", "reprise_manual_overrides"):
+            conn.execute(f"UPDATE {table} SET data=json_set(data,'$.end_ms',?)", (DURATION - 4_600,))
+
+    done = approvals.decide(lab.service, ep.vid, done["revision"], "intro", "skip", start_ms=5_000, end_ms=20_000)
+
+    spans = {r.kind: (r.start_ms, r.end_ms) for r in owner_spans(lab, ep)}
+    assert spans == {"credits": (80_000, DURATION - 4_600), "intro": (5_000, 20_000)}
+    approvals.decide(lab.service, ep.vid, done["revision"], "credits", "skip", start_ms=80_000, end_ms=DURATION - 4_000)
+    assert ("credits", 80_000, DURATION) in [(r.kind, r.start_ms, r.end_ms) for r in owner_spans(lab, ep)]
+
+
 def test_a_skip_reprise_set_by_itself_is_no_answer_of_the_owners(lab):
     ep = analyse(lab, lab.episode(1), SURE_INTRO)
     held = list(approvals._hold_edits(lab.store.get_result(ep.vid).ranges).values())

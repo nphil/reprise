@@ -1934,7 +1934,7 @@ class RepriseStore:
                     raise ValueError("a protected keep cannot be implicitly removed")
                 if existing and is_owner_span(original) and not is_owner_span(updated):
                     raise ReviewRefused("A skip you set stays a skip: reject it, or set it again.")
-                if is_owner_span(updated):
+                if is_owner_span(updated) and (not existing or updated != original):  # one left as it is stays so
                     updated = replace(
                         updated,
                         locked=True,
