@@ -29,11 +29,9 @@ Nothing.
    preview or the next-episode card (now also My Hero Academia; Food Wars!, Made in Abyss, The Apothecary Diaries). Take
    the song from what two references share, up to where they stop showing the same pictures, not from the saved end. Once
    it has watched real episodes, try it on openings too (they behave the same way).
-4. **Plex's credits skip over a season finale's story.** Names that roll over the closing scenes make Plex mark the whole
-   stretch as credits, and the story check raised none of these My Hero Academia cases (frames checked 2026-12-22): S2E25
-   (21:17 to 22:33, dialogue and the closing ceremony), S8E9 (21:54 to 22:36, an epilogue scene before the ending song) and
-   S8E11 (20:54 to 23:20, the "8 years later" cards). S2E25 had a complete analysis, the other two had none, so the check
-   must also run on episodes that were never analyzed. Counter-example that must stay quiet: S6E25 (a plain roll).
+4. **Story under Plex's credits skip: judge what it writes down.** The check shipped watching-only (`story_inside`, see
+   `DESIGN.md`). It flagged 2 of 11 season finales sampled, both right; the library has 313. Before turning it on, look at
+   its written-down skips on frames (at least 1 in 10 wrong keeps it watching), and at how fast it gets through them.
 5. **Fuller end-credits reading.** Hey Arnold season 3: in 15 of 17 episodes the local model saw only the last 6 to 24 s
    of the ~46 s credits. Detect the credit cards themselves (text cards on a plain background, the same cards across a
    season), or scan only keyframes of the last ~2 minutes, so credits come out whole. Cases are listed in

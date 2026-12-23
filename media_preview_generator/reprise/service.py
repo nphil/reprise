@@ -1528,6 +1528,18 @@ class RepriseService:
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
 
+    def queue_episode_analysis(self, media_version_id):
+        """Queue the ordinary analysis of one episode, at the low priority of Reprise's own other work, unless its file
+        is already waiting for one."""
+        version = self.store.get_media(media_version_id)
+        bindings = self._bindings(media_version_id) if version else []
+        if not bindings or os.path.realpath(version.canonical_path) in self.queued_candidate_paths():
+            return
+        _, server_id, meta = bindings[0]
+        self.enqueue_library_analysis(
+            server_id, meta["library_id"], candidate_paths=[version.canonical_path], trigger="autopilot"
+        )
+
     def queued_candidate_paths(self):
         """The files already waiting in, or being read by, a library analysis that names its files: a new look at the
         library does not queue them a second time."""

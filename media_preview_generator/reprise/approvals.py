@@ -502,6 +502,21 @@ def _story_gone(markers, hidden, item):
     return not any(_is_span(m, item["kind"], item["story"], item["duration_ms"]) for m in markers)
 
 
+def story_skips_gone(service, skips):
+    """Which of ``skips`` (``{version_id: (meta, start_ms, end_ms, duration_ms)}``, Plex credits skips a story question
+    is about) Plex no longer serves, so there is nothing to ask. Plex is read once (see ``_story_gone``)."""
+    markers, hidden, _ = _plex_view(service, [(version_id, skip[0]) for version_id, skip in skips.items()])
+    return {
+        version_id
+        for version_id, (_, start_ms, end_ms, duration_ms) in skips.items()
+        if _story_gone(
+            markers.get(version_id),
+            hidden.get(version_id, ()),
+            {"kind": "credits", "story": {"start_ms": start_ms, "end_ms": end_ms}, "duration_ms": duration_ms},
+        )
+    }
+
+
 def _negligible(verdict):
     """Whether Plex already serves this skip to within ``SAME_MS`` (see ``_compare``)."""
     if verdict["change"] == "same":
@@ -806,14 +821,19 @@ def sending(service):
     return {"available": True, "enabled": True, "message": None}
 
 
+def show_watched(plays, row):
+    """``(plays, last viewed)`` of the show of a catalogue ``row``, ``(0, 0)`` when nobody watched it."""
+    meta = row["metadata"]
+    return plays.get((row["server_id"], str(meta.get("library_id")), str(meta.get("show_key"))), (0, 0))
+
+
 def _watched(rows, plays, group):
     """``(plays, last viewed)`` of the show a season group belongs to, ``(0, 0)`` when nobody watched it."""
     for bucket in (SURE, NEEDS, "ready"):
         for item in group[bucket]:
             row = rows.get(item["media_version_id"])
             if row:
-                meta = row["metadata"]
-                return plays.get((row["server_id"], str(meta.get("library_id")), str(meta.get("show_key"))), (0, 0))
+                return show_watched(plays, row)
     return (0, 0)
 
 

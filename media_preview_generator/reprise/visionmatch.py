@@ -68,6 +68,11 @@ def frames_from_raw(times: Sequence[float], raw: bytes) -> Frames:
     return frames(times[:count], np.frombuffer(raw, dtype=np.uint8, count=count * size).reshape(count, size))
 
 
+def join(pieces: Sequence[Frames]) -> Frames:
+    """The pictures of consecutive stretches as one."""
+    return Frames(*(np.concatenate([getattr(p, name) for p in pieces]) for name in ("t", "unit", "mean", "flat")))
+
+
 def frames_from_jpegs(items: Sequence[tuple[int, bytes]]) -> Frames:
     """Pictures from ``(time ms, JPEG)`` pairs: each JPEG is reduced to a thumbnail by averaging blocks of pixels."""
     from PIL import Image

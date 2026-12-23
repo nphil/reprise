@@ -42,6 +42,7 @@ SHOW_PATTERN = "show_pattern"
 CHAPTER_FIT = "chapter_fit"
 SEASON_ENDING = "season_ending"
 ENDING_PICTURES = "ending_pictures"
+STORY_INSIDE = "story_inside"
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,13 @@ CAPABILITIES: dict[str, Capability] = {
             "confirmed episodes of the season show it",
             False,
         ),
+        Capability(
+            STORY_INSIDE,
+            "Story scenes under Plex's credits skip",
+            "where Plex's credits skip shows scenes of the episode with names over them, asks you about it under To "
+            "approve, at most three at a time; it never sends or changes anything by itself",
+            True,
+        ),
     )
 }
 
@@ -197,6 +205,9 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     shown = (actual or {}).get("span")
     if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES):
         return _edge_state(duration_ms, truth, would["span"], shown)
+    if name == STORY_INSIDE:
+        # ``would["span"]`` is Plex's skip: right when the owner's credits start well after it does
+        return AGREED if truth[0] - would["span"][0] > NEAR_MS else WRONG
     if name == POST_CREDITS:
         if would["final"]:
             return AGREED if _final(duration_ms, truth[1]) else SILENT
@@ -356,6 +367,14 @@ class Shadow:
             for r in found
             if names is None or r["name"] in names
         ]
+
+    def claims(self, name: str) -> list[tuple[str, dict]]:
+        """``(version_id, would)`` for what ability ``name`` would do and the owner has not yet settled, in every record
+        of it: turning it on starts a new record, and what it found while only watching still stands."""
+        found = self._query(
+            "SELECT version_id,would FROM reprise_shadow WHERE name=? AND claim=1 AND state=?", name, PENDING
+        )
+        return [(r["version_id"], json.loads(r["would"])) for r in found]
 
     def voided(self, show: str) -> frozenset[str]:
         """The kinds whose show pattern (``showpattern``) was taken back for ``show`` because a skip it helped send was
