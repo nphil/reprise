@@ -1,14 +1,16 @@
 <script lang="ts">
   import { clock } from '../lib/format';
-  import { pictureAt } from '../lib/pictures';
-  import type { Sheet } from '../lib/types';
+  import { pictureAt, stepFrom } from '../lib/pictures';
+  import type { Edge } from '../lib/types';
   import Icon from './Icon.svelte';
 
   /** The film under a fixed line: pull it, or step by picture or by change of scene. */
-  let { at = $bindable(), min, max, sheets, cuts, name, frame = 1000 / 23.976, side }: { at: number; min: number; max: number; sheets: Sheet[]; cuts: number[]; name: string; frame?: number; side: 'start' | 'end' } = $props();
-  const PX = 0.052; // per ms
+  let { at = $bindable(), min, max, sheets, name, side }: { at: number; min: number; max: number; sheets: Edge[]; name: string; side: 'start' | 'end' } = $props();
   const TILE = 1500; // ms per picture
   let wide = $state(360);
+  let high = $state(56);
+  const PX = $derived(high / 1080); // per ms: a picture stands about as wide as it is, whatever the height
+  const cuts = $derived(sheets.flatMap((s) => s.cuts));
   let held = $state(false);
   let from = { x: 0, at: 0 };
 
@@ -35,12 +37,12 @@
     const near = cuts.reduce((best, c) => (Math.abs(c - at) < Math.abs(best - at) ? c : best), Infinity);
     if (at !== from.at && Math.abs(near - at) < 160) at = clamp(near);
   }
-  const step = (n: number) => (at = clamp(at + n * frame));
+  const step = (n: 1 | -1) => (at = clamp(stepFrom(sheets[0] ?? null, at, n)));
   const before = $derived(cuts.findLast((c) => c < at - 20));
   const after = $derived(cuts.find((c) => c > at + 20));
   const cut = (c: number | undefined) => c !== undefined && (at = clamp(c));
   function key(e: KeyboardEvent) {
-    const n = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    const n = ({ ArrowLeft: -1, ArrowRight: 1 } as const)[e.key as 'ArrowLeft'];
     if (!n) return;
     e.preventDefault();
     if (e.shiftKey) cut(n < 0 ? before : after);
@@ -48,7 +50,7 @@
   }
 </script>
 
-<div class={["film", { held }]} bind:clientWidth={wide} role="slider" tabindex="0" aria-label={name} aria-valuemin={Math.round(min)} aria-valuemax={Math.round(max)} aria-valuenow={Math.round(at)} aria-valuetext={clock(at, true)} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onkeydown={key}>
+<div class={["film", { held }]} bind:clientWidth={wide} bind:clientHeight={high} role="slider" tabindex="0" aria-label={name} aria-valuemin={Math.round(min)} aria-valuemax={Math.round(max)} aria-valuenow={Math.round(at)} aria-valuetext={clock(at, true)} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onkeydown={key}>
   <div class="reel" style:transform="translate3d({wide / 2 - (at - origin) * PX}px,0,0)">
     {#each marks.slice(0, -1) as t, i (t)}
       {const till = $derived(marks[i + 1]!)}

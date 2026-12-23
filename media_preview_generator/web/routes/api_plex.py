@@ -54,7 +54,7 @@ def create_plex_pin():
     except requests.RequestException as e:
         logger.error(
             "Plex sign-in: could not create a Plex PIN ({}: {}). "
-            "The Setup Wizard's 'Sign in with Plex' button won't work until this is resolved. "
+            "'Sign in at Plex' won't work until this is resolved. "
             "Check this app can reach https://plex.tv (no firewall blocking outbound HTTPS), "
             "and try again.",
             type(e).__name__,
@@ -94,18 +94,7 @@ def check_plex_pin(pin_id: int):
             settings.plex_token = auth_token
             logger.info("Plex authentication successful, token saved")
 
-        # Return auth_token alongside the boolean so the multi-server "Add
-        # Plex Server" wizard can populate the per-server entry's auth.token
-        # field. Without it, the wizard's addSelectedPlexServers fan-out
-        # creates servers with auth.token=null and they fail to authenticate.
-        # The endpoint requires setup_or_auth_required so the token never
-        # leaves an authenticated session.
-        return jsonify(
-            {
-                "authenticated": bool(auth_token),
-                "auth_token": auth_token if auth_token else None,
-            }
-        )
+        return jsonify({"authenticated": bool(auth_token)})
     except requests.RequestException as e:
         logger.error(
             "Plex sign-in: could not check the PIN status with plex.tv ({}: {}). "

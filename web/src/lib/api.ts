@@ -13,7 +13,7 @@ export class Failed extends Error {
 export const on401 = { run: () => {} };
 const csrf = () => document.querySelector<HTMLMetaElement>('meta[name=csrf-token]')?.content ?? '';
 
-export async function api<T = void>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
     const headers: Record<string, string> = method === 'GET' ? {} : { 'content-type': 'application/json', 'x-csrftoken': csrf() };
@@ -31,5 +31,5 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
 
 export const get = <T>(path: string, signal?: AbortSignal) => api<T>('GET', path, undefined, signal);
 export const post = <T = void>(path: string, body: unknown = {}) => api<T>('POST', path, body);
-export const patch = <T = void>(path: string, body: unknown) => api<T>('PATCH', path, body);
 export const troubleOf = (error: unknown): Trouble => (error instanceof Failed ? error.trouble : { text: 'That did not work.', status: -1 });
+export const patch = <T>(path: string, body: unknown) => api<T>('PATCH', path, body);

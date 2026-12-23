@@ -14,8 +14,7 @@ import requests
 from flask import Blueprint, Response, jsonify, request
 from loguru import logger
 
-from ... import __version__
-from ...reprise import acceleration, approvals, folders, screens
+from ...reprise import acceleration, approvals, folders, screens, shadow
 from ...reprise.models import ReviewRefused
 from ...servers.plex import PlexServer
 from ...servers.registry import server_config_from_dict
@@ -35,6 +34,7 @@ from ._helpers import limiter
 from .api_plex import account_servers
 from .api_reprise import _body, _query_int, owner_only
 from .api_servers import add_server, change_server
+from .api_system import version_facts
 
 PICTURES = {"poster": ("thumb", 320, 480), "still": ("thumb", 640, 360), "backdrop": ("art", 640, 360)}
 PICTURE_LIMIT = 4 * 1024 * 1024
@@ -178,7 +178,7 @@ def create_app_blueprint(service):
             external=is_auth_external(),
             username=get_username() if signed_in else None,
             ready=settings.is_setup_complete() or settings.is_configured(),
-            version=__version__ if signed_in else None,
+            version=version_facts()["label"] if signed_in else None,
         )
 
     @bp.post("/account")
@@ -305,16 +305,18 @@ def create_app_blueprint(service):
     def episode(version_id):
         found = screens.episodes(service, [version_id], live=True)[version_id]
         asked = [q for q in screens.questions(service) if q["episode"]["id"] == version_id]
-        return jsonify(**found, questions=[{k: v for k, v in q.items() if k != "episode"} for q in asked])
+        return jsonify(
+            **found,
+            questions=[{k: v for k, v in q.items() if k != "episode"} for q in asked],
+            sending=approvals.sending(service)["enabled"],
+        )
 
     @bp.post("/leave")
     @owner
     def leave():
-        """The answer "leave it as it is" to a question. What it takes to undo that comes back with it."""
-        data = _body({"id", "kind", "asks", "start_ms", "end_ms"}, {"id", "kind", "asks"})
-        decision = {"change": "keep_approval", "again": "accept_plex_skip"}.get(data["asks"], "keep")
-        times = {k: data.get(k) for k in ("start_ms", "end_ms")} if decision == "accept_plex_skip" else {}
-        done = approvals.decide(service, data["id"], _revision(service, data["id"]), data["kind"], decision, **times)
+        """He keeps the skip he set himself, and is not asked about it again. What undoes that comes back with it."""
+        data = _body({"id", "kind"}, {"id", "kind"})
+        done = approvals.decide(service, data["id"], _revision(service, data["id"]), data["kind"], "keep_approval")
         return jsonify(undo=done["undo"])
 
     @bp.post("/leave/undo")
@@ -481,7 +483,11 @@ def create_app_blueprint(service):
             gpu_name=acceleration.status().get("label"),
             log_level=str(settings.get("log_level", "INFO")).upper(),
             plex_folder=(plex.get("output") or {}).get("plex_config_folder", ""),
-            abilities=service.autopilot.abilities(),
+            abilities=[
+                {"name": a["name"], "title": a["title"], "text": a["text"], "on": a["status"] == "on"}
+                for a in service.autopilot.abilities()
+                if shadow.CAPABILITIES[a["name"]].acts
+            ],
             jobs=screens.jobs(service),
         )
 

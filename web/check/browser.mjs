@@ -3,13 +3,13 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { start as serve } from '../mock/server.mjs';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** `APP=http://...` looks at a running Reprise instead of the pretend one. */
 export async function start() {
-  const server = await serve();
-  const origin = `http://127.0.0.1:${server.port}`;
+  const server = process.env.APP ? null : await (await import('../mock/server.mjs')).start();
+  const origin = process.env.APP ?? `http://127.0.0.1:${server.port}`;
   const profile = await mkdtemp(join(tmpdir(), 'check-'));
   const chrome = spawn(process.env.CHROME ?? 'chromium', ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-proxy-server', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: profile, XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile } });
   const endpoint = await new Promise((ok, fail) => {
@@ -44,14 +44,14 @@ export async function start() {
       await send('Emulation.setTouchEmulationEnabled', { enabled: touch, maxTouchPoints: 5 });
     },
     /** A screen: its address, the theme, and what to tap once it is there. */
-    async open(path, { theme = 'lucent-dark', then } = {}) {
+    async open(path, { theme = 'lucent-dark', then, wait = 500 } = {}) {
       await send('Page.navigate', { url: 'about:blank' });
       await send('Page.navigate', { url: `${origin}${path}${path.includes('?') ? '&' : '?'}theme=${theme}` });
       const idle = `document.readyState === 'complete' && !!document.querySelector('main')?.innerText.trim() && !document.querySelector('[aria-busy=true]') && [...document.images].every((i) => i.complete || i.loading === 'lazy')`;
       await until(`location.href !== 'about:blank' && ${idle}`, path);
-      if (then) { await js(then); await sleep(500); await until(idle, path); }
+      if (then) { await js(then); await sleep(wait); await until(idle, path); }
     },
     async picture(full = false) { return Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: full })).data, 'base64'); },
-    async stop() { ws.close(); server.close(); chrome.kill(); await sleep(200); await rm(profile, { recursive: true, force: true }).catch(() => {}); },
+    async stop() { ws.close(); server?.close(); chrome.kill(); await sleep(200); await rm(profile, { recursive: true, force: true }).catch(() => {}); },
   };
 }

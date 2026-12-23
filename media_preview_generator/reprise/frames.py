@@ -213,7 +213,7 @@ class Frames:
 
     def edge(self, version, at_ms, *, wide=False):
         """Everything the editor needs around one end of a skip, from one read of the file: ``{"name", "columns",
-        "ratio", "times", "dark", "cuts"}``. ``name`` is the sheet of small pictures (``sheet`` returns it), ``times``
+        "rows", "ratio", "times", "dark", "cuts"}``. ``name`` is the sheet of small pictures (``sheet`` returns it), ``times``
         when each is on screen (ms), ``dark`` the ones that show nothing, ``cuts`` where the scene changes. Every single
         picture close by; with ``wide`` only a rough one now and then, but much further."""
         at_ms = min(max(0, int(at_ms)), version.duration_ms)
@@ -267,6 +267,7 @@ class Frames:
         cuts = {round(float(t) * 1000) for t in re.findall(rb"showinfo@cut @.*? pts_time:\s*(-?[0-9.]+)", done.stderr)}
         facts = {
             "columns": _COLUMNS,
+            "rows": _MOST // _COLUMNS,
             "ratio": round(int(shown[0][1]) / int(shown[0][2]), 4),
             "times": times,
             "dark": [i for i, row in enumerate(shown[:_MOST]) if int(row[3]) < _DARK],
