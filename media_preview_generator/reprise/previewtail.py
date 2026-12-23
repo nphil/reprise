@@ -17,6 +17,7 @@ from .models import Lesson
 LOGIC = "preview-tail-1"  # raise it when a rule here changes: every confirmed episode is then looked at again
 MAX_GAP_MS = 60_000  # a longer tail is more than a preview
 MIN_EPISODES = 5  # confirmed episodes the show's lesson has to have held on
+EARLY_MS = -1_500  # the answer can end a second or two late, with the preview's card already up
 CARD_MS = (500, 2_000, 3_500)  # where the preview's card is looked for, from where the song ends
 LAST_MS = 1_500  # how far before the end of the file its last picture is looked at
 CARD = "preview"
@@ -26,10 +27,13 @@ HEARD = 0.9  # share of the sound that has to be readable
 
 def taught(case: replay.Case, answer: replay.Answer, lessons: Sequence[Lesson]) -> Lesson | None:
     """The lesson that runs ``answer``'s credits to the end of the file: a ``final`` one of a source that agrees with
-    the answer, held often enough, whose gap this episode's source has. None when nothing teaches that."""
+    the answer, held often enough, whose gap this episode's source has. None when nothing teaches that, or when the
+    answer's start, where the span written down starts too, has only one source behind it."""
     if not consensus.TAUGHT_MS < case.duration_ms - answer.end_ms <= MAX_GAP_MS:
         return None
     views = patterns.views(replay.opinions_of(case, ["credits"])["credits"])
+    if len({role for role, start, _ in views if abs(start - answer.start_ms) <= consensus.TOLERANCE_MS}) < 2:
+        return None
     agree = [
         (role, case.duration_ms - end)
         for role, start, end in views
@@ -60,12 +64,13 @@ def look(marks: Sequence, start_ms: int, end_ms: int, duration_ms: int, eyes) ->
     if len(eyes.samples(heard_from, duration_ms)) < HEARD * (duration_ms - heard_from) * signals.SAMPLE_RATE / 1000:
         return None
     try:
-        *opening, last = eyes.scenes([*(end_ms + d for d in CARD_MS), duration_ms - LAST_MS])
+        early, *opening, last = eyes.scenes([*(end_ms + d for d in (EARLY_MS, *CARD_MS)), duration_ms - LAST_MS])
     except refine.OutOfBudget:
         return None
-    if last is None or None in opening:
+    if early is None or last is None or None in opening:
         return None
-    first = next((label for label, _ in opening if label not in BEFORE_CARD), None)
+    # before the end only the card counts: the song's own pictures may look like anything
+    first = CARD if early[0] == CARD else next((label for label, _ in opening if label not in BEFORE_CARD), None)
     if first != CARD or last[0] == refine.STORY:
         return False
     story = postcredits.detect(marks, start_ms, duration_ms, eyes)

@@ -246,12 +246,13 @@ def test_the_pictures_wait_when_plex_starts_playing_while_an_episode_is_looked_a
     )
     monkeypatch.setattr(reliance, "_next", lambda now: "c")
     monkeypatch.setattr(reliance, "watch_pictures", lambda now: looked.append(now))
+    monkeypatch.setattr(reliance, "watch_previews", lambda now: looked.append(now))
     monkeypatch.setattr(reliance, "look", lambda version_id, now: None)
     reliance.run(1e9)
-    assert looked == [1e9]
+    assert looked == [1e9, 1e9]
     monkeypatch.setattr(reliance, "look", lambda version_id, now: playing.append(True))
     reliance.run(2e9)
-    assert looked == [1e9]
+    assert looked == [1e9, 1e9]
 
 
 def test_a_file_that_cannot_be_read_is_tried_again_later_not_taken_for_one_without_the_song(monkeypatch):

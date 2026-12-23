@@ -91,8 +91,20 @@ def test_no_lesson_no_claim(lesson):
     assert previewtail.taught(case(), ANSWER, [lesson]) is None
 
 
+def test_a_start_only_one_source_stands_on_is_not_claimed():
+    # S3E17: only the databases put the start there (Plex's marker 5.6 s later); it is 1.6 s early
+    alone = case()
+    alone.plex = [{**alone.plex[0], "start_ms": SONG[0] + 5_642}]
+    assert previewtail.taught(alone, ANSWER, [TAUGHT]) is None
+
+
 def test_a_stretch_that_opens_and_ends_on_the_preview_is_no_story():
     assert previewtail.look([], *SONG, DUR, Eyes()) is True
+
+
+def test_a_card_already_up_when_the_answer_ends_counts():
+    # S2E18: the answer ends 2 s late, so the card is gone half a second after it
+    assert previewtail.look([], *SONG, DUR, Eyes(card_at=SONG[1] - 2_000)) is True
 
 
 @pytest.mark.parametrize(
