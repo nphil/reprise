@@ -43,6 +43,8 @@ CHAPTER_FIT = "chapter_fit"
 SEASON_ENDING = "season_ending"
 ENDING_PICTURES = "ending_pictures"
 ENDING_FILL = "ending_fill"
+OPENING_MATCH = "opening_match"
+OPENING_FILL = "opening_fill"
 STORY_INSIDE = "story_inside"
 PREVIEW_TAIL = "preview_tail"
 
@@ -143,6 +145,22 @@ CAPABILITIES: dict[str, Capability] = {
             False,
         ),
         Capability(
+            OPENING_MATCH,
+            "Exact opening, from the season",
+            "finds the season's opening in an episode by its sound and sets both ends to the picture, as two of your "
+            "confirmed episodes of the season show it, so Plex's opening can be made exact",
+            False,
+            acts=False,
+        ),
+        Capability(
+            OPENING_FILL,
+            "Missing opening, from the season",
+            "where Plex has no opening skip and Reprise found none, takes the stretch that sounds and looks like the "
+            "opening of two of your confirmed episodes of the season",
+            False,
+            acts=False,
+        ),
+        Capability(
             STORY_INSIDE,
             "Story scenes under Plex's credits skip",
             "where Plex's credits skip shows scenes of the episode with names over them, asks you about it under To "
@@ -220,7 +238,7 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
     edge_names = (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES)
-    if name in (*edge_names, ENDING_FILL, PREVIEW_TAIL):
+    if name in (*edge_names, ENDING_FILL, OPENING_MATCH, OPENING_FILL, PREVIEW_TAIL):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == STORY_INSIDE:
         # ``would["span"]`` is Plex's skip: right when the owner's credits start well after it does

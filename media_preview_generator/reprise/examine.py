@@ -32,6 +32,7 @@ from . import (
     creditveto,
     endingpictures,
     localvision,
+    openingmatch,
     patterns,
     postcredits,
     previewtail,
@@ -55,6 +56,8 @@ from .shadow import (
     ENDING_FILL,
     ENDING_PICTURES,
     ESCALATE,
+    OPENING_FILL,
+    OPENING_MATCH,
     POST_CREDITS,
     PREVIEW_TAIL,
     REPLACE,
@@ -94,6 +97,8 @@ LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
 APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, ENDING_FILL, PREVIEW_TAIL, POST_CREDITS, ESCALATE)
 SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
 SONGS_KEPT = 12  # of their songs kept in memory (under 5 MB each)
+OPENING_REFS = 6  # confirmed episodes of the season (nearest first) its opening is compared with
+OPENINGS_KEPT = 24  # of their openings kept in memory (under 1 MB each)
 TAILS_KEPT = 6  # other episodes' endings kept in memory for the story-under-names look (under 2 MB each)
 STORY_CARDS_OPEN = 3  # story-under-names questions that may wait for the owner at once, in the whole library
 STORY_GAP_S = (
@@ -557,6 +562,8 @@ class SelfReliance:
         self.last: dict = {}
         self._songs: OrderedDict[tuple[str, int, int], endingpictures.Song | None] = OrderedDict()
         self._pictures_later: dict[str, float] = {}
+        self._openings: OrderedDict[tuple[str, int, int], openingmatch.Opening | None] = OrderedDict()
+        self._openings_later: dict[str, float] = {}
         self._tails: OrderedDict[str, vm.Frames] = OrderedDict()
         self._previews_later: dict[str, float] = {}
         self._story_looked = 0.0
@@ -619,6 +626,8 @@ class SelfReliance:
             if not (self._hold() or self._paused()):  # looking took a while: Plex may be playing by now
                 self.watch_pictures(now)
                 self.fill_next()
+            if not (self._hold() or self._paused()):
+                self.watch_openings(now)
             extras = [self.watch_previews, self.raise_stories]
             if version_id is None or now - self._story_looked >= STORY_GAP_S:
                 extras.append(self.watch_stories)
@@ -834,6 +843,136 @@ class SelfReliance:
         while len(self._songs) > SONGS_KEPT:
             self._songs.popitem(last=False)
         return song
+
+    def watch_openings(self, now: float) -> bool:
+        """One more episode for the two opening abilities (``openingmatch``), the way ``watch_pictures`` does it for
+        endings: of a season with two or more owner-confirmed openings, the owner-answered episodes first. An episode is
+        looked at again when the confirmed episodes nearest to it or the rules change. They only watch. Returns whether
+        one was looked at."""
+        due = self._openings_due(now)
+        if due is None:
+            return False
+        version_id, refs, confirmed, stamp = due
+        try:
+            found = self._find_opening(version_id, refs, confirmed)
+        except Exception as exc:
+            logger.warning("An opening could not be looked for: {}", type(exc).__name__)
+            self._openings_later[version_id] = now + RETRY_S
+            return False
+        if found is not None:
+            self.record.record(
+                found.name, version_id, found.kind, openingmatch.LOGIC, found.would, found.actual, claim=found.claim
+            )
+        for name in (OPENING_MATCH, OPENING_FILL):
+            keep = {(version_id, "intro")} if found is not None and found.name == name else set()
+            self.record.drop_unacted(name, {version_id}, keep)
+        done = self.state.get("opening_match") or {}
+        done[version_id] = stamp
+        self.state.put("opening_match", done)
+        return True
+
+    def _openings_due(
+        self, now: float
+    ) -> tuple[str, list[openingmatch.Confirmed], list[openingmatch.Confirmed], str] | None:
+        """``(episode, the confirmed openings nearest to it, all of its season's, stamp)``."""
+        store = self.service.store
+        confirmed: dict[tuple[str, int], list[openingmatch.Confirmed]] = {}
+        for version_id, show, truth, _, data in store.truth_cases():
+            span = truth.get("intro")
+            if not span:
+                continue
+            case = json.loads(data)
+            if not case.get("movie"):
+                confirmed.setdefault((show, case["season"]), []).append(
+                    openingmatch.Confirmed(
+                        version_id, int(span[0]), int(span[1]), int(case["duration_ms"]), case["episode"] or 0
+                    )
+                )
+        confirmed = {key: rows for key, rows in confirmed.items() if len(rows) >= 2}
+        if not confirmed:
+            return None
+        done = self.state.get("opening_match") or {}
+        answered = {row.version_id for rows in confirmed.values() for row in rows}
+        for row in sorted(store.catalogue(), key=lambda row: row["version_id"] not in answered):
+            meta, version_id = row["metadata"], row["version_id"]
+            rows = confirmed.get((patterns.show_of(row["server_id"], meta), meta.get("season")))
+            if not rows or self._openings_later.get(version_id, 0) > now:
+                continue
+            refs = openingmatch.references(rows, meta.get("episode") or 0, OPENING_REFS)
+            if len(refs) < 2:
+                continue
+            said = [openingmatch.LOGIC, [r[:4] for r in refs]]
+            stamp = hashlib.sha1(json.dumps(said).encode()).hexdigest()[:12]
+            if done.get(version_id) != stamp:
+                return version_id, refs, rows, stamp
+        return None
+
+    def _find_opening(
+        self,
+        version_id: str,
+        refs: Sequence[openingmatch.Confirmed],
+        confirmed: Sequence[openingmatch.Confirmed],
+    ) -> Finding | None:
+        store = self.service.store
+        version = store.get_media(version_id)
+        bindings = self.service._bindings(version_id) if version else []
+        if not bindings:
+            return None
+        with store.marker_store._reading() as conn:
+            marks = truthcases.plex_before_any_write(conn, version_id, bindings[0][2])
+        plex = next(([m["start_ms"], m["end_ms"]] for m in marks if m["kind"] == "intro"), None)
+        others = [r for r in confirmed if r.version_id != version_id]
+        look = openingmatch.window(plex, others, version.duration_ms)
+        if look is None:
+            return None
+        cfg = replace(localvision.config(), enabled=False)  # sound and pictures only: the model is never asked
+        eyes = self._make_eyes(version.canonical_path, cfg)
+        openings = (o for ref in refs if (o := self._opening(ref, cfg)) is not None)
+        span = openingmatch.find(openings, eyes.samples, eyes.pictures, look, version.duration_ms)
+        if span is None:
+            return None
+        standing = self._opening_standing(version_id, span, plex)
+        if standing is None:
+            return None
+        name, actual = standing
+        return Finding(name, "intro", {"span": [span.start_ms, span.end_ms]}, actual, True)
+
+    def _opening(self, ref: openingmatch.Confirmed, cfg: localvision.Config) -> openingmatch.Opening | None:
+        """One confirmed opening's sound and pictures, read once while it is kept."""
+        key = ref[:3]
+        if key in self._openings:
+            self._openings.move_to_end(key)
+            return self._openings[key]
+        media = self.service.store.get_media(ref.version_id)
+        if media is None:
+            return None
+        eyes = self._make_eyes(media.canonical_path, cfg)
+        opening = openingmatch.read_opening(eyes.samples, eyes.pictures, ref)
+        self._openings[key] = opening
+        while len(self._openings) > OPENINGS_KEPT:
+            self._openings.popitem(last=False)
+        return opening
+
+    def _opening_standing(
+        self, version_id: str, span: Sequence[int], plex: list[int] | None
+    ) -> tuple[str, dict | None] | None:
+        """Which opening ability a span found at ``span`` belongs to, and what Reprise says without it: the cross-check's
+        answer or else Plex's marker (``OPENING_MATCH``), nothing at all (``OPENING_FILL``, only where ``replay.standing``
+        would take it), None when something else speaks against it."""
+        from .learning import build_case
+
+        case = build_case(self.service, version_id, need_truth=False)
+        if case is None:
+            return None
+        learner = getattr(self.service, "learner", None)
+        lessons = learner.lessons(case.show) if learner else ()
+        standing = replay.standing(case, "intro", span, lessons)
+        if standing == "fills":
+            return OPENING_FILL, None
+        answer = replay.decide_case(case, lessons).get("intro") if standing == "corrects" else None
+        if answer is not None:
+            return OPENING_MATCH, {"span": answer.span(), "how": answer.how}
+        return (OPENING_MATCH, {"span": plex, "how": "plex"}) if plex else None
 
     def watch_previews(self, now: float) -> bool:
         """The preview ability's record for the episodes the owner has answered, whose answers are its test: each one
