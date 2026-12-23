@@ -42,6 +42,7 @@ SHOW_PATTERN = "show_pattern"
 CHAPTER_FIT = "chapter_fit"
 SEASON_ENDING = "season_ending"
 ENDING_PICTURES = "ending_pictures"
+ENDING_FILL = "ending_fill"
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,13 @@ CAPABILITIES: dict[str, Capability] = {
             "confirmed episodes of the season show it",
             False,
         ),
+        Capability(
+            ENDING_FILL,
+            "Missing ending, from its first and last picture",
+            "where Plex has no credits skip and Reprise found none, takes the stretch between the pictures the season's "
+            "ending song starts and stops on, as two of your confirmed episodes of the season show it",
+            False,
+        ),
     )
 }
 
@@ -149,7 +157,7 @@ MIN_EXACT = 0.8  # ... and this share of what it claimed was within a second of 
 
 # Rules an ability's record was voided for, once each: a change that makes what it recorded so far worthless (it stood
 # behind answers the owner kept) starts its record afresh the first time the new rules run. ``{ability: rules}``.
-RESETS = {BOUNDARY: "edge-check-2"}
+RESETS = {BOUNDARY: "edge-check-2", ENDING_PICTURES: "ending-pictures-2"}
 PROMOTE_AFTER_S = 24 * 3600  # between the message and the turning on
 MAX_ROLLBACKS = 2  # after this many drops back to watching it stays there until the owner turns it on
 
@@ -195,7 +203,16 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     """How one written-down decision of ability ``name`` compares with the owner's answer ``truth`` (``[start, end]`` of
     the same kind). ``would`` and ``actual`` are what ``record`` was given."""
     shown = (actual or {}).get("span")
-    if name in (BOUNDARY, REPLACE, SAME_SEGMENT, SHOW_PATTERN, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES):
+    if name in (
+        BOUNDARY,
+        REPLACE,
+        SAME_SEGMENT,
+        SHOW_PATTERN,
+        CHAPTER_FIT,
+        SEASON_ENDING,
+        ENDING_PICTURES,
+        ENDING_FILL,
+    ):
         return _edge_state(duration_ms, truth, would["span"], shown)
     if name == POST_CREDITS:
         if would["final"]:
@@ -550,6 +567,12 @@ class Shadow:
             return False
         self._set(name, KEPT_OFF, self._clock() if now is None else now, promote_at=None, note="you kept it off")
         return True
+
+    def waiting_to_act(self, name: str) -> list[tuple[str, list[int]]]:
+        """``[(version_id, span)]``: the skips ``name`` wrote down that have changed nothing yet, those written while it
+        only watched included."""
+        rows = self._query("SELECT version_id,would FROM reprise_shadow WHERE name=? AND claim=1 AND acted=0", name)
+        return sorted((r["version_id"], json.loads(r["would"])["span"]) for r in rows)
 
     def mark_acted(self, name: str, version_id: str, kind: str) -> None:
         """Note that ability ``name`` changed what Reprise did for ``kind`` of this episode, so a later answer from the
