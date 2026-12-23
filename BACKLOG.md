@@ -10,19 +10,12 @@ Nothing.
 
 ## Next
 
-1. **Plex's openings start and stop a few seconds off, in nearly every season.** Measured on 2026-12-23 on 2,093 openings in
-   197 seasons: Plex starts a median 1.8 s early (562 of them 3 s or more, which cuts the last line before the titles) and
-   stops a median 2.5 s early. All of these are set right by hand now and count as the owner's answers; a new episode still
-   gets Plex's guess. Build it watching-only, for the next episode of a season that has two confirmed openings. What worked:
-   - *Where:* the loudness of the sound in 14 pitch bands (60 to 2,000 Hz) every 25 ms, compared over 0.8 s after taking each
-     band's own average off. Above 0.33 is the same sound. It is right to 0.1 to 0.3 s and does not mind another mix.
-   - *Exact pictures:* from inside the opening outwards, the last picture both episodes share before 10 differing ones. Compare
-     shapes (correlation of a small grey picture, 0.88), never brightness: dark openings fool a plain difference.
-   - *Where the last pictures differ per episode* (a title card with the episode's name, as in Demon Slayer): the first hard
-     cut after the shared sound. *Where the titles start on black* (The Mandalorian): the start of the black.
-   - *Traps:* two openings in one season (group the episodes by which of them match); a logo or rating card every episode
-     starts with (South Park, HBO shows) belongs to the skip when nothing of the story comes before it; a quote on black
-     after the titles (The Wire) does not.
+1. **Exact openings, what is left.** `opening_match` and `opening_fill` find an opening from the season's confirmed
+   ones (`DESIGN.md`) but only write down what they find: neither can act yet. To let them, the found span needs its own
+   way to Plex under the ordinary send rules (over a Plex-only marker for `opening_match`; `ending_fill`'s path is for
+   credits only). No answer today: a version of the song that only one other confirmed episode has (Parks and Recreation
+   season 1), a theme whose length changes from episode to episode (Doctor Who), titles that start over a rating card or
+   a scene that differs per episode, and an opening whose story starts before the song ends.
 2. **The preview, what is left.** `preview_tail` runs credits through the next-episode preview, watch-only until its
    record earns it (`DESIGN.md`). Left: it says nothing for a preview that has no title card at its start, or ends on
    footage; a preview over 60 s; a show without 5 confirmed episodes of the same gap; and an unanswered episode that was
