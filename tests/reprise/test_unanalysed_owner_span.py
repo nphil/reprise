@@ -152,15 +152,26 @@ def test_an_answer_with_no_analysis_behind_it_teaches_but_is_not_scored(lab):  #
         assert truthcases.make_case(conn, ep.vid, chapter_marks=(), online=()).analysed
 
 
-def test_a_later_analysis_keeps_the_given_span_and_suggests_a_correction(plant, monkeypatch):  # noqa: F811
-    vid, other = plant.add_episodes(2)
-    approvals.decide(plant.service, vid, 0, "intro", "skip", start_ms=1_000, end_ms=1_500)
+@pytest.mark.parametrize(
+    ("start", "end", "asked"),
+    [(1_000, 14_500, [(1_000, 14_500)]), (3_000, 5_000, [])],
+    ids=["the song goes on after it", "only a piece of the song was matched"],
+)
+def test_a_later_analysis_keeps_the_given_span_and_asks_only_where_the_song_goes_on(
+    plant,  # noqa: F811
+    monkeypatch,
+    start,
+    end,
+    asked,
+):
+    vid, other = plant.add_episodes(2, duration_ms=30_000)
+    approvals.decide(plant.service, vid, 0, "intro", "skip", start_ms=1_000, end_ms=9_000)
     [span] = plant.store.get_result(vid).ranges
     reference = plant.versions["ep2"]
     assert reference.id == other
     [(_, provenance)] = admit_references(plant.versions["ep1"], [reference], plant.store)
     episode = SimpleNamespace(audio="123", reference=reference, provenance=provenance)
-    found, later = confirmed(episode, "intro", 1_000, 4_900)
+    found, later = confirmed(episode, "intro", start, end)
     monkeypatch.setattr(
         analysis, "analyze", lambda *args, **kwargs: AnalysisDraft(tuple(found), (later,), "complete", ())
     )
@@ -170,5 +181,4 @@ def test_a_later_analysis_keeps_the_given_span_and_suggests_a_correction(plant, 
     result = plant.store.get_result(vid)
     assert result.analysis_status == "complete"
     assert [r for r in result.ranges if r.origin == "owner"] == [replace(span)]
-    [asked] = plant.store.open_corrections()[vid]
-    assert (asked["start_ms"], asked["end_ms"]) == (1_000, 4_900)
+    assert [(c["start_ms"], c["end_ms"]) for c in plant.store.open_corrections().get(vid, [])] == asked

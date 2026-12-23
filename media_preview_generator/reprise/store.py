@@ -1177,19 +1177,18 @@ class RepriseStore:
             )
         return True
 
-    def withdraw_corrections(self, keep, by_hand):
-        """Drop every open correction the nightly self-check made that is not in ``keep`` (``(version_id, kind,
-        start_ms, end_ms)``): what the owner's answers or the evidence say now no longer supports it. One whose reason
-        starts with ``by_hand`` was asked for by the owner or an agent, or comes from a new look at the episode, and
-        stays. Returns how many were dropped."""
+    def withdraw_corrections(self, keep, made_here):
+        """Drop every open correction whose reason ``made_here`` knows as its own and that is not in ``keep``
+        (``(version_id, kind, start_ms, end_ms)``): what the owner's answers or the evidence say now no longer supports
+        it. Corrections from anywhere else stay. Returns how many were dropped."""
         with self.transaction() as c:
             gone = [
                 row["rowid"]
                 for row in c.execute(
                     "SELECT rowid,version_id,kind,start_ms,end_ms,reason FROM reprise_corrections WHERE status='open'"
                 )
-                if not row["reason"].startswith(by_hand)
-                and (row["version_id"], row["kind"], row["start_ms"], row["end_ms"]) not in keep
+                if (row["version_id"], row["kind"], row["start_ms"], row["end_ms"]) not in keep
+                and made_here(row["reason"])
             ]
             c.executemany("DELETE FROM reprise_corrections WHERE rowid=?", [(rowid,) for rowid in gone])
         return len(gone)

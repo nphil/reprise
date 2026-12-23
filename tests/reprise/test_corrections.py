@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.reprise import approvals, corrections, replay
+from media_preview_generator.reprise import approvals, corrections, examine, replay, shadow
+from media_preview_generator.reprise.examine import Finding
 from media_preview_generator.reprise.learning import Learner
 from media_preview_generator.reprise.models import ReviewRefused
 from tests.reprise.test_approvals import analyse, client, lab, owner_spans  # noqa: F401
@@ -109,7 +110,7 @@ def test_credits_the_owner_runs_through_the_preview_are_not_cut_back_to_the_song
     assert [(p.start_ms, p.end_ms) for p in found] == ([proposed] if proposed else [])
 
 
-def test_the_self_check_withdraws_what_the_evidence_no_longer_supports_but_not_what_was_asked_for(store):  # noqa: F811
+def test_the_self_check_withdraws_only_its_own_suggestions_the_evidence_no_longer_supports(store):  # noqa: F811
     state = {}
     learner = Learner(
         SimpleNamespace(store=store),
@@ -119,14 +120,18 @@ def test_the_self_check_withdraws_what_the_evidence_no_longer_supports_but_not_w
     asked = {"intro": [70_000, 150_000]}
     before = case(**AGREED_INTRO, truth=asked)
     store.save_truth_case("v", "show", asked, 1.0, json.dumps(before.to_json()))
-    by_hand = f"{corrections.MANUAL_PREFIX} the intro."
-    store.add_correction("w", "intro", 1, 2, (3, 4), "Added by request", by_hand, 1.0)
-    assert learner.suggest() == 1 and set(store.open_corrections()) == {"v", "w"}
+    by_hand = corrections.manual_reason("intro", (70_000, 150_000), (60_000, 150_000), None)
+    store.add_correction("asked", "intro", 60_000, 150_000, (70_000, 150_000), "Added by request", by_hand, 1.0)
+    looked = Finding(
+        shadow.AUDIT, "intro", {"span": [60_000, 150_000]}, None, True
+    )  # the picture and sound check's own
+    examine.SelfReliance(SimpleNamespace(store=store), None, None)._suggest("looked", before, looked, 1.0)
+    assert learner.suggest() == 1 and set(store.open_corrections()) == {"v", "asked", "looked"}
 
     now = case(**AGREED_INTRO, plex=[("intro", 70_000, 150_000)], truth=asked)  # Plex's own skip backs the approval
     store.save_truth_case("v", "show", asked, 2.0, json.dumps(now.to_json()))
 
-    assert learner.suggest() == 0 and set(store.open_corrections()) == {"w"}
+    assert learner.suggest() == 0 and set(store.open_corrections()) == {"asked", "looked"}
 
 
 def test_the_self_check_proposes_from_the_owners_cases_once_and_never_again_what_they_kept_their_approval_against(

@@ -73,6 +73,12 @@ def reason(
     return f"{text} {STORY_NOTE}" if story else text
 
 
+def by_self_check(reason: str) -> bool:
+    """Whether the nightly self-check made the suggestion with this reason (:func:`reason` wrote it): not the owner, an
+    agent, a new look at the episode, or the check of the picture and the sound."""
+    return any(f" agree {what} runs " in reason for what in ("the intro", "the credits"))
+
+
 def manual_reason(kind: str, approved: tuple[int, int], proposed: tuple[int, int], note: str | None) -> str:
     what = "the intro" if kind == "intro" else "the credits"
     text = (

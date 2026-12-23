@@ -238,7 +238,7 @@ class Learner:
                     now,
                 ):
                     added += 1
-        withdrawn = store.withdraw_corrections(supported, corrections.MANUAL_PREFIX)
+        withdrawn = store.withdraw_corrections(supported, corrections.by_self_check)
         self.state.put("corrections_checked", stamp)
         logger.info("Self-check of approved skips: {} correction(s) suggested, {} withdrawn", added, withdrawn)
         return added

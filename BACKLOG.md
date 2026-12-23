@@ -16,9 +16,12 @@ Nothing.
    whole-ending answer stand as a pick of its own, through every hard gate, watch-only first with its own record.
 2. **Run the credits through the preview by itself.** The owner wants the next-episode preview skipped too, never a story
    scene (118 My Hero Academia endings were lengthened by hand on 2026-12-22, each checked on frames). Without chapters
-   Reprise's own answers stop with the song. Tell a preview from a story scene (its place, its length, its title card, the
-   same narration as in other episodes) and take the end of the file only when it is one. Test set: those 118, plus the
-   endings with story after the song (S4E1, S4E23, S4E25, S5E13, S5E16, S5E18, S5E25, S7E4, S7E17), which must stay short.
+   Reprise's own answers still stop with the song: the show's lesson is there (the databases stop 29 to 33 s before the end
+   of the file, and he ran all 94 of those to the end), but a lesson may move an edge by at most 20 s
+   (`consensus.TAUGHT_MS`), and this preview is 31 s. Do not just raise that number: let a lesson that runs to the end of
+   the file go further only when the story-after-the-credits check has looked at the stretch it adds, watch-only first.
+   Test set: those 118, plus the endings with story after the song (S4E1, S4E23, S4E25, S5E13, S5E16, S5E18, S5E25, S7E4,
+   S7E17), which must stay short.
 3. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
    see `DESIGN.md`). On 159 confirmed episodes it answered 59 and was never wrong on frames. What gets no answer: a
    season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become summer trees),
@@ -67,7 +70,9 @@ Nothing.
     episode it could act on, so check its first findings on frames. It needs 5 confirmed episodes of a season with the
     same ending offsets, so a season's first episodes are never helped.
 16. The episode list still says "Not analyzed" for an episode that has a skip you set yourself and no analysis.
-    An episode Plex holds as two files is also listed twice under "ready to send" (sending it once is enough).
+    An episode Plex holds as two files is also listed twice under "ready to send" (sending it once is enough), and
+    Reprise's own senders (`AutoSender._copies`) still leave it to the owner when both files' credits run to the end and
+    the files are a few milliseconds apart in length.
 17. The comparison hold (`patterns.comparison_off`) has a thin margin on show 21556: its intro comparison is off on exactly
   5 of its latest 10 confirmed episodes, so one more miss holds its comparison-only intros (2 right sends on the 12-22
   cases).

@@ -94,15 +94,15 @@ class Plant:
         self.manager.close()
         self.markers.close()
 
-    def add_episodes(self, count):
+    def add_episodes(self, count, duration_ms=7000):
         cfg = self.registry.get_config("server")
         for number in range(1, count + 1):
             name = f"ep{number}"
             path = self.library / f"{name}.mkv"
             path.write_bytes(name.encode() * 50)
-            version = media_version(str(path), 7000, "sig")
+            version = media_version(str(path), duration_ms, "sig")
             identity = PlaybackIdentity(
-                "machine", f"rk-{number}", name, name, f"/part/{name}", path.stat().st_size, 7000, "123"
+                "machine", f"rk-{number}", name, name, f"/part/{name}", path.stat().st_size, duration_ms, "123"
             )
             metadata = {
                 "library_id": "library",
