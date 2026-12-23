@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import sqlite3
 import time
 import uuid
@@ -26,7 +25,7 @@ from ..markers.publishers import plex_db
 from ..markers.publishers.base import Capability
 from . import chapters, credits_rules
 from .admission import stable_metadata
-from .identity import is_current
+from .identity import is_current, one_look, realpath
 from .models import (
     AUTO_ACTOR,
     NothingToPublish,
@@ -452,6 +451,7 @@ class ReprisePublisher:
             "tagging_sequence": sequence,
         }
 
+    @one_look()
     def _canonical(self, snapshot, identity, media_version_id, expected_revision, actor=AUTO_ACTOR, remove=()):
         """What every playable version of the item says it should hold: ``(canonical, projection)``. A ``remove``
         (kinds the owner takes out of Plex altogether) projects nothing: the item then holds no skip of those kinds,
@@ -463,11 +463,16 @@ class ReprisePublisher:
         if {m["metadata_item_id"] for m in media} != set(metadata):
             raise PublicationConflict("Plex metadata is missing or deleted")
         plex_now = _plex_skips(snapshot)
+        # Only this item's bindings (by the primary key): reading every file of the server took most of a send, since
+        # each row fetched waits for the interpreter while an analysis runs in this process.
+        items = sorted({str(m["metadata_item_id"]) for m in media})
         with self.store.marker_store._reading(snapshot=True) as conn:
             bindings = _rows(
                 conn,
-                "SELECT * FROM reprise_bindings WHERE machine=? AND active=1 ORDER BY rating_key,media_id,part_id,audio_id,version_id",
-                (identity.plex_machine_identifier,),
+                "SELECT * FROM reprise_bindings WHERE machine=? AND active=1 "  # noqa: S608 - only "?" marks
+                f"AND rating_key IN ({','.join('?' * len(items))}) "
+                "ORDER BY rating_key,media_id,part_id,audio_id,version_id",
+                (identity.plex_machine_identifier, *items),
             )
         canonical, wanted, own, lengths = [], None, None, set()
         selected_found = False
@@ -525,7 +530,7 @@ class ReprisePublisher:
                 if not cfg:
                     raise PublicationConflict("The bound server configuration disappeared")
                 candidates = apply_path_mappings(part["file"], cfg.path_mappings)
-                if version.canonical_path not in {os.path.realpath(p) for p in candidates}:
+                if version.canonical_path not in {realpath(p) for p in candidates}:
                     raise PublicationConflict("Plex now points to a different media file")
             for binding in matches:
                 bound = PlaybackIdentity(**json.loads(binding["identity"]))
@@ -1012,6 +1017,7 @@ class ReprisePublisher:
         else:
             conn.execute("DELETE FROM sqlite_sequence WHERE name='taggings'")
 
+    @one_look()
     def _generation_current(self, payload):
         for entry in payload["canonical"]:
             version = self.store.get_media(entry["version"]["id"])

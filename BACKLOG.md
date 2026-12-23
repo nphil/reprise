@@ -105,8 +105,6 @@ Nothing.
     play. Let an owner's answer say that a scene follows.
 23. **Removing a skip needs an analysed episode.** `POST /approvals/decide` with `remove` answers 404 while Reprise has no
     result for the episode, though setting a skip there works. Let the owner take a skip away in both cases.
-24. **Setting skips is slow while episodes are analysed.** Setting and sending took about 10 s per episode with three
-    analyses running, against under 1 s with them paused (2026-12-23). A season sent from Review waits minutes.
 25. **False alarms in the log.** Looking back at an episode makes no online call on purpose (`learning._Offline` raises), but
     `online._answer` logs each one as "lookup failed: RuntimeError", about 150 lines an hour. Say nothing for that case, so a
     database that really fails stands out.

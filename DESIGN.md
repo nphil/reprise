@@ -283,6 +283,10 @@ Problem. The NAS analysed about 1.5 episodes an hour, with The Office and Commun
 - Python's own work, the question of a Rust rewrite: not worth it. Python's per-frame work is about 373 of the 2,265 CPU s (16%) of S01E15; the largest part left is the ffprobe video audit (44%), which is already C and is the independent check that must stay. A rewrite would save perhaps 5 to 8% and would add a compiled build to CI and a second copy of the frame checks that has to stay bit-exact with the first.
 - The Proxmox host as a second worker: not now. It has an AMD APU (8 cores, 16 threads; a Vega iGPU with VAAPI only, no NVIDIA), 29 GB of RAM already promised to the Home Assistant VM (16 GB), the Cody worker (10 GB) and the forge runner (8 GB), a load of 8 to 15, and 1 Gb Ethernet to a library it can reach only over NFS. Work could go there only through a new remote decode with its own checks, and the two fixes above save more than its spare cores could add. If it gets idle cores, the ffprobe audits over NFS are the piece that would move most easily.
 
+## Sending one episode fast (2026-12-23)
+
+While analyses run in this process, every row fetched from a database and every system call waits its turn for the interpreter, so a send costs what it reads, not what it computes. A send reads only the bindings of the Plex item it writes (never the whole server's), one pass of checks looks at each file once (`identity.one_look`; such a block only reads, a write inside it would not be seen), and Plex's table layout is read one row per table. Today's Plex backup is still made once per UTC day, before the first write, and checked; nothing about what is verified changed.
+
 ## Self-reliance: checks that watch first, then act (2026-12-09)
 
 Problem. Agents were fixing Reprise's mistakes by hand: looking at frames around an edge, noticing story after "final" credits, doubting a credits start the text detector gave, auditing approvals. The aim is for Reprise to do these itself and use the local vision model only where picture and sound cannot decide.
