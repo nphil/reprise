@@ -11,7 +11,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.reprise.admission import admit_references
 from media_preview_generator.reprise.identity import media_version
 from media_preview_generator.reprise.models import DecisionRange, Evidence, PlaybackIdentity
-from media_preview_generator.reprise.publishing import owner_sentence
+from media_preview_generator.reprise.publishing import owner_sentence, plex_moved_on, worth_trying_again
 from media_preview_generator.reprise.service import RepriseService, _mapping_fingerprint
 from media_preview_generator.reprise.store import RepriseStore
 from media_preview_generator.reprise.verification_profile import PROFILE_FINGERPRINT, PROFILE_ID
@@ -181,6 +181,29 @@ def test_external_edit_after_prepare_refuses_apply(case):
     with pytest.raises((ValueError, RuntimeError)):
         c["publisher"].apply(change, "owner")
     assert _rows(c["plex"]) == edited
+
+
+def _plex_tags_another_episode(c):
+    """What Plex does all night: a tag on some other item, which takes the next number in its tag table."""
+    with sqlite3.connect(c["plex"]) as db:
+        db.execute("INSERT INTO taggings (metadata_item_id, tag_id, text) VALUES (999, 12, 'elsewhere')")
+
+
+def test_a_send_plex_overtook_is_known_not_to_have_happened_and_works_when_sent_again(case):
+    c = case
+    change = _prepare(c)
+    _plex_tags_another_episode(c)
+
+    with pytest.raises((ValueError, RuntimeError)) as refused:
+        c["publisher"].apply(change, "owner")
+
+    _plex_tags_another_episode(c)  # it goes on: Plex's rows now match neither the plan nor what was there before it
+    assert plex_moved_on(refused.value) and worth_trying_again(refused.value)
+    assert c["publisher"].recover(change)["status"] == "prepared"
+    c["publisher"].abandon(change, "owner")
+    again = _prepare(c)
+    assert c["publisher"].apply(again, "owner")["status"] == "applied"
+    assert [row[1] for row in _rows(c["plex"])["taggings"]] == [999, 999, 1]
 
 
 def test_external_edit_after_apply_refuses_undo(case):
