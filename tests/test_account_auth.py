@@ -68,14 +68,14 @@ def _settings_file(tmp_path) -> dict:
     return json.loads((tmp_path / "settings.json").read_text())
 
 
-def create_account(client, username="nitin", password=PASSWORD, confirm=None):
+def create_account(client, username="nphil", password=PASSWORD, confirm=None):
     return client.post(
         "/welcome",
         data={"username": username, "password": password, "confirm_password": password if confirm is None else confirm},
     )
 
 
-def sign_in_with_form(client, username="nitin", password=PASSWORD, **extra):
+def sign_in_with_form(client, username="nphil", password=PASSWORD, **extra):
     return client.post("/login", data={"username": username, "password": password, **extra})
 
 
@@ -126,7 +126,7 @@ class TestFirstRun:
         raw = (tmp_path / "auth.json").read_text()
         account = json.loads(raw)["account"]
         assert PASSWORD not in raw
-        assert account["username"] == "nitin"
+        assert account["username"] == "nphil"
         assert account["password_hash"].startswith("scrypt:")
 
     def test_the_same_password_hashes_differently_each_time(self, client, tmp_path, app):
@@ -142,10 +142,10 @@ class TestFirstRun:
     @pytest.mark.parametrize(
         ("username", "password", "confirm", "message"),
         [
-            ("nitin", "short", "short", "at least 8 characters"),
-            ("nitin", PASSWORD, "something else entirely", "don't match"),
+            ("nphil", "short", "short", "at least 8 characters"),
+            ("nphil", PASSWORD, "something else entirely", "don't match"),
             ("   ", PASSWORD, PASSWORD, "Choose a username"),
-            ("nitin-the-owner", "NITIN-THE-OWNER", "NITIN-THE-OWNER", "same as the username"),
+            ("nphil-the-owner", "NPHIL-THE-OWNER", "NPHIL-THE-OWNER", "same as the username"),
         ],
     )
     def test_a_bad_username_or_password_is_refused_with_the_reason(
@@ -168,7 +168,7 @@ class TestSetupClosesForGood:
         assert resp.status_code == 403
         assert sign_in_with_form(app.test_client(), "intruder", "intruder-password").status_code == 401
         assert sign_in_with_form(app.test_client()).status_code == 302
-        assert _auth_file(tmp_path)["account"]["username"] == "nitin"
+        assert _auth_file(tmp_path)["account"]["username"] == "nphil"
 
     def test_the_welcome_page_is_gone_once_an_account_exists(self, owner, app):
         assert owner.get("/welcome").status_code == 302
@@ -216,17 +216,17 @@ class TestSignIn:
 
         username_input = re.search(r'<input id="username"[^>]*>', page, re.S).group(0)
         password_input = re.search(r'<input id="password"[^>]*>', page, re.S).group(0)
-        assert 'value="nitin"' in username_input and "autofocus" not in username_input
+        assert 'value="nphil"' in username_input and "autofocus" not in username_input
         assert "autofocus" in password_input
 
-    @pytest.mark.parametrize("username", ["somebody-else", "", "nitin "])
+    @pytest.mark.parametrize("username", ["somebody-else", "", "nphil "])
     def test_only_the_owners_username_gets_in(self, app, username):
         browser = app.test_client()
 
         resp = sign_in_with_form(browser, username)
 
-        assert (resp.status_code == 302) == (username.strip() == "nitin")
-        assert (browser.get("/reprise").status_code == 200) == (username.strip() == "nitin")
+        assert (resp.status_code == 302) == (username.strip() == "nphil")
+        assert (browser.get("/reprise").status_code == 200) == (username.strip() == "nphil")
 
     def test_the_right_password_signs_in(self, app):
         browser = app.test_client()
@@ -237,7 +237,7 @@ class TestSignIn:
         assert browser.get("/reprise").status_code == 200
 
     def test_the_username_ignores_capitals(self, app):
-        assert sign_in_with_form(app.test_client(), "NITIN").status_code == 302
+        assert sign_in_with_form(app.test_client(), "NPHIL").status_code == 302
 
     def test_signing_out_ends_the_session(self, app):
         browser = app.test_client()
@@ -267,8 +267,8 @@ class TestSignIn:
     def test_the_json_login_takes_the_same_credentials(self, app):
         browser = app.test_client()
 
-        wrong = browser.post("/api/auth/login", json={"username": "nitin", "password": "nope-nope-nope"})
-        right = browser.post("/api/auth/login", json={"username": "nitin", "password": PASSWORD})
+        wrong = browser.post("/api/auth/login", json={"username": "nphil", "password": "nope-nope-nope"})
+        right = browser.post("/api/auth/login", json={"username": "nphil", "password": PASSWORD})
 
         assert wrong.status_code == 401
         assert wrong.get_json()["success"] is False
@@ -572,7 +572,7 @@ class TestRecoveryFromAForgottenPassword:
         assert owner.get("/reprise").status_code == 302
         assert sign_in_with_form(app.test_client()).status_code == 401
         assert sign_in_with_form(app.test_client(), password="the new password").status_code == 302
-        assert _auth_file(tmp_path)["account"]["username"] == "nitin"
+        assert _auth_file(tmp_path)["account"]["username"] == "nphil"
 
     def test_reset_password_refuses_a_mismatch_and_a_missing_account(self, owner, app, monkeypatch, capsys):
         from media_preview_generator.web import account_cli, auth
@@ -620,9 +620,9 @@ class TestFormsNeedThePagesToken:
         from media_preview_generator.web import auth
 
         client = make_app(csrf=True).test_client()
-        auth.create_account("nitin", PASSWORD)
+        auth.create_account("nphil", PASSWORD)
 
-        resp = client.post("/login", data={"username": "nitin", "password": PASSWORD})
+        resp = client.post("/login", data={"username": "nphil", "password": PASSWORD})
 
         assert resp.status_code == 400
         assert "expired" in resp.get_data(as_text=True)

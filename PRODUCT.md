@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Nitin manages a self-hosted media library and reviews which repeated material can be skipped without losing unique content. Marquee is a separate playback client that can read approved results.
+nphil manages a self-hosted media library and reviews which repeated material can be skipped without losing unique content. Marquee is a separate playback client that can read approved results.
 
 ## Product Purpose
 
