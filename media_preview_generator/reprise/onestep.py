@@ -199,7 +199,8 @@ def _push(service, change, now=None):
         if change["pending"] == REMOVE:
             remove = (kind,)
         elif change["pending"] == RESTORE:
-            restore = (change["data"]["restore_from"], kind)
+            to, written = change["data"]["restore_from"]
+            restore = (to, kind, written)
         status, detail = _send_one(service, version_id, remove=remove, restore=restore)
     except ReviewRefused as refused:
         return "waiting", str(refused)
@@ -395,10 +396,11 @@ def undo(service, token):
     _restore(service, kind, data["before"])
     waiting = next((o for o in data["replaced"] if o["pending"]), None)
     restore_from = None
-    if waiting:  # the change before this one never reached Plex: that is what is still to be done
+    if waiting and not (source and waiting["pending"] == RESTORE):
+        # the change before this one never reached Plex: that is what is still to be done
         todo, restore_from = waiting["pending"], waiting["restore_from"]
-    elif source:
-        todo, restore_from = RESTORE, source
+    elif source:  # Plex goes back to before this change, or before the one an earlier, unsent undo was taking back
+        todo, restore_from = RESTORE, [waiting["restore_from"][0] if waiting else source, source]
     else:
         todo = None
     change = _record(service, uuid.uuid4().hex, version_id, kind, current, mark, todo, restore_from)

@@ -630,11 +630,11 @@ class ReprisePublisher:
                 raise PublicationRefused(why)
 
     @staticmethod
-    def _plan_restore(conn, before, source, kind):
+    def _plan_restore(conn, before, source, written, kind):
         """``before`` with its ``kind`` markers as they were before the change ``source`` (that change's journalled
         payload), rows and part entry alike; every other marker stays. Refused when Plex's markers of the kind are no
-        longer what that change wrote."""
-        if _served_spans(before, kind) != _served_spans(source["after"], kind):
+        longer what ``written`` (the same change, or a later one of the owner's) wrote."""
+        if _served_spans(before, kind) != _served_spans(written["after"], kind):
             raise PublicationConflict(_PLEX_ROWS_CHANGED)
         marker_tags = {t["id"] for t in before["tags"] if t["tag_type"] == 12}
 
@@ -827,7 +827,8 @@ class ReprisePublisher:
         """Journal what Plex will hold after the change, without writing to it. ``remove`` (``intro`` and/or
         ``credits``) is the owner's removal of Plex's own skips of that kind from the episode: nothing is projected, and
         the item's rows and part entry of that kind are taken out (``NothingToPublish`` when Plex holds none).
-        ``restore`` ``(change_id, kind)`` puts that kind back to what Plex held before that change."""
+        ``restore`` ``(change_id, kind, written_id)`` puts that kind back to what Plex held before ``change_id``,
+        provided Plex still holds of it what ``written_id`` wrote."""
         self._actor(actor)
         remove = sorted(set(remove))
         if remove and (actor == AUTO_ACTOR or not set(remove) <= {"intro", "credits"}):
@@ -835,6 +836,7 @@ class ReprisePublisher:
         if restore and (actor == AUTO_ACTOR or remove or restore[1] not in ("intro", "credits")):
             raise ValueError("Only the owner can take a change to Plex back")
         source = self._load(restore[0])["payload"] if restore else None
+        written = self._load(restore[2])["payload"] if restore else None
         if not isinstance(identity, PlaybackIdentity) or type(expected_revision) is not int:
             raise ValueError("An exact playback identity and revision are required")
         bindings = [b for b in self.store.get_bindings(media_version_id) if b[0] == identity]
@@ -853,7 +855,7 @@ class ReprisePublisher:
                     before, identity, media_version_id, expected_revision, actor, remove, restore
                 )
                 if restore:
-                    after = self._plan_restore(conn, before, source, restore[1])
+                    after = self._plan_restore(conn, before, source, written, restore[1])
                     if _marker_view(after) == _marker_view(before):
                         raise NothingToPublish("Plex already holds what it held before")
                 else:

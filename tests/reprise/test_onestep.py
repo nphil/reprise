@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.reprise import approvals, credits_rules
+from media_preview_generator.reprise import approvals, autosend, credits_rules, onestep
 from media_preview_generator.reprise.autosend import QueuedSender
 from media_preview_generator.reprise.localvision import HIGH
 from tests.reprise.test_approvals import analyse, client, lab, owner_spans  # noqa: F401 - fixtures
@@ -266,3 +266,35 @@ def test_a_request_that_cannot_be_carried_out_says_why(client, lab, held, body, 
 
     assert answer.status_code == status
     assert answer.get_json()["error"] and answer.get_json()["message"].endswith(".")
+
+
+def test_undo_after_an_undo_that_still_waited_puts_plex_back_to_before_both(client, lab, held):
+    ep = lab.episode(1)
+    first = intro(client, ep)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    take_back(client, first)
+    held.clear()
+    second = intro(client, ep, 6_000, 22_000)
+
+    assert take_back(client, second).get_json()["state"] == "in_plex"
+    assert times(lab) == [] and owner_spans(lab, ep) == []
+
+
+def test_a_change_a_restart_cut_off_while_writing_is_sent_again(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    execute = lab.publisher._execute
+
+    def killed(change_id, actor, *, undo):
+        lab.publisher._intent(change_id, "prepared", "applying", actor)
+        raise SystemExit
+
+    monkeypatch.setattr(lab.publisher, "_execute", killed)
+    with pytest.raises(SystemExit):
+        onestep.set_skip(lab.service, ep.vid, "intro", 5_000, 20_000)
+    monkeypatch.setattr(lab.publisher, "_execute", execute)
+    assert times(lab) == [] and lab.publisher.unfinished_writes() == 1
+
+    monkeypatch.setattr(autosend, "CUT_OFF_S", -1)
+
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(5_000, 20_000)] and lab.publisher.unfinished_writes() == 0

@@ -51,6 +51,7 @@ from .verification_profile import ACCEPTED_POLICY_VERSIONS
 KINDS = ("intro", "credits")
 LOOKS_PER_PASS = 40  # most episodes looked at in one pass
 SENDS_PER_PASS = 3  # most episodes sent in one pass
+CUT_OFF_S = 120  # how long a write may sit unfinished before it counts as cut off
 RECHECK_S = 30 * 60  # how long before an analysis that was not ready is looked at again
 FAILED_RETRY_S = 6 * 3600  # how long before a send that failed is tried again
 FAILED_TRIES = 3  # after this many failures an episode is left for the owner
@@ -1238,7 +1239,7 @@ class QueuedSender(AutoSender):
     switch: the owner approved these, and only the Settings switch for sending to Plex at all (``writes_enabled``)
     stands in the way."""
 
-    TABLE = _ATTEMPTS_TABLE  # unused: what this sender decides is kept in the publisher's queue
+    TABLE = _ATTEMPTS_TABLE  # it decides nothing of its own; this is where cut-off automatic sends are finished
 
     def __init__(self, service, concerns, state, *, config_dir, clock=time.time, backup=None, hold=None):
         super().__init__(
@@ -1259,6 +1260,7 @@ class QueuedSender(AutoSender):
         if publisher is None:
             return 0
         self._finish_interrupted(now)  # a write that was cut off would hold everything below back
+        self._finish_cut_off()
         sent, reachable = self._owner_changes(now)
         queued = publisher.queued_sends()
         if queued and reachable and not self.blocked(now):
@@ -1280,6 +1282,25 @@ class QueuedSender(AutoSender):
                     break
         self._tell(publisher.queued_sends(), now)
         return sent
+
+    def _finish_cut_off(self):
+        """The same for a change of the owner's that a restart cut off mid-write: Plex is only read, and what did not
+        arrive is sent again by ``_owner_changes``."""
+        from . import onestep
+        from .approvals import OWNER
+
+        publisher = self.service.publisher
+        if not publisher.unfinished_writes():
+            return
+        for change in onestep.pending(self.service):
+            for row in publisher.list_changes(change["version_id"]):
+                # a write takes seconds; one this old is not running any more
+                if row["actor"] != OWNER or row["state"] != "applying" or time.time() - row["updated_at"] < CUT_OFF_S:
+                    continue
+                try:
+                    publisher.recover(row["id"], OWNER)
+                except Exception:
+                    logger.opt(exception=True).warning("Reprise could not check a change that was cut off")
 
     def _owner_changes(self, now):
         """Send every one-step change that is due (the owner asked for each, so there is no limit per pass):
