@@ -364,26 +364,104 @@ def approved_intro(case):
     return case["store"].get_result(case["version"].id)
 
 
-@pytest.mark.parametrize(
-    ("start", "end", "suggested"),
-    [(15500, 20000, True), (10000, 25500, True), (14900, 20000, False), (10000, 24999, False)],
-)
-def test_a_new_look_suggests_a_correction_only_when_it_differs_from_the_approval_by_over_five_seconds(
-    case, start, end, suggested
-):
-    from media_preview_generator.reprise.approvals import suggest_corrections
+def new_look(case, pieces, approved=(10000, 20000), kind="intro", duration=None):
+    """What a new look that confirmed ``pieces`` suggests about the owner's skip ``approved``."""
+    from media_preview_generator.reprise import approvals
+    from media_preview_generator.reprise.analysis import AnalysisDraft
 
-    before = approved_intro(case)
+    result = finish_under_compatible_profile(case)
     version = case["version"]
-    assert suggest_corrections(case["service"], version.id, looked_again(case, start, end)) == (
-        ["intro"] if suggested else []
+    if duration:
+        data = json.dumps({**asdict(version), "duration_ms": duration})
+        with case["store"].transaction() as db:
+            db.execute("UPDATE reprise_media_versions SET data=? WHERE id=?", (data, version.id))
+        saved = case["store"].save_review(
+            version.id,
+            result.result_revision,
+            [
+                {
+                    "range_id": None,
+                    "kind": kind,
+                    "start_ms": approved[0],
+                    "end_ms": approved[1],
+                    "review_status": "approved",
+                    "acknowledge_owner_span": True,
+                }
+            ],
+            "owner",
+        )
+    else:
+        approvals.decide(
+            case["service"], version.id, result.result_revision, kind, "skip", start_ms=approved[0], end_ms=approved[1]
+        )
+        saved = case["store"].get_result(version.id)
+    draft = AnalysisDraft(
+        (case["evidence"],),
+        tuple(replace(case["proposal"], id=f"p{a}", kind=kind, start_ms=a, end_ms=b) for a, b in pieces),
+        "complete",
+        (),
     )
-    waiting = case["store"].open_corrections().get(version.id, [])
-    assert [(c["start_ms"], c["end_ms"]) for c in waiting] == ([(start, end)] if suggested else [])
+    approvals.suggest_corrections(case["service"], version.id, draft)
     after = case["store"].get_result(version.id)
-    assert after.ranges == before.ranges and after.result_revision == before.result_revision
-    if suggested:
-        assert (waiting[0]["approved_start"], waiting[0]["approved_end"]) == (10000, 20000)
+    assert (after.ranges, after.result_revision) == (saved.ranges, saved.result_revision)  # only ever a suggestion
+    return [(c["start_ms"], c["end_ms"]) for c in case["store"].open_corrections().get(version.id, [])]
+
+
+@pytest.mark.parametrize(
+    ("pieces", "suggested"),
+    [
+        ([(10000, 20000)], []),
+        ([(15500, 20000)], []),  # only a piece of the song was matched: that says nothing against the skip
+        ([(12000, 13000), (17000, 18000)], []),
+        ([(10000, 25001)], [(10000, 25001)]),  # the song goes on after the skip
+        ([(10000, 25000)], []),
+        ([(4999, 12000)], [(4999, 20000)]),  # ... or starts before it; what was not matched at the other end stays
+        ([(5000, 12000)], []),
+        ([(4000, 8000), (9000, 12000)], []),  # five seconds in all are not more than five
+        ([(3000, 8000), (9000, 12000)], [(3000, 20000)]),
+        ([(30000, 40000)], []),  # nothing of the skip itself was matched
+    ],
+)
+def test_a_new_look_questions_an_approval_only_where_the_song_goes_on_outside_it(case, pieces, suggested):
+    assert new_look(case, pieces) == suggested
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "approved", "duration", "pieces", "suggested"),
+    [
+        # the four pieces of the ending the comparison found in My Hero Academia S8E5: a false card before
+        (
+            "matched in pieces",
+            "credits",
+            (1310268, 1432400),
+            1432400,
+            [(1311100, 1319600), (1327500, 1329200), (1347600, 1390000), (1393100, 1397900)],
+            [],
+        ),
+        # My Hero Academia S1E4: a story scene follows the song, and every file ends on the same dub credits
+        (
+            "the same card at the end",
+            "credits",
+            (1319026, 1409033),
+            1476437,
+            [(1340000, 1391000), (1467633, 1474556)],
+            [],
+        ),
+        # Food Wars! S3E8: the approved credits start 42 s into the ending
+        (
+            "starts late",
+            "credits",
+            (1352309, 1395644),
+            1452000,
+            [(1310226, 1317525), (1326408, 1327743), (1341298, 1341840), (1345386, 1348472), (1360000, 1386000)],
+            [(1310226, 1395644)],
+        ),
+        # Community S3E1: twelve seconds of a 27 s opening
+        ("half the opening", "intro", (227315, 238994), 1286000, [(221810, 246200)], [(221810, 246200)]),
+    ],
+)
+def test_what_a_new_look_says_about_real_episodes(case, name, kind, approved, duration, pieces, suggested):
+    assert new_look(case, pieces, approved, kind, duration) == suggested
 
 
 def test_a_new_look_that_only_suggests_or_failed_proposes_nothing(case):

@@ -45,6 +45,8 @@ class PublicationConflict(RevisionConflict, ValueError):
 QUEUE_RETRY_S = 5 * 60
 QUEUE_RETRY_MAX_S = 6 * 3600
 
+COPIES_DISAGREE = "Playable versions, audio tracks, or shared-file siblings disagree"
+
 # What the owner is told when sending to Plex is refused. The refusals above and in ``review.py`` are worded for the
 # code (they name generations, bindings and revisions); each group of them is one sentence here that says what happened
 # and what to do. Keyed by the exact refusal text, without its final full stop.
@@ -128,9 +130,7 @@ _OWNER_SENTENCES = {
     "The selected playback identity is not uniquely bound": _NO_MATCH,
     "The playback binding generation changed": _NO_MATCH,
     "The part key is not an exact token-free playback path": "Plex gave a file address Reprise can't use. Nothing was sent.",
-    "Playable versions, audio tracks, or shared-file siblings disagree": (
-        "The copies of this episode in Plex don't agree with each other. Nothing was sent."
-    ),
+    COPIES_DISAGREE: ("The copies of this episode in Plex don't agree with each other. Nothing was sent."),
     "Plex must have exactly one existing marker tag": _UNREADABLE_MARKER,
     "Existing Plex marker representation is unsupported": _UNREADABLE_MARKER,
     "Existing Plex marker encoding is unsupported": _UNREADABLE_MARKER,
@@ -463,7 +463,7 @@ class ReprisePublisher:
                 "SELECT * FROM reprise_bindings WHERE machine=? AND active=1 ORDER BY rating_key,media_id,part_id,audio_id,version_id",
                 (identity.plex_machine_identifier,),
             )
-        canonical, wanted = [], None
+        canonical, wanted, own, lengths = [], None, None, set()
         selected_found = False
         for item in media:
             parts = [p for p in snapshot["media_parts"] if p["media_item_id"] == item["id"] and _live(p)]
@@ -551,18 +551,27 @@ class ReprisePublisher:
                         spans_only=unbacked,
                     )
                     projection = _projection(projected)
+                # credits that run to the end of each file are one skip, however long each file is
+                shape = [
+                    (kind, start, None if kind == "credits" and end >= version.duration_ms else end)
+                    for kind, start, end in projection
+                ]
                 if wanted is None:
-                    wanted = projection
-                elif projection != wanted:
-                    raise ValueError("Playable versions, audio tracks, or shared-file siblings disagree")
+                    wanted = shape
+                elif shape != wanted:
+                    raise ValueError(COPIES_DISAGREE)
                 if bound == identity and version_id == media_version_id:
-                    selected_found = True
+                    selected_found, own = True, projection
+            lengths.add(version.duration_ms)
             canonical.append({"version": asdict(version), "result": asdict(result), "bindings": matches})
         if not selected_found:
             raise PublicationConflict("The selected exact playback identity is not current")
+        if any(end is None for _, _, end in wanted) and max(lengths) - min(lengths) > plex_db.FINAL_TOLERANCE_MS:
+            raise ValueError(COPIES_DISAGREE)  # Plex could not hold one end as the end of both files
         if actor == AUTO_ACTOR:
-            self._check_automatic(wanted, self.store.get_media(media_version_id))
-        self._check_credits(wanted, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR)
+            self._check_automatic(own, self.store.get_media(media_version_id))
+        self._check_credits(own, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR)
+        wanted = [(kind, start, min(lengths) if end is None else end) for kind, start, end in wanted]
         # Stable JSON shape avoids tuple/list differences after durable reload.
         return json.loads(_json(canonical)), wanted
 
@@ -1133,7 +1142,7 @@ class ReprisePublisher:
             if not remove:
                 return
             if row["state"] in ("undone", "not_applied"):
-                self.store.forget_no_skip(change_id=change_id)
+                self.store.forget_no_skip(change_id)
             elif row["state"] == "applied":
                 versions = {e["version"]["id"] for e in payload["canonical"]}
                 versions |= {c for v in tuple(versions) for c in self.store.other_copies(v)}

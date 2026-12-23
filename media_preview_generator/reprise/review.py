@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from .models import ORIGIN_PLEX, NothingToPublish, PublicationRefused, is_owner_span
-from .policy import blocked_sentence, clock, final_credits_end, owner_blockers, span_limit
+from .policy import blocked_sentence, clock, end_in_file, final_credits_end, owner_blockers, span_limit
 
 
 def reject_legacy_publication() -> None:
@@ -61,6 +61,7 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=(), *, span
         plex_now = {
             (r.kind, r.start_ms, r.end_ms) for r in result.ranges if r.action == "skip" and r.origin == ORIGIN_PLEX
         }
+    plex_now = {*plex_now, *((k, start, end_in_file(k, end, identity.duration_ms)) for k, start, end in plex_now)}
 
     def sent(r):
         """Whether Reprise would write this range to Plex: an owner span unless Plex has exactly it already, and any

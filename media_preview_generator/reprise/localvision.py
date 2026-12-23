@@ -335,6 +335,8 @@ class FfmpegSource:
         times = [
             start_ms + round(float(m.group(1)) * 1000) for m in re.finditer(rb"pts_time:\s*(-?[0-9.]+)", done.stderr)
         ]
+        if done.returncode or not times:  # a file that cannot be read is not one the pictures were not found in
+            raise OSError("no pictures could be read")
         return times, done.stdout
 
     def audio(self, path: str, start_ms: int, end_ms: int) -> bytes:

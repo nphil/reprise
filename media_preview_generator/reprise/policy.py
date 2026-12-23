@@ -46,6 +46,13 @@ def final_credits_end(kind: str, end_ms: int, duration_ms: int, owner: bool, mar
     return end_ms
 
 
+def end_in_file(kind: str, end_ms: int, duration_ms: int) -> int:
+    """Where a skip Plex holds ends in a file of this length: credits that reach its last two seconds run to its end.
+    Plex keeps one set of skips for every file of an episode, and two encodes of one are often a few milliseconds apart
+    in length."""
+    return duration_ms if kind == "credits" and 0 <= duration_ms - END_MARGIN_MS <= end_ms else end_ms
+
+
 def protects(r: DecisionRange) -> bool:
     """Whether a range is something the owner made, locked or approved, which a skip they set must never cover. A keep
     the analysis made itself (``native_signal_unknown``) is not: it says only that comparing episodes could not

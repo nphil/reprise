@@ -1,6 +1,7 @@
 """Corrections: Reprise's proposal to change a skip the owner already approved. It never changes the approval by itself,
 shows both versions, replaces the approval only when the owner approves it, and stops once the owner keeps theirs."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +76,57 @@ def test_a_correction_never_reaches_into_the_story_the_chapters_show_after_the_c
     assert corrections.propose(over_story) == []
     [found] = corrections.propose(inside)
     assert (found.start_ms, found.end_ms) == (1_300_000, 1_380_000)
+
+
+SONG = (1_310_000, 1_400_000)  # the ending song; the preview of the next episode runs from there to the end of the file
+
+
+@pytest.mark.parametrize(
+    ("approved_start", "after_the_song", "proposed"),
+    [
+        # My Hero Academia S2E24, S5E3, S5E5, S5E8 to E11: the owner skips the preview too, a database lists the song
+        (1_310_000, [], None),
+        (1_311_000, [("Preview", 1_400_000, FILE_MS)], None),
+        # ... the end stands, the start can still be wrong
+        (1_330_000, [], (1_310_000, FILE_MS)),
+        # ... and story after the song is never skipped unasked
+        (1_310_000, [("Epilogue", 1_400_000, FILE_MS)], SONG),
+    ],
+)
+def test_credits_the_owner_runs_through_the_preview_are_not_cut_back_to_the_song(
+    approved_start, after_the_song, proposed
+):
+    chapters = [("Ending", *SONG), *after_the_song] if after_the_song else []
+    found = corrections.propose(
+        case(
+            chapters=chapters,
+            online=[("credits", *SONG)],
+            plex=[("credits", *SONG)],
+            truth={"credits": [approved_start, FILE_MS]},
+        )
+    )
+
+    assert [(p.start_ms, p.end_ms) for p in found] == ([proposed] if proposed else [])
+
+
+def test_the_self_check_withdraws_what_the_evidence_no_longer_supports_but_not_what_was_asked_for(store):  # noqa: F811
+    state = {}
+    learner = Learner(
+        SimpleNamespace(store=store),
+        SimpleNamespace(get=lambda key, default=None: state.get(key, default), put=state.__setitem__),
+        clock=lambda: 5000.0,
+    )
+    asked = {"intro": [70_000, 150_000]}
+    before = case(**AGREED_INTRO, truth=asked)
+    store.save_truth_case("v", "show", asked, 1.0, json.dumps(before.to_json()))
+    by_hand = f"{corrections.MANUAL_PREFIX} the intro."
+    store.add_correction("w", "intro", 1, 2, (3, 4), "Added by request", by_hand, 1.0)
+    assert learner.suggest() == 1 and set(store.open_corrections()) == {"v", "w"}
+
+    now = case(**AGREED_INTRO, plex=[("intro", 70_000, 150_000)], truth=asked)  # Plex's own skip backs the approval
+    store.save_truth_case("v", "show", asked, 2.0, json.dumps(now.to_json()))
+
+    assert learner.suggest() == 0 and set(store.open_corrections()) == {"w"}
 
 
 def test_the_self_check_proposes_from_the_owners_cases_once_and_never_again_what_they_kept_their_approval_against(

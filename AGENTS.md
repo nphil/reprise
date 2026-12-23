@@ -24,6 +24,9 @@ Reprise is unsure, it says nothing and leaves Plex unchanged. Asking the owner a
 3. **Replay gate before every release.** It replays every owner-confirmed skip through the new code and the current code.
    The new code must give 0 wrong would-sends and 0 story cuts, and no show may get worse. Record the numbers and the
    case count in the gate notes, because the case set grows and only like-for-like counts can be compared.
+   **Then rehearse it on a copy of the live database** (`scripts/rehearse.py`, copy made with SQLite's own backup, deleted
+   afterwards): the replay sees only saved cases, the rehearsal sees what the new code does to the whole library next. On
+   2026-12-22 a release that passed the replay would have put 231 false cards in Review the next morning.
 4. **Fix the rule, not the episode.** Every manual fix must end as a general rule with tests built from the real
    numbers, so the same kind of mistake cannot come back and never needs a person again.
 5. **Hard gates are never loosened to get more sends.** These are the minimum lengths, the first-half and second-half
@@ -33,7 +36,9 @@ Reprise is unsure, it says nothing and leaves Plex unchanged. Asking the owner a
    and the per-show hold after a miss. If something is stuck,
    add evidence. Do not lower the bar.
 6. **The owner's decisions are protected.** Reprise never rewrites an owner-approved skip. It may only suggest a
-   correction in Review.
+   correction in Review. What Reprise sent by itself is never an answer of the owner's (`truthcases.truth_of`).
+   His rule for endings: the credits skip runs through the next-episode preview to the end of the file, and never over a
+   scene of the story; when story follows the song, the skip stops with the song.
 7. **Docs change in the same commit as the behaviour:** this file, `BACKLOG.md`, `README.md`, `DESIGN.md` and
    `CHANGELOG.md`.
 

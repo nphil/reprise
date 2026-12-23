@@ -14,33 +14,37 @@ Nothing.
    the cross-check already picked, so an episode with no proposal, or never analyzed, stays without one even when its
    ending is found exactly. Most of the 80 missing My Hero Academia credits (2026-12-20) were like that. Let a proven
    whole-ending answer stand as a pick of its own, through every hard gate, watch-only first with its own record.
-2. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
+2. **Run the credits through the preview by itself.** The owner wants the next-episode preview skipped too, never a story
+   scene (118 My Hero Academia endings were lengthened by hand on 2026-12-22, each checked on frames). Without chapters
+   Reprise's own answers stop with the song. Tell a preview from a story scene (its place, its length, its title card, the
+   same narration as in other episodes) and take the end of the file only when it is one. Test set: those 118, plus the
+   endings with story after the song (S4E1, S4E23, S4E25, S5E13, S5E16, S5E18, S5E25, S7E4, S7E17), which must stay short.
+3. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
    see `DESIGN.md`). On 159 confirmed episodes it answered 59 and was never wrong on frames. What gets no answer: a
    season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become summer trees),
-   near-white first or last pictures with names that differ per episode, and shows whose saved endings run over the
-   next-episode card (Food Wars!, Made in Abyss, The Apothecary Diaries). Once it has watched real episodes, try it
-   on openings too (they behave the same way).
-3. **Plex's credits skip over a season finale's story.** Names that roll over the closing scenes make Plex mark the whole
+   near-white first or last pictures with names that differ per episode, and shows whose saved endings run through the
+   preview or the next-episode card (now also My Hero Academia; Food Wars!, Made in Abyss, The Apothecary Diaries). Take
+   the song from what two references share, up to where they stop showing the same pictures, not from the saved end. Once
+   it has watched real episodes, try it on openings too (they behave the same way).
+4. **Plex's credits skip over a season finale's story.** Names that roll over the closing scenes make Plex mark the whole
    stretch as credits, and the story check raised none of these My Hero Academia cases (frames checked 2026-12-22): S2E25
    (21:17 to 22:33, dialogue and the closing ceremony), S8E9 (21:54 to 22:36, an epilogue scene before the ending song) and
    S8E11 (20:54 to 23:20, the "8 years later" cards). S2E25 had a complete analysis, the other two had none, so the check
    must also run on episodes that were never analyzed. Counter-example that must stay quiet: S6E25 (a plain roll).
-4. **Fuller end-credits reading.** Hey Arnold season 3: in 15 of 17 episodes the local model saw only the last 6 to 24 s
+5. **Fuller end-credits reading.** Hey Arnold season 3: in 15 of 17 episodes the local model saw only the last 6 to 24 s
    of the ~46 s credits. Detect the credit cards themselves (text cards on a plain background, the same cards across a
    season), or scan only keyframes of the last ~2 minutes, so credits come out whole. Cases are listed in
    `/data/home/tmp/reprise/review-sheets/arnold/s3-credits-left.json` (owner workspace).
-5. **Episodes with no proposal at all.** About 20 Hey Arnold intros got no local-model span even though the theme is
+6. **Episodes with no proposal at all.** About 20 Hey Arnold intros got no local-model span even though the theme is
    identical in every episode. When the season's theme audio repeats, take the span from the audio match and use the
    model only to confirm it.
-6. **Restarts lose running analyses.** Every deploy interrupts the episodes being analysed (split-credits fixes slipped
+7. **Restarts lose running analyses.** Every deploy interrupts the episodes being analysed (split-credits fixes slipped
    several days because of this). Analyses should resume from a checkpoint, or Reprise should wait for the running ones
    to finish before restarting.
-7. **Measure throughput.** Results carry no completion times, so episodes per hour and finish estimates are guesses.
+8. **Measure throughput.** Results carry no completion times, so episodes per hour and finish estimates are guesses.
    Store started and finished times per analysis and show the rate in the UI.
-8. **A new show's first miss.** The per-show hold only acts after a miss, so a brand-new show's first wrong send cannot be
+9. **A new show's first miss.** The per-show hold only acts after a miss, so a brand-new show's first wrong send cannot be
    held back. Consider a stricter bar for a show's first sends.
-9. **Re-detected markers after a removal.** Undoing "skip" on a card raised because Plex re-detected a marker does not
-   bring the removal back. This is documented. Make it symmetric.
 10. **Credit text in other languages.** The text spotter reads only Latin letters, so Japanese credit cards count as
    "some text". The vision-model study (2026-12-08) is the evidence. Use the model only as a tiebreaker if the study
    supports it.
@@ -63,9 +67,15 @@ Nothing.
     episode it could act on, so check its first findings on frames. It needs 5 confirmed episodes of a season with the
     same ending offsets, so a season's first episodes are never helped.
 16. The episode list still says "Not analyzed" for an episode that has a skip you set yourself and no analysis.
+    An episode Plex holds as two files is also listed twice under "ready to send" (sending it once is enough).
 17. The comparison hold (`patterns.comparison_off`) has a thin margin on show 21556: its intro comparison is off on exactly
   5 of its latest 10 confirmed episodes, so one more miss holds its comparison-only intros (2 right sends on the 12-22
   cases).
+18. **Before a whole-ending check may act** (`chapter_fit`, `season_ending`, `ending_pictures`): when it makes an end final
+    that was not, the story-after-the-credits check has not looked at that longer end yet. It must, first.
+19. **Trials count an end at the song as wrong** where the owner runs the credits through the preview
+    (`shadow._edge_state`). Stopping early there cuts no story, so it should count as close, or those checks can never
+    prove themselves on such shows.
 
 ## Owner decisions pending
 

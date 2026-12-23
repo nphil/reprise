@@ -13,7 +13,7 @@ from media_preview_generator.markers.publishers.base import Capability, Capabili
 from media_preview_generator.reprise import approvals, localvision, plexbackup, reviewrules, truthcases
 from media_preview_generator.reprise.analysis import with_local_model
 from media_preview_generator.reprise.autosend import QueuedSender
-from media_preview_generator.reprise.models import AnalysisDraft, ReviewRefused
+from media_preview_generator.reprise.models import AUTO_ACTOR, AnalysisDraft, ReviewRefused
 from media_preview_generator.reprise.publishing import ReprisePublisher
 from media_preview_generator.reprise.store import RevisionConflict
 from media_preview_generator.web.routes.api_reprise import create_reprise_blueprint
@@ -450,6 +450,47 @@ def test_skip_sets_the_owners_own_exact_skip_and_its_undo_puts_the_suggestion_ba
 
     assert owner_spans(lab, ep) == []
     assert counts(approvals.queue(lab.service)) == {"sure": 0, "needs": 1, "ready": 0}
+
+
+@pytest.mark.parametrize("analysed", [True, False])
+def test_undoing_a_new_time_gives_back_the_skip_it_replaced_on_every_copy(lab, analysed):
+    first = lab.episode(1)
+    second = lab.copy_of(first)
+    if analysed:
+        analyse(lab, first, SURE_INTRO)
+        analyse(lab, second, SURE_INTRO)
+    times = lambda: [[(r.start_ms, r.end_ms) for r in owner_spans(lab, ep)] for ep in (first, second)]  # noqa: E731
+    revision = lab.revision(first) if analysed else 0
+    set_first = approvals.decide(lab.service, first.vid, revision, "intro", "skip", start_ms=5_000, end_ms=20_000)
+
+    moved = approvals.decide(
+        lab.service, first.vid, set_first["revision"], "intro", "skip", start_ms=7_000, end_ms=22_000
+    )
+    assert times() == [[(7_000, 22_000)]] * 2
+
+    back = approvals.decide(lab.service, first.vid, moved["revision"], **moved["undo"])
+
+    assert times() == [[(5_000, 20_000)]] * 2
+    approvals.decide(lab.service, first.vid, back["revision"], "intro", "skip", start_ms=5_000, end_ms=20_000)
+    assert times() == [[(5_000, 20_000)]] * 2
+
+
+def test_a_skip_reprise_set_by_itself_is_no_answer_of_the_owners(lab):
+    ep = analyse(lab, lab.episode(1), SURE_INTRO)
+    held = list(approvals._hold_edits(lab.store.get_result(ep.vid).ranges).values())
+    lab.service.review(ep.vid, lab.revision(ep), [*held, approvals._exact("intro", 5_000, 20_000)], AUTO_ACTOR)
+    answers = lambda: truthcases.truth_of(conn, ep.vid)  # noqa: E731
+
+    with lab.store.marker_store._reading() as conn:
+        assert owner_spans(lab, ep) and answers() == {} and truthcases.versions_with_truth(conn) == []
+
+    done = approvals.decide(lab.service, ep.vid, lab.revision(ep), "intro", "skip", start_ms=6_000, end_ms=20_000)
+    with lab.store.marker_store._reading() as conn:
+        assert answers() == {"intro": [6_000, 20_000]} and truthcases.versions_with_truth(conn) == [ep.vid]
+
+    approvals.decide(lab.service, ep.vid, done["revision"], **done["undo"])
+    with lab.store.marker_store._reading() as conn:
+        assert answers() == {}  # and undoing theirs does not make Reprise's their answer
 
 
 def test_keep_turns_the_suggestion_down_and_its_undo_asks_for_it_again(lab):
@@ -909,6 +950,20 @@ def test_a_decision_over_http_carries_its_own_undo(client, lab):
     assert done.status_code == 200 and done.get_json()["undo"]["decision"] == "restore"
     assert stale.status_code == 409
 
+    # a second answer replaces the first; the page sends its undo back as it came, and the first stands again
+    lab.copy_of(ep)
+    first = done.get_json()
+    second = client.post(
+        "/api/reprise/approvals/decide",
+        json={**body, "expected_revision": first["revision"], "start_ms": 7_000, "end_ms": 22_000},
+    ).get_json()
+    back = client.post(
+        "/api/reprise/approvals/decide",
+        json={"media_version_id": ep.vid, "expected_revision": second["revision"], **second["undo"]},
+    )
+    assert back.status_code == 200
+    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, ep)] == [(6_000, 21_000)]
+
 
 @pytest.mark.parametrize(
     ("path", "body"),
@@ -1237,6 +1292,43 @@ def test_an_approval_given_to_only_one_copy_before_decisions_were_shared_is_sent
     assert len(owner_spans(lab, second)) == 1
 
 
+@pytest.mark.parametrize(("clicked", "difference"), [("first", -1), ("second", -1), ("first", 40), ("second", 40)])
+def test_an_ending_to_the_end_of_the_file_is_one_skip_for_two_files_a_few_milliseconds_apart(lab, clicked, difference):
+    # My Hero Academia S4E2, E8, E9, E10, E12, E13: the two files are 1 ms apart, so one refused the other's end and
+    # Plex was never sent anything ("don't agree")
+    first = lab.episode(1)
+    second = lab.copy_of(first, duration=DURATION + difference)
+    ends = {first.vid: DURATION, second.vid: DURATION + difference}
+    chosen = {"first": first, "second": second}[clicked]
+
+    approvals.decide(lab.service, chosen.vid, 0, "credits", "skip", start_ms=80_000, end_ms=ends[chosen.vid])
+
+    assert [[(r.start_ms, r.end_ms) for r in owner_spans(lab, ep)] for ep in (first, second)] == [
+        [(80_000, ends[first.vid])],
+        [(80_000, ends[second.vid])],
+    ]
+    done = approvals.send(lab.service, "Community", 1, "approved")
+    assert done["failed"] == [] and len(done["sent"]) == 1
+    assert [end for _, end in _marker_times(lab.plex, "credits")] == [min(ends.values())]  # inside both files
+    assert "final" in str(_marker_rows(lab.plex, "credits")[0])  # ... and Plex goes on to the next episode there
+    lab.plex_markers["1"] = [{"kind": "credits", "start_ms": 80_000, "end_ms": min(ends.values())}]
+    assert approvals.season_plan(lab.service, "Community", 1)["ready"] == []  # neither file waits to be sent again
+    again = approvals.send(lab.service, "Community", 1, "approved")
+    assert (again["sent"], again["failed"]) == ([], [])
+
+
+def test_two_files_of_clearly_different_length_do_not_share_an_ending(lab):
+    first = lab.episode(1)
+    lab.copy_of(first, duration=DURATION - 3_000)  # three seconds shorter: another cut, not another encode
+    before = lab.rows()
+
+    approvals.decide(lab.service, first.vid, 0, "credits", "skip", start_ms=80_000, end_ms=DURATION)
+    done = approvals.send(lab.service, "Community", 1, "approved")
+
+    assert done["sent"] == [] and len(done["failed"]) == 1
+    assert lab.rows() == before
+
+
 def test_two_copies_agree_when_one_of_them_also_holds_an_approval_plex_already_serves(lab):
     # My Hero Academia S4E5: one copy had once approved (and sent) an intro Plex serves; the other never did
     first = lab.episode(1)
@@ -1341,6 +1433,34 @@ def test_undoing_a_removal_gives_plex_its_skip_back_exactly_and_forgets_the_no_s
     assert lab.rows() == before
     assert lab.store.no_skip([ep.vid]) == {}
     assert back["undo"]["decision"] == "remove"
+
+
+@pytest.mark.parametrize("where", ["Review", "Library"])
+def test_a_skip_set_where_plexs_was_removed_ends_the_no_skip_and_undoing_it_brings_that_back(lab, where):
+    plex_has_credits(lab)
+    ep = analyse(lab, lab.episode(1), SURE_CREDITS)
+    remove_credits(lab)
+    revision = lab.revision(ep)
+
+    if where == "Library":
+        lab.service.review(
+            ep.vid,
+            revision,
+            [
+                *approvals._hold_edits(lab.store.get_result(ep.vid).ranges).values(),
+                approvals._exact("credits", 80_000, 95_000),
+            ],
+            "owner",
+            own_times=True,
+        )
+        assert lab.store.no_skip([ep.vid]) == {} and len(owner_spans(lab, ep)) == 1
+        return
+    done = approvals.decide(lab.service, ep.vid, revision, "credits", "skip", start_ms=80_000, end_ms=95_000)
+    assert lab.store.no_skip([ep.vid]) == {} and len(owner_spans(lab, ep)) == 1
+
+    approvals.decide(lab.service, ep.vid, done["revision"], **done["undo"])
+
+    assert list(lab.store.no_skip([ep.vid])[ep.vid]) == ["credits"] and owner_spans(lab, ep) == []
 
 
 def test_a_removal_stays_in_recent_changes_with_its_undo_until_it_is_undone(lab):

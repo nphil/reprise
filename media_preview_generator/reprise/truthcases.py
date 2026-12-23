@@ -37,9 +37,18 @@ def _json(value: str | None) -> Any:
 
 def truth_of(conn: sqlite3.Connection, version_id: str) -> dict[str, list[int]]:
     """``{kind: [start_ms, end_ms]}`` the owner decided for this episode: their exact skip now in force, else the skip they
-    approved (also one set aside since because the file or its analysis changed: it was still their answer)."""
+    approved (also one set aside since because the file or its analysis changed: it was still their answer). Reprise
+    keeps the exact skips it sends by itself as the owner's kind of range too, under its own name: those are no answer."""
     found: dict[str, list[int]] = {}
-    for row in conn.execute("SELECT data FROM reprise_ranges WHERE version_id=?", (version_id,)):
+    own = {
+        row["range_id"]
+        for row in conn.execute(
+            "SELECT range_id FROM reprise_manual_overrides WHERE version_id=? AND actor=?", (version_id, AUTO)
+        )
+    }
+    for row in conn.execute("SELECT id,data FROM reprise_ranges WHERE version_id=?", (version_id,)):
+        if row["id"] in own:
+            continue
         r = json.loads(row["data"])
         if r["kind"] in KINDS and r["action"] == "skip" and r["review_status"] == "approved" and r["origin"] == OWNER:
             span = found.setdefault(r["kind"], [r["start_ms"], r["end_ms"]])

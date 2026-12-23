@@ -22,7 +22,7 @@ import numpy as np
 
 from . import visionmatch as vm
 
-LOGIC = "ending-pictures-1"  # change it when the rules change: episodes are then looked at again
+LOGIC = "ending-pictures-2"  # change it when the rules change: episodes are then looked at again
 MIN_SONG_MS, MAX_SONG_MS = 60_000, 150_000
 PAD_MS = 4_000  # pictures kept either side of a reference's song
 SCAN_MS = 7 * 60_000  # the last part of a file looked at sparsely (never past its middle)
@@ -51,6 +51,34 @@ class Song(NamedTuple):
 class Found(NamedTuple):
     start_ms: int
     end_ms: int
+
+
+class Confirmed(NamedTuple):
+    """An ending the owner confirmed, of the season's episode ``episode``."""
+
+    version_id: str
+    start_ms: int
+    end_ms: int
+    duration_ms: int
+    episode: int
+
+    @property
+    def length_ms(self) -> int:
+        return self.end_ms - self.start_ms
+
+
+def references(confirmed: Iterable[Confirmed], episode: int, most: int) -> list[Confirmed]:
+    """The confirmed endings that can say something about ``episode``, nearest episode first, at most ``most``: one per
+    other episode (a second file of an episode is the same pictures again, not a second witness), of an ending song's
+    length, and only those with another one of the same length to agree with (see :func:`same_song`)."""
+    nearest: list[Confirmed] = []
+    seen = {episode}
+    for ref in sorted(confirmed, key=lambda r: (abs(r.episode - episode), r.version_id)):
+        if ref.episode not in seen and MIN_SONG_MS <= ref.length_ms <= MAX_SONG_MS:
+            seen.add(ref.episode)
+            nearest.append(ref)
+    paired = [a for a in nearest if any(a is not b and abs(a.length_ms - b.length_ms) <= SEARCH_MS for b in nearest)]
+    return paired[:most]
 
 
 def _take(frames: vm.Frames, keep) -> vm.Frames:
@@ -198,21 +226,26 @@ def same_song(a: Song, b: Song) -> bool:
 
 def propose(songs: Iterable[Song], keys: vm.Frames, pictures: Dense, duration_ms: int) -> Found | None:
     """The whole ending of an episode, from confirmed songs of its season (nearest episodes first, read only as far as
-    needed): the first song two of them agree on that is found in this episode. None when none is, or when the two put
-    it in different places."""
-    groups: list[list[Song]] = []
+    needed): where two of them that show one song both find it in this episode. None when no two do, or when two put it
+    in different places."""
+    groups: list[tuple[list[Song], list[Found]]] = []
     for song in songs:
-        group = next((g for g in groups if same_song(g[0], song)), None)
+        group = next((g for g in groups if same_song(g[0][0], song)), None)
         if group is None:
-            groups.append([song])
+            groups.append(([song], []))
             continue
-        group.append(song)
-        if len(group) != 2:
-            continue
-        seen = [f for s in group if (f := find(keys, pictures, s, duration_ms // 2, duration_ms)) is not None]
-        if seen and all(
-            abs(f.start_ms - seen[0].start_ms) <= SAME_SPAN_MS and abs(f.end_ms - seen[0].end_ms) <= SAME_SPAN_MS
-            for f in seen
-        ):
+        known, seen = group
+        known.append(song)
+        for one in known if len(known) == 2 else (song,):
+            found = find(keys, pictures, one, duration_ms // 2, duration_ms)
+            if found is None:
+                continue
+            if any(
+                abs(found.start_ms - f.start_ms) > SAME_SPAN_MS or abs(found.end_ms - f.end_ms) > SAME_SPAN_MS
+                for f in seen
+            ):
+                return None
+            seen.append(found)
+        if len(seen) >= 2:
             return seen[0]
     return None

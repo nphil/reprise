@@ -13,6 +13,7 @@ from media_preview_generator.reprise.shadow import (
     AGREED,
     AUDIT,
     BOUNDARY,
+    CHAPTER_FIT,
     CLOSE,
     ESCALATE,
     POST_CREDITS,
@@ -415,6 +416,21 @@ def test_an_edge_check_that_is_on_moves_the_edge_and_an_escalation_only_makes_it
     out, _ = examine.apply(picks, [hard], lambda name: name == ESCALATE, DUR)
     assert (out["intro"].end_ms, out["intro"].sure) == (90_000, False)
     assert examine.NOTE_DISPUTED in out["intro"].notes
+
+
+@pytest.mark.parametrize("safety_first", [True, False])
+def test_what_keeps_story_in_or_asks_the_owner_has_the_last_word_over_the_whole_ending(patch_replace, safety_first):
+    was = [1_310_000, DUR]
+    whole = _row(CHAPTER_FIT, "credits", {"span": [1_300_000, DUR]}, was)
+    story = _row(POST_CREDITS, "credits", {"final": False, "end_ms": 1_390_000}, was)
+    ask = _row(ESCALATE, "credits", {"escalate": "edges"}, was)
+    picks = {"credits": Pick(*was, final=True)}
+
+    for safety, end in ((story, 1_390_000), (ask, DUR)):
+        rows = [safety, whole] if safety_first else [whole, safety]
+        out, used = examine.apply(picks, rows, lambda name: True, DUR)
+        assert (out["credits"].start_ms, out["credits"].end_ms, out["credits"].sure) == (1_300_000, end, False)
+        assert len(used) == 2
 
 
 # ── findings for one episode ────────────────────────────────────────────────────────────────────────────────────

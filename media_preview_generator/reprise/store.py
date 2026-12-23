@@ -1118,18 +1118,26 @@ class RepriseStore:
         return [(json.loads(t), json.loads(ch or "[]"), int(d or 0)) for t, ch, d in rows]
 
     def truth_stamp(self):
-        """``[how many cases, when the latest was kept]``: it changes whenever the cases do."""
+        """``[how many cases, when the latest was confirmed, how often one was kept again]``: it changes whenever the
+        cases do."""
         with self.marker_store._reading() as c:
-            row = c.execute("SELECT COUNT(*),MAX(confirmed_at) FROM reprise_truth_cases").fetchone()
-        return [row[0], row[1]]
+            row = c.execute("SELECT COUNT(*),MAX(confirmed_at),MAX(rowid) FROM reprise_truth_cases").fetchone()
+        return [row[0], row[1], row[2]]
 
     def save_truth_case(self, media_version_id, show_key, truth, confirmed_at, data):
-        """Keep (or replace) the case of one episode the owner has an answer for."""
+        """Keep (or replace) the case of one episode the owner has an answer for. A case built again for the same answer
+        (its episode was analysed since) was still confirmed when it was: what a show's latest answers say must not
+        change because Reprise looked at an old one again. Every save moves the row to the end, which is what tells
+        ``truth_stamp`` of one that keeps its time."""
         with self.transaction() as c:
+            last = c.execute("SELECT COALESCE(MAX(rowid),0) FROM reprise_truth_cases").fetchone()[0]
             c.execute(
-                "INSERT INTO reprise_truth_cases VALUES (?,?,?,?,?) ON CONFLICT(version_id) DO UPDATE SET "
-                "show_key=excluded.show_key, truth=excluded.truth, confirmed_at=excluded.confirmed_at, data=excluded.data",
-                (media_version_id, show_key, json.dumps(truth, sort_keys=True), confirmed_at, data),
+                "INSERT INTO reprise_truth_cases (rowid,version_id,show_key,truth,confirmed_at,data) "
+                "VALUES (?,?,?,?,?,?) ON CONFLICT(version_id) DO UPDATE SET rowid=excluded.rowid, "
+                "show_key=excluded.show_key, "
+                "confirmed_at=CASE WHEN truth=excluded.truth THEN confirmed_at ELSE excluded.confirmed_at END, "
+                "truth=excluded.truth, data=excluded.data",
+                (last + 1, media_version_id, show_key, json.dumps(truth, sort_keys=True), confirmed_at, data),
             )
 
     def forget_truth_cases(self, keep):
@@ -1168,6 +1176,23 @@ class RepriseStore:
                 (media_version_id, kind, start_ms, end_ms, approved[0], approved[1], source, reason, now),
             )
         return True
+
+    def withdraw_corrections(self, keep, by_hand):
+        """Drop every open correction the nightly self-check made that is not in ``keep`` (``(version_id, kind,
+        start_ms, end_ms)``): what the owner's answers or the evidence say now no longer supports it. One whose reason
+        starts with ``by_hand`` was asked for by the owner or an agent, or comes from a new look at the episode, and
+        stays. Returns how many were dropped."""
+        with self.transaction() as c:
+            gone = [
+                row["rowid"]
+                for row in c.execute(
+                    "SELECT rowid,version_id,kind,start_ms,end_ms,reason FROM reprise_corrections WHERE status='open'"
+                )
+                if not row["reason"].startswith(by_hand)
+                and (row["version_id"], row["kind"], row["start_ms"], row["end_ms"]) not in keep
+            ]
+            c.executemany("DELETE FROM reprise_corrections WHERE rowid=?", [(rowid,) for rowid in gone])
+        return len(gone)
 
     def queue_snapshot(self):
         """The last "To approve" list that was worked out, as ``(json text, when)``, or None: the page shows it at once
@@ -1337,14 +1362,10 @@ class RepriseStore:
             }
         return found
 
-    def forget_no_skip(self, *, change_id=None, media_version_ids=(), kind=None):
-        """Take the owner's "no skip here" back: for what one removal wrote (``change_id``, the undo of it) or for these
-        files and this ``kind`` (the owner set a skip there after all)."""
+    def forget_no_skip(self, change_id):
+        """Take the owner's "no skip here" back for what one removal (``change_id``) wrote: that removal was undone."""
         with self.transaction() as c:
-            if change_id is not None:
-                c.execute("DELETE FROM reprise_no_skip WHERE change_id=?", (change_id,))
-            for v in media_version_ids:
-                c.execute("DELETE FROM reprise_no_skip WHERE version_id=? AND kind=?", (v, kind))
+            c.execute("DELETE FROM reprise_no_skip WHERE change_id=?", (change_id,))
 
     def accept_no_skip_again(self, media_version_ids, kind, spans):
         """The owner keeps the skips Plex served again (``spans``) after removing them: they are not asked about again."""
@@ -1969,6 +1990,11 @@ class RepriseStore:
                     raise RevisionConflict(
                         "There is no up-to-date analysis of this episode, so only a skip you set yourself can be saved."
                     )
+            if str(actor) != AUTO_ACTOR:  # a person sets a skip there after all: their "no skip here" no longer stands
+                c.executemany(
+                    "DELETE FROM reprise_no_skip WHERE version_id=? AND kind=?",
+                    [(media_version_id, span.kind) for span in spans],
+                )
             if edits:
                 c.execute("DELETE FROM reprise_ranges WHERE version_id=?", (media_version_id,))
                 for r in current.values():

@@ -580,3 +580,17 @@ def test_the_approval_asks_for_a_show_and_a_season_and_refuses_a_show_it_does_no
         assert client.post("/api/reprise/approve-local-model", json=bad).status_code == 400
     assert client.post("/api/reprise/approve-local-model", json={"show": "Nope", "season": 1}).status_code == 400
     markers.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "seen"),
+    [(1, b"pts_time:3.5"), (0, b"")],
+    ids=["ffmpeg failed", "nothing came out"],
+)
+def test_a_file_whose_pictures_cannot_be_read_is_an_error_not_an_episode_without_a_match(monkeypatch, code, seen):
+    source = localvision.FfmpegSource("ffmpeg")
+    done = type("Done", (), {"returncode": code, "stdout": b"", "stderr": seen})
+    monkeypatch.setattr(source, "_run", lambda *args: done)
+
+    with pytest.raises(OSError, match="no pictures"):
+        source.sparse("episode.mkv", 0, 60_000)

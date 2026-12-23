@@ -12,7 +12,7 @@ Detection proposes ranges; it does not approve them. Inspect the evidence and or
 
 New analyses prepare the two pictures, nearby tiles and short videos in the background. This waits through quiet hours or a Plex playback pause. Older suggestions prepare when you open them, and the one after is made ready while you look. After two skips of one kind are approved unchanged in a season, the rest that have the same source and length can be approved together, with **Undo**. Only small windows are converted, not the whole episode; video uses up to 512 MiB on disk, with a separate picture cache trimmed to 128 MiB or 4,000 images.
 
-**Correcting a skip that’s already in Plex:** Open the episode in **Library** and use **Set a skip exactly**, even if the episode isn’t in Review. Preview the new start and end before saving. If the episode has never been analyzed, analyze it first. Automatic sends and their **Undo** are under **Recent activity**.
+**Correcting a skip that’s already in Plex:** Open the episode in **Library** and use **Set a skip exactly**, even if the episode isn’t in Review. Preview the new start and end before saving. The episode does not have to be analyzed first. Automatic sends and their **Undo** are under **Recent activity**.
 
 The [playback API](docs/reprise-api.md) serves saved results using the exact Plex playback identity, including the selected audio stream. Missing, stale, ambiguous or unapproved results yield no eligible skips. Named client credentials are scoped, and only their hashes are stored. The direct integration API is available for a future Marquee client, but this repository does not provide that client or deploy anything to a TV. Exact range ends and the explicit terminal flag must be respected.
 
@@ -332,7 +332,7 @@ Review is meant to hold only the true edge cases, so you can skip it for weeks (
 
 - **it covers story**: a skip Plex serves, or Reprise would send, runs over a scene of the story (Plex's credits skip over a scene, or over a scene you protected);
 - **two sources disagree with Plex**: at least two independent sources that are not the AI model (the file's chapters, an online database, the comparison with other episodes) agree on a *different* stretch than the skip Plex has;
-- **a correction of your own skip**: two or more such sources agree on a stretch more than 5 seconds from where you approved, or your skip covers story;
+- **a correction of your own skip**: two or more such sources agree on a stretch more than 5 seconds from where you approved, the song goes on for more than 5 seconds right outside your skip, or your skip covers story. Credits you run to the end of the file, through the preview of the next episode, are not questioned for that;
 - **something you kept or locked is in the way** of a skip Reprise is sure of.
 
 Everything else is kept with the episode's analysis, still visible on the episode's own page, but never put to you:

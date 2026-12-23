@@ -458,9 +458,10 @@ class Lab:
             provenance=provenance,
         )
 
-    def copy_of(self, ep, season=1):
+    def copy_of(self, ep, season=1, duration=DURATION):
         """A second copy of ``ep``'s episode: another file under the same item in Plex (a 1080p next to a 4K one), with
-        its own binding and its own analysis. Plex keeps one set of markers for the item, whatever it has copies of."""
+        its own binding and its own analysis. Plex keeps one set of markers for the item, whatever it has copies of.
+        Two encodes are seldom exactly the same length: ``duration`` is the copy's."""
         number = ep.number + 100
         path = self.library / f"episode-{ep.number}-copy.mkv"
         path.write_bytes(f"private-media-fixture-copy-{ep.number}".encode())
@@ -468,12 +469,12 @@ class Lab:
         with _plex(self.plex) as db:
             db.execute(
                 "INSERT INTO media_items (id, metadata_item_id, duration) VALUES (?, ?, ?)",
-                (number, ep.number, DURATION),
+                (number, ep.number, duration),
             )
             db.execute(
                 "INSERT INTO media_parts (id, media_item_id, file, size, duration, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 101)",
-                (number, number, str(path), size, DURATION),
+                (number, number, str(path), size, duration),
             )
             db.execute(
                 'INSERT INTO media_streams (id, stream_type_id, "index", media_part_id, media_item_id) '
@@ -481,9 +482,9 @@ class Lab:
                 (number, number, number),
             )
         audio = str(number)
-        version = media_version(str(path), DURATION, _signature(audio))
+        version = media_version(str(path), duration, _signature(audio))
         identity = PlaybackIdentity(
-            "fixture-machine", str(ep.number), audio, audio, f"/library/parts/{number}/file.mkv", size, DURATION, audio
+            "fixture-machine", str(ep.number), audio, audio, f"/library/parts/{number}/file.mkv", size, duration, audio
         )
         metadata = self._metadata(path, season, ep.number, title=f"Episode {ep.number}")
         self.store.register_media(version, identity, server_id="local", metadata=metadata)

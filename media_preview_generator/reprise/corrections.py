@@ -12,7 +12,7 @@ from collections.abc import Sequence
 
 from . import consensus, policy, replay, reviewrules
 
-RULE = "corrections-2"  # changes whenever the rule below does: the saved cases are looked at again with the new one
+RULE = "corrections-3"  # changes whenever the rule below does: the saved cases are looked at again with the new one
 STRONG_SOURCES = 2  # independent sources that must agree on the other span
 AGREE_MS = consensus.SAME_MS  # ... within this at both ends
 DIFFERS_MS = (
@@ -88,8 +88,10 @@ def propose(case: replay.Case) -> list[Proposal]:
     (different names: the chapters, a database, Plex before anything was written, the model) agree on within
     ``AGREE_MS`` at both ends. Nothing may speak against it: no other source that overlaps the span and is not within
     ``AGREE_MS`` of it, nothing the comparison confirmed beyond it, no source the chapters' story stops short of; and it
-    never reaches into the story the chapters show after the credits. The case holds what was known before the owner
-    decided anything, so none of it is the owner's own word."""
+    never reaches into the story the chapters show after the credits. Credits the owner runs to the end of the file are
+    not questioned for that end alone unless the chapters show story there: a database lists the song, and the owner
+    skips the preview of the next episode after it too. The case holds what was known before the owner decided anything,
+    so none of it is the owner's own word."""
     if not case.truth:
         return []
     _, layout, plex, online, ranges, evidence = replay._inputs(case)
@@ -140,6 +142,8 @@ def _proposal(case, kind, truth, layout, plex, online, ranges, evidence) -> Prop
     if consensus.disputed(start, end, heard.confirmed, ()):
         return None
     over_story = story is not None and truth[1] > story + replay.STORY_MS  # the approval itself runs over story
+    if credits and not over_story and end < truth[1] and truth[1] >= duration - consensus.END_SNAP_MS:
+        end = truth[1]  # they stop with the song: what follows it is the preview, which the owner skips too
     if not over_story and max(abs(e) for e in replay.edge_errors(duration, truth, (start, end))) <= DIFFERS_MS:
         return None
     if over_story and max(abs(e) for e in replay.edge_errors(duration, truth, (start, end))) <= MANUAL_DIFFERS_MS:

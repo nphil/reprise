@@ -145,6 +145,33 @@ def test_a_season_with_two_ending_songs_uses_the_one_this_episode_plays():
     assert close(ask(episode(1_250_000), songs), 1_250_000, 1_250_000 + SONG_MS)
 
 
+def test_two_confirmed_episodes_must_both_find_the_song_in_the_episode(monkeypatch):
+    songs, target = [*refs(), reference(1_200_000, story=22)], episode(1_250_000)
+    where = {id(songs[0]): ep.Found(1_250_000, 1_339_970), id(songs[2]): ep.Found(1_250_100, 1_340_000)}
+    monkeypatch.setattr(ep, "same_song", lambda a, b: True)
+    monkeypatch.setattr(ep, "find", lambda keys, pictures, song, earliest, latest: where.get(id(song)))
+
+    assert ask(target, songs[:2]) is None  # one of the two did not see it
+    assert ask(target, songs) == ep.Found(1_250_000, 1_339_970)  # a third did
+    where[id(songs[2])] = ep.Found(1_250_000, 1_360_000)
+    assert ask(target, songs) is None  # ... unless it puts it somewhere else
+
+
+def test_only_other_episodes_with_an_ending_of_the_same_length_are_witnesses():
+    def confirmed(name, episode_number, length=SONG_MS):
+        return ep.Confirmed(name, 1_300_000, 1_300_000 + length, DUR, episode_number)
+
+    near, far, copy = confirmed("near", 3), confirmed("far", 9), confirmed("near-4k", 3, SONG_MS + 1)
+    itself = confirmed("other file of episode 2", 2)
+    short, longer = confirmed("short", 4, 30_000), confirmed("through the preview", 5, SONG_MS + 31_000)
+
+    assert ep.references([far, copy, longer, near, itself, short], 2, 6) == [near, far]
+    assert ep.references([far, near, confirmed("x", 4)], 2, 2) == [near, confirmed("x", 4)]  # the nearest ones
+    # a second file of the same episode, or an ending of another length, is nobody to agree with
+    assert ep.references([near, copy], 2, 6) == []
+    assert ep.references([near, longer], 2, 6) == []
+
+
 def test_an_ending_in_the_first_half_of_the_file_is_never_proposed():
     assert ask(episode(500_000), refs()) is None
 
@@ -201,6 +228,38 @@ class Record:
 
     def acting(self, name):
         return self.on
+
+
+def test_the_pictures_wait_when_plex_starts_playing_while_an_episode_is_looked_at(monkeypatch):
+    state, playing, looked = {"self_reliance_resolve": 9e9}, [], []
+    reliance = examine.SelfReliance(
+        type("Service", (), {"store": Files()})(),
+        type("State", (), {"get": lambda self, k, d=None: state.get(k, d), "put": lambda self, k, v: None})(),
+        Record(),
+        hold=lambda: bool(playing),
+    )
+    monkeypatch.setattr(reliance, "_next", lambda now: "c")
+    monkeypatch.setattr(reliance, "watch_pictures", lambda now: looked.append(now))
+    monkeypatch.setattr(reliance, "look", lambda version_id, now: None)
+    reliance.run(1e9)
+    assert looked == [1e9]
+    monkeypatch.setattr(reliance, "look", lambda version_id, now: playing.append(True))
+    reliance.run(2e9)
+    assert looked == [1e9]
+
+
+def test_a_file_that_cannot_be_read_is_tried_again_later_not_taken_for_one_without_the_song(monkeypatch):
+    files, record, state = Files(), Record(), {}
+    files.episodes["c"].sparse = lambda lo, hi: (_ for _ in ()).throw(OSError("no pictures could be read"))
+    reliance = examine.SelfReliance(
+        type("Service", (), {"store": files})(),
+        type("State", (), {"get": state.get, "put": state.__setitem__})(),
+        record,
+        make_eyes=lambda path, cfg: files.episodes[path],
+    )
+    assert reliance.watch_pictures(1.0) is False and state == {}
+    assert reliance._pictures_due(2.0) is None  # other episodes come first ...
+    assert reliance._pictures_due(1.0 + examine.RETRY_S)[0] == "c"  # ... and it gets another try
 
 
 def test_the_pass_writes_down_what_it_would_skip_looks_once_and_changes_nothing(monkeypatch):

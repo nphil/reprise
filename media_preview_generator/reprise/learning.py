@@ -212,16 +212,17 @@ class Learner:
     def suggest(self, now=None):
         """The nightly self-check of what the owner approved: where strong independent evidence disagrees with an approved
         skip (see ``corrections.propose``) a correction is proposed in "To approve". The approval is never changed here;
-        a proposal the owner already turned down is not made again. Done again only when the cases or the rule changed.
-        Returns how many corrections were added."""
+        a proposal the owner already turned down is not made again, and an open one the evidence no longer supports is
+        withdrawn. Done again only when the cases or the rule changed. Returns how many corrections were added."""
         now = self._clock() if now is None else now
         store = self.service.store
         stamp = [corrections.RULE, store.truth_stamp()]
         if self.state.get("corrections_checked") == stamp:
             return 0
-        added = 0
+        added, supported = 0, set()
         for version_id, _, truth, _, data in store.truth_cases():
             for proposal in corrections.propose(replay.case_from_json(json.loads(data))):
+                supported.add((version_id, proposal.kind, proposal.start_ms, proposal.end_ms))
                 approved = tuple(truth[proposal.kind])
                 reason = corrections.reason(
                     proposal.kind, approved, (proposal.start_ms, proposal.end_ms), proposal.names, proposal.story
@@ -237,8 +238,9 @@ class Learner:
                     now,
                 ):
                     added += 1
+        withdrawn = store.withdraw_corrections(supported, corrections.MANUAL_PREFIX)
         self.state.put("corrections_checked", stamp)
-        logger.info("Self-check of approved skips: {} correction(s) suggested", added)
+        logger.info("Self-check of approved skips: {} correction(s) suggested, {} withdrawn", added, withdrawn)
         return added
 
     def _stale(self, latest):

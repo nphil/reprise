@@ -48,7 +48,7 @@ from dataclasses import replace
 from loguru import logger
 
 from ..markers.publishers import plex_db
-from . import chapters, patterns, plexbackup, queuewatch, reviewrules
+from . import chapters, consensus, patterns, plexbackup, queuewatch, reviewrules
 from . import corrections as corrections_of
 from .consensus import DISPLAY_NAME as CROSS_CHECK_DISPLAY
 from .consensus import PATTERN as PATTERN_ROLE
@@ -65,7 +65,7 @@ from .models import (
     ReviewRefused,
     is_owner_span,
 )
-from .policy import blocked_sentence, owner_blockers, span_limit
+from .policy import END_MARGIN_MS, OWNER_TAIL_MS, blocked_sentence, end_in_file, owner_blockers, span_limit
 from .publishing import owner_sentence, worth_trying_again
 from .replay import NEAR_MS
 from .report import PLEX_BATCH, TOLERANCE_MS, _hidden_kinds, _pick_show, _protected, read_plex_markers
@@ -469,7 +469,7 @@ def _is_span(marker, kind, span, duration_ms=0):
     )
 
 
-def _held(markers, hidden, skip, bad=()):
+def _held(markers, hidden, skip, bad=(), duration_ms=0):
     """Whether Plex serves exactly this skip right now, and nothing it covers story with (``bad``: the open findings of
     the story check for this episode: the sender replaces every credits marker of an episode, so a skip Plex also has is
     still waiting to be sent while the marker that cuts story is there). An episode Plex did not answer for, or a kind
@@ -477,10 +477,17 @@ def _held(markers, hidden, skip, bad=()):
     if markers is None or skip["kind"] in hidden:
         return False
     exact = (skip["start_ms"], skip["end_ms"])
-    if not any(m["kind"] == skip["kind"] and (m["start_ms"], m["end_ms"]) == exact for m in markers):
+
+    def same(m):
+        return exact in (
+            (m["start_ms"], m["end_ms"]),
+            (m["start_ms"], end_in_file(m["kind"], m["end_ms"], duration_ms)),
+        )
+
+    if not any(m["kind"] == skip["kind"] and same(m) for m in markers):
         return False
     return not any(
-        (m["start_ms"], m["end_ms"]) != exact and _is_span(m, b["kind"], b, b["duration_ms"])
+        not same(m) and _is_span(m, b["kind"], b, b["duration_ms"])
         for m in markers
         for b in bad
         if b["kind"] == skip["kind"]
@@ -617,7 +624,11 @@ def _prune(service, groups, rows, flags=None, *, screen=True):
         for item in group["ready"]:
             version_id = item["media_version_id"]
             bad = (flags or {}).get(version_id, ())
-            left = [s for s in item["skips"] if not _held(markers.get(version_id), hidden.get(version_id, ()), s, bad)]
+            left = [
+                s
+                for s in item["skips"]
+                if not _held(markers.get(version_id), hidden.get(version_id, ()), s, bad, item["duration_ms"])
+            ]
             if left:
                 waiting.append({**item, "skips": left})
             else:
@@ -1198,16 +1209,15 @@ def decide(
     if decision == "skip":
         if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms:
             raise ReviewRefused("Say where the skip starts and ends.")
-        extra.append(
-            {
-                "range_id": None,
-                "kind": kind,
-                "start_ms": start_ms,
-                "end_ms": end_ms,
-                "review_status": "approved",
-                "acknowledge_owner_span": True,
-            }
-        )
+        extra.append(_exact(kind, start_ms, end_ms))
+        # What this answer replaces, which its undo puts back: the skip the owner had set (one Reprise set by itself is
+        # no answer of theirs), or their "no skip here".
+        before = _approved_span(stored, kind) if stored else None
+        if before is not None and before.id in service.store.person_range_ids(media_version_id):
+            undo.update(start_ms=before.start_ms, end_ms=before.end_ms)
+        removal = service.store.no_skip([media_version_id]).get(media_version_id, {}).get(kind)
+        if removal is not None:
+            undo["change_id"] = removal["change_id"]
     elif decision == "keep":
         pending = [
             r.id
@@ -1228,6 +1238,8 @@ def decide(
             if not is_owner_span(span) or span.kind != kind:
                 raise ReviewRefused("That is not a skip you set.")
             edits[span.id]["review_status"] = "rejected"
+        if spans and type(start_ms) is int and type(end_ms) is int:  # the skip it had replaced takes its place again
+            extra.append(_exact(kind, start_ms, end_ms))
         for rid in range_ids:
             if rid not in by_id or by_id[rid].kind != kind or by_id[rid].action != "skip":
                 raise ReviewRefused("That suggestion no longer exists.")
@@ -1247,8 +1259,8 @@ def decide(
         raise RevisionConflict("result changed or is not current")
     else:
         saved = stored
-    if decision == "skip":  # the owner sets a skip there after all: the earlier "no skip here" no longer stands
-        service.store.forget_no_skip(media_version_ids=[media_version_id], kind=kind)
+    if decision == "restore" and change_id is not None and service.publisher is not None:
+        service.publisher.sync_no_skip(change_id)  # the "no skip here" that skip had taken the place of
     if decision == "keep" and story:
         service.store.settle_story_under(media_version_id, kind, "kept")
     elif reopen:
@@ -1273,14 +1285,52 @@ def decide(
                 "restore",
                 span_id=other.get("span_id"),
                 range_ids=other.get("range_ids", ()),
+                start_ms=other.get("start_ms"),
+                end_ms=other.get("end_ms"),
             )
     elif copies is None:
         undo["copies"] = [
-            {"media_version_id": other, "span_id": done["span_id"], "range_ids": done["range_ids"]}
+            {
+                "media_version_id": other,
+                **{key: done[key] for key in ("span_id", "range_ids", "start_ms", "end_ms") if key in done},
+            }
             for other in service.store.other_copies(media_version_id)
-            if (done := _on_copy(service, other, kind, decision, start_ms=start_ms, end_ms=end_ms)) is not None
+            if (
+                done := _on_copy(
+                    service,
+                    other,
+                    kind,
+                    decision,
+                    start_ms=start_ms,
+                    end_ms=_end_on_copy(service, media_version_id, other, kind, end_ms),
+                )
+            )
+            is not None
         ]
     return answer
+
+
+def _exact(kind, start_ms, end_ms):
+    """The review edit that sets an exact skip of the owner's own."""
+    return {
+        "range_id": None,
+        "kind": kind,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "review_status": "approved",
+        "acknowledge_owner_span": True,
+    }
+
+
+def _end_on_copy(service, media_version_id, other, kind, end_ms):
+    """``end_ms`` of a skip as the ``other`` file of the episode has it. Two encodes of one episode are often a few
+    milliseconds apart in length, so credits that run to the end of one run to the end of the other."""
+    mine, its = service.store.get_media(media_version_id), service.store.get_media(other)
+    if kind != "credits" or end_ms is None or mine is None or its is None:
+        return end_ms
+    if abs(mine.duration_ms - its.duration_ms) > END_MARGIN_MS or mine.duration_ms - end_ms >= OWNER_TAIL_MS:
+        return end_ms
+    return its.duration_ms - (mine.duration_ms - end_ms)
 
 
 def _on_copy(service, media_version_id, kind, decision, **given):
@@ -1492,39 +1542,70 @@ def add_correction(
 
 
 RELOOK_SOURCE = "Looked at again"
-RELOOK_DIFFERS_MS = (
-    reviewrules.OWNER_EDGE_MS
-)  # a skip the new look confirms must differ from the approved one by more than this
-UNBACKED_DIFFERS_MS = 3000  # ... and by more than this from one set with no analysis behind it
-RELOOK_NOTE = "Found when Reprise looked at this episode again: the sound and the picture both match there."
+RELOOK_DIFFERS_MS = reviewrules.OWNER_EDGE_MS  # more than this of the song must lie outside the approved skip
+RELOOK_REACH_MS = 15_000  # a confirmed stretch this close to the skip, or to the one before it, is the same song
+RELOOK_NOTE = (
+    "Found when Reprise looked at this episode again: the same sound and picture as in other episodes go on there."
+)
 
 
-def suggest_corrections(service, media_version_id, draft, differs_ms=RELOOK_DIFFERS_MS):
-    """Offer a correction wherever a new analysis (``draft``) confirms a skip that differs from the one the owner
-    approved by more than ``differs_ms`` at an edge. Only skips the comparison itself confirmed count (origin
-    ``detector``), and every correction goes through ``add_correction``'s own checks. The approval and the stored
-    result are not touched. Returns the kinds it suggested a correction for."""
-    suggested = []
-    if draft.status != "complete":
-        return suggested
-    for kind in KINDS:
-        found = [r for r in draft.ranges if r.action == "skip" and r.origin == "detector" and r.kind == kind]
-        stored = service.store.get_result(media_version_id)
-        approved = _approved_span(stored, kind) if stored else None
-        if approved is None or not found:
+def _goes_on(start_ms, end_ms, confirmed):
+    """``(start, end)`` of an approved skip widened to where the song the comparison ``confirmed`` (its stretches) goes
+    on right outside it, or None when it does not by more than ``RELOOK_DIFFERS_MS`` on either side. A comparison often
+    confirms only pieces of a song, so what it did not confirm inside the skip says nothing against the skip, and a
+    match far from it (the same logo at the end of every file) is something else."""
+    pieces = consensus.merged(confirmed)
+    if not any(a < end_ms and b > start_ms for a, b in pieces):
+        return None
+    low, early = start_ms, 0
+    for a, b in reversed(pieces):
+        if a >= start_ms:
             continue
-        # The confirmed span that lies nearest to the approved one.
-        pick = min(found, key=lambda r: abs(r.start_ms - approved.start_ms) + abs(r.end_ms - approved.end_ms))
+        if low - min(b, start_ms) > RELOOK_REACH_MS:
+            break
+        low, early = a, early + min(b, start_ms) - a
+    high, late = end_ms, 0
+    for a, b in pieces:
+        if b <= end_ms:
+            continue
+        if max(a, end_ms) - high > RELOOK_REACH_MS:
+            break
+        high, late = b, late + b - max(a, end_ms)
+    wider = (low if early > RELOOK_DIFFERS_MS else start_ms, high if late > RELOOK_DIFFERS_MS else end_ms)
+    return wider if wider != (start_ms, end_ms) else None
+
+
+def suggest_corrections(service, media_version_id, draft):
+    """Offer a correction where a new analysis (``draft``) shows that the song goes on outside the skip the owner
+    approved (see ``_goes_on``). Only what the comparison itself confirmed counts (origin ``detector``), and every
+    correction goes through ``add_correction``'s own checks. The approval and the stored result are not touched.
+    Returns the kinds it suggested a correction for."""
+    suggested = []
+    stored = service.store.get_result(media_version_id) if draft.status == "complete" else None
+    for kind in KINDS if stored else ():
+        approved = _approved_span(stored, kind)
+        if approved is None:
+            continue
+        wider = _goes_on(
+            approved.start_ms,
+            approved.end_ms,
+            [
+                (r.start_ms, r.end_ms)
+                for r in draft.ranges
+                if r.action == "skip" and r.origin == "detector" and r.kind == kind
+            ],
+        )
+        if wider is None:
+            continue
         try:
             add_correction(
                 service,
                 media_version_id,
                 kind,
-                pick.start_ms,
-                pick.end_ms,
+                *wider,
                 RELOOK_NOTE,
                 source=RELOOK_SOURCE,
-                differs_ms=differs_ms,
+                differs_ms=RELOOK_DIFFERS_MS,
             )
         except ReviewRefused:
             continue
@@ -1747,7 +1828,8 @@ def _one_unit(service, todo):
                 if theirs is not None and not any(
                     r.kind == span.kind and r.review_status == "approved" for r in _owner_spans(theirs)
                 ):
-                    _on_copy(service, other, span.kind, "skip", start_ms=span.start_ms, end_ms=span.end_ms)
+                    end = _end_on_copy(service, version_id, other, span.kind, span.end_ms)
+                    _on_copy(service, other, span.kind, "skip", start_ms=span.start_ms, end_ms=end)
     return kept
 
 

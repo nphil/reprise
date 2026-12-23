@@ -79,6 +79,9 @@ EARLY_CREDITS_MS = (
     15_000  # ... and so are credits that start this much earlier before the file's end than the earliest approved
 )
 LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
+# What an ability that is on does to a pick, in this order: an edge is moved, the whole opening or ending takes its place,
+# and what keeps story in or sends the pick to Review has the last word, whichever was written down first.
+APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, POST_CREDITS, ESCALATE)
 SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
 SONGS_KEPT = 12  # of their songs kept in memory (under 2 MB each)
 WITNESSES = ("compared", "matches")  # an answer's basis that says the picture recurs in other episodes
@@ -436,7 +439,7 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
     sources moved it since, the row is stale and ignored. Every change is a plain note on the pick. Returns the new
     picks and the rows that changed something."""
     out, used = dict(picks), []
-    for row in rows:
+    for row in sorted((r for r in rows if r["name"] in APPLY_ORDER), key=lambda r: APPLY_ORDER.index(r["name"])):
         base = picks.get(row["kind"])
         if base is None or not row["claim"] and row["name"] != ESCALATE or not acting(row["name"]):
             continue
@@ -566,7 +569,8 @@ class SelfReliance:
             version_id = self._next(now)
             if version_id is not None:
                 self.look(version_id, now)
-            self.watch_pictures(now)
+            if not (self._hold() or self._paused()):  # looking took a while: Plex may be playing by now
+                self.watch_pictures(now)
         finally:
             self._lock.release()
 
@@ -706,7 +710,7 @@ class SelfReliance:
     def _pictures_due(self, now: float) -> tuple[str, list[tuple], str] | None:
         """``(episode, its season's nearest confirmed endings as (version_id, start, end, duration), stamp)``."""
         store = self.service.store
-        confirmed: dict[tuple[str, int], list[tuple]] = {}
+        confirmed: dict[tuple[str, int], list[endingpictures.Confirmed]] = {}
         for version_id, show, truth, _, data in store.truth_cases():
             span = truth.get("credits")
             if not span:
@@ -714,7 +718,9 @@ class SelfReliance:
             case = json.loads(data)
             if not case.get("movie"):
                 confirmed.setdefault((show, case["season"]), []).append(
-                    (version_id, int(span[0]), int(span[1]), int(case["duration_ms"]), case["episode"])
+                    endingpictures.Confirmed(
+                        version_id, int(span[0]), int(span[1]), int(case["duration_ms"]), case["episode"] or 0
+                    )
                 )
         confirmed = {key: rows for key, rows in confirmed.items() if len(rows) >= 2}
         if not confirmed:
@@ -727,13 +733,9 @@ class SelfReliance:
             rows = confirmed.get((patterns.show_of(row["server_id"], meta), meta.get("season")))
             if not rows or self._pictures_later.get(version_id, 0) > now:
                 continue
-            episode = meta.get("episode") or 0
-            refs = sorted((r for r in rows if r[0] != version_id), key=lambda r: (abs((r[4] or 0) - episode), r[0]))[
-                :SONG_REFS
-            ]
+            refs = [r[:4] for r in endingpictures.references(rows, meta.get("episode") or 0, SONG_REFS)]
             if len(refs) < 2:
                 continue
-            refs = [r[:4] for r in refs]
             stamp = hashlib.sha1(json.dumps([endingpictures.LOGIC, refs]).encode()).hexdigest()[:12]
             if done.get(version_id) != stamp:
                 return version_id, refs, stamp

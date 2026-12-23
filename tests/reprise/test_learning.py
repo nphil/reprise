@@ -285,6 +285,23 @@ def test_the_learner_scores_what_the_owner_confirmed_and_holds_the_show_whose_se
     assert learner.lessons("a show nobody confirmed") == ()
 
 
+def test_a_case_built_again_for_the_same_answer_keeps_the_day_it_was_confirmed(store):
+    # an old answer whose episode is analysed today is not one of the show's latest answers
+    store.save_truth_case("old", "Show", {"intro": [0, 90_000]}, 1.0, "before")
+    store.save_truth_case("new", "Show", {"intro": [0, 90_000]}, 2.0, "x")
+    stamp = store.truth_stamp()
+
+    store.save_truth_case("old", "Show", {"intro": [0, 90_000]}, 9.0, "after")
+
+    assert [(v, at, data) for v, _, _, at, data in store.truth_cases()] == [("old", 1.0, "after"), ("new", 2.0, "x")]
+    again = store.truth_stamp()
+    assert again != stamp  # what was learned from it is worked out again all the same
+    store.save_truth_case("old", "Show", {"intro": [0, 90_000]}, 9.0, "once more")
+    assert store.truth_stamp() != again
+    store.save_truth_case("old", "Show", {"intro": [500, 90_000]}, 9.0, "moved")
+    assert [(v, at) for v, _, _, at, _ in store.truth_cases()] == [("new", 2.0), ("old", 9.0)]
+
+
 def test_a_case_the_owner_took_back_is_forgotten_and_changes_what_is_learned(store):
     _keep_cases(store)
     learner = Learner(SimpleNamespace(store=store), None)
