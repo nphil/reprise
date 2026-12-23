@@ -10,12 +10,12 @@ Nothing.
 
 ## Next
 
-1. **Find the ending from its own first and last picture.** In every My Hero Academia season the ending song starts and
-   stops on the same two pictures and lasts the same 89.97 s (checked on frames on 62 episodes, 2026-12-22). Once two or
-   three episodes of a season agree, matching those two pictures finds the whole ending in the rest, without Plex
-   markers, chapters or five confirmed episodes. Openings behave the same way. Watch-only first. Test set: these 62
-   episodes (`/data/home/tmp/reprise/ra2/dry-credits.txt`, owner workspace); in 7 of them a story scene follows the song
-   at once (S4E23, S4E25, S5E13, S5E16, S5E18, S5E25, S7E17), so the end picture must be matched, never assumed.
+1. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
+   see `DESIGN.md`). On 159 confirmed episodes it answered 59 and was never wrong on frames. What gets no answer: a
+   season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become summer trees),
+   near-white first or last pictures with names that differ per episode, and shows whose saved endings run over the
+   next-episode card (Food Wars!, Made in Abyss, The Apothecary Diaries). Once it has watched real episodes, try it
+   on openings too (they behave the same way).
 2. **Plex's credits skip over a season finale's story.** Names that roll over the closing scenes make Plex mark the whole
    stretch as credits, and the story check raised none of these My Hero Academia cases (frames checked 2026-12-22): S2E25
    (21:17 to 22:33, dialogue and the closing ceremony), S8E9 (21:54 to 22:36, an epilogue scene before the ending song) and

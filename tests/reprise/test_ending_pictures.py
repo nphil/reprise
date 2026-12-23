@@ -1,0 +1,222 @@
+"""The whole ending from the season's first and last picture (``endingpictures``), built from the numbers of My Hero
+Academia (checked on frames): an 89.97 s song starting anywhere from 18:42 to 21:51, a story scene right after it in
+S4E23, a finale with only the last 41 s of it (S8E9, 22:38.75 to 23:19.94) and boundary pictures that are almost blank.
+
+Pictures are made up: each "shot" is its own random thumbnail held for two seconds, so two different moments never
+look alike and one moment looks the same wherever it is played."""
+
+import json
+
+import numpy as np
+import pytest
+
+from media_preview_generator.reprise import endingpictures as ep
+from media_preview_generator.reprise import examine, shadow
+from media_preview_generator.reprise import visionmatch as vm
+
+SONG_MS = 89_970
+DUR = 1_430_000
+FPS = vm.FPS
+
+
+def shot(seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).integers(20, 235, vm.THUMB_W * vm.THUMB_H).astype(np.float32)
+
+
+BLANK = np.full(vm.THUMB_W * vm.THUMB_H, 250.0, np.float32)
+
+
+def scene(seed: int):
+    """A stretch of its own story: a new picture every two seconds."""
+    return lambda ms: shot(seed * 10_000 + ms // 2000)
+
+
+def song(seed: int = 1, blank_first_ms: int = 0):
+    return lambda ms: BLANK if ms < blank_first_ms else shot(seed * 10_000 + 5000 + ms // 2000)
+
+
+class Episode:
+    """An episode as ``[(from_ms, until_ms, pictures, at_ms_of_the_pictures)]``."""
+
+    def __init__(self, *parts, duration_ms: int = DUR):
+        self.parts, self.duration_ms = parts, duration_ms
+
+    def frame(self, ms: int) -> np.ndarray:
+        for start, end, pictures, offset in self.parts:
+            if start <= ms < end:
+                return pictures(ms - start + offset)
+        return shot(999_999_000 + ms // 2000)
+
+    def _frames(self, times) -> vm.Frames:
+        return vm.frames(times, np.stack([self.frame(int(t)) for t in times]) if len(times) else np.zeros((0, 576)))
+
+    def pictures(self, lo: int, hi: int) -> vm.Frames:
+        step = 1000 // FPS
+        return self._frames(np.arange(max(0, lo), min(hi, self.duration_ms), step))
+
+    def sparse(self, lo: int, hi: int) -> vm.Frames:
+        return self._frames(np.arange(max(0, lo) + 400, min(hi, self.duration_ms), 3100))
+
+
+def episode(start_ms: int, *, seed: int = 1, story: int = 3, blank: int = 0, song_ms: int = SONG_MS, skip: int = 0):
+    """Story, the song from ``start_ms`` (its first ``skip`` ms left out), then other pictures."""
+    return Episode(
+        (0, start_ms, scene(story), 0),
+        (start_ms, start_ms + song_ms - skip, song(seed, blank), skip),
+        (start_ms + song_ms - skip, DUR, scene(story + 50), 0),
+    )
+
+
+def reference(start_ms: int, **kw) -> ep.Song:
+    return ep.read_song(episode(start_ms, **kw).pictures, start_ms, start_ms + SONG_MS, DUR)
+
+
+def refs(**kw) -> list[ep.Song]:
+    return [reference(1_310_063, story=11, **kw), reference(1_282_119, story=12, **kw)]
+
+
+def ask(target: Episode, songs) -> ep.Found | None:
+    keys = target.sparse(max(target.duration_ms // 2, target.duration_ms - ep.SCAN_MS), target.duration_ms)
+    return ep.propose(iter(songs), keys, target.pictures, target.duration_ms)
+
+
+def close(found: ep.Found, start: int, end: int) -> bool:
+    return abs(found.start_ms - start) <= 500 and abs(found.end_ms - end) <= 500
+
+
+@pytest.mark.parametrize("start", [1_122_000, 1_310_981])
+def test_the_whole_ending_is_found_wherever_in_the_file_it_starts(start):
+    assert close(ask(episode(start), refs()), start, start + SONG_MS)
+
+
+def test_a_story_scene_right_after_the_song_is_not_taken_in():
+    # S4E23: the ending is 20:23.06 to 21:52.98 and a story scene follows at once
+    found = ask(episode(1_223_060), refs())
+    assert close(found, 1_223_060, 1_312_980)
+
+
+def test_a_finale_with_only_the_end_of_the_song_gives_no_proposal():
+    # S8E9: only 22:38.75 to 23:19.94 of the song plays; an end taken from the length would skip 48 s of story
+    assert ask(episode(1_358_750, skip=SONG_MS - 41_190), refs()) is None
+
+
+def test_story_shown_under_the_end_of_the_credits_gives_no_proposal():
+    start = 1_310_000
+    covered = Episode(
+        (0, start, scene(3), 0),
+        (start, start + SONG_MS - 15_000, song(), 0),
+        (start + SONG_MS - 15_000, DUR, scene(70), 0),
+    )
+    assert ask(covered, refs()) is None
+
+
+def test_a_song_still_on_screen_after_the_known_length_gives_no_proposal():
+    start = 1_300_000
+    held = Episode(
+        (0, start, scene(3), 0),
+        (start, start + SONG_MS, song(), 0),
+        (start + SONG_MS, DUR, lambda ms: song()(SONG_MS - 500), 0),  # its last picture stays up
+    )
+    assert ask(held, refs()) is None
+
+
+def test_a_song_starting_on_an_almost_blank_picture_is_found_from_the_detail_after_it():
+    songs = refs(blank=1500)
+    assert close(ask(episode(1_310_000, blank=1500), songs), 1_310_000, 1_310_000 + SONG_MS)
+
+
+def test_an_edge_that_stays_blank_too_long_is_never_guessed():
+    songs = refs(blank=10_000)
+    assert ask(episode(1_310_000, blank=10_000), songs) is None
+
+
+def test_another_song_is_no_match():
+    assert ask(episode(1_310_000, seed=2), refs()) is None
+
+
+def test_one_confirmed_episode_or_two_that_disagree_propose_nothing():
+    assert ask(episode(1_310_000), refs()[:1]) is None
+    assert ask(episode(1_310_000), [refs()[0], reference(1_300_000, seed=2, story=13)]) is None
+
+
+def test_a_season_with_two_ending_songs_uses_the_one_this_episode_plays():
+    songs = [reference(1_310_000, seed=2, story=21), *refs(), reference(1_200_000, seed=2, story=22)]
+    assert close(ask(episode(1_250_000, seed=2), songs), 1_250_000, 1_250_000 + SONG_MS)
+    assert close(ask(episode(1_250_000), songs), 1_250_000, 1_250_000 + SONG_MS)
+
+
+def test_an_ending_in_the_first_half_of_the_file_is_never_proposed():
+    assert ask(episode(500_000), refs()) is None
+
+
+def test_a_reference_that_is_not_the_length_of_an_ending_song_is_not_one():
+    assert ep.read_song(episode(1_400_000).pictures, 1_400_000, 1_410_000, DUR) is None
+
+
+# -- the background pass --------------------------------------------------------------------------------------------
+
+
+class Files:
+    """A store that knows three episodes of one season, two of them confirmed by the owner."""
+
+    def __init__(self):
+        self.episodes = {
+            "a": episode(1_310_063, story=11),
+            "b": episode(1_282_119, story=12),
+            "c": episode(1_122_000, story=13),
+        }
+        self.truth = [
+            (
+                v,
+                "plex:7",
+                {"credits": [start, start + SONG_MS]},
+                0.0,
+                json.dumps({"season": 2, "episode": n, "duration_ms": DUR}),
+            )
+            for n, (v, start) in enumerate((("a", 1_310_063), ("b", 1_282_119)), 1)
+        ]
+
+    def truth_cases(self):
+        return self.truth
+
+    def catalogue(self):
+        return [
+            {"version_id": v, "server_id": "plex", "metadata": {"show_key": "7", "season": 2, "episode": n}}
+            for n, v in enumerate("abc", 1)
+        ]
+
+    def get_media(self, version_id):
+        return type("Media", (), {"canonical_path": version_id, "duration_ms": DUR})()
+
+
+class Record:
+    def __init__(self):
+        self.rows, self.on = [], False
+
+    def record(self, name, version_id, kind, logic, would, actual, *, claim):
+        self.rows.append((name, version_id, kind, would, claim))
+
+    def drop_unacted(self, name, versions, keep):
+        pass
+
+    def acting(self, name):
+        return self.on
+
+
+def test_the_pass_writes_down_what_it_would_skip_looks_once_and_changes_nothing(monkeypatch):
+    files, record, state = Files(), Record(), {}
+    reliance = examine.SelfReliance(
+        type("Service", (), {"store": files})(),
+        type("State", (), {"get": state.get, "put": state.__setitem__})(),
+        record,
+        make_eyes=lambda path, cfg: files.episodes[path],
+    )
+    monkeypatch.setattr(reliance, "_credits_answer", lambda version_id: None)
+    monkeypatch.setattr(reliance, "_second_look", lambda version_id: pytest.fail("watching only"))
+    while reliance.watch_pictures(1.0):
+        pass
+    # the confirmed episodes have only one other to learn from, so nothing is said about them
+    ((name, version_id, kind, would, claim),) = record.rows
+    assert (name, version_id, kind, claim) == (shadow.ENDING_PICTURES, "c", "credits", True)
+    assert abs(would["span"][0] - 1_122_000) <= 500 and abs(would["span"][1] - (1_122_000 + SONG_MS)) <= 500
+    assert not shadow.CAPABILITIES[shadow.ENDING_PICTURES].model

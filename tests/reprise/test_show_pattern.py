@@ -243,7 +243,7 @@ def test_a_sure_pick_the_sources_already_make_is_returned_untouched():
 
 
 def test_the_show_pattern_is_one_more_ability_and_may_act():
-    assert len(shadow.CAPABILITIES) == 10 and shadow.CAPABILITIES[SHOW_PATTERN].acts
+    assert len(shadow.CAPABILITIES) == 11 and shadow.CAPABILITIES[SHOW_PATTERN].acts
 
 
 def test_a_send_the_pattern_made_possible_is_judged_by_the_owners_span_like_any_edge():

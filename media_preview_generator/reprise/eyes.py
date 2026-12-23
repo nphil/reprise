@@ -58,6 +58,14 @@ class Eyes:
             self.seconds += time.monotonic() - began
         return self._pictures[(lo, hi)]
 
+    def sparse(self, lo: int, hi: int) -> vm.Frames:
+        """Thumbnails of the keyframes of ``lo``..``hi`` ms, at least ``1.5 s`` apart: a cheap look at a long stretch."""
+        began = time.monotonic()
+        times, raw = self.source.sparse(self.path, max(0, lo), hi)
+        self.reads += 1
+        self.seconds += time.monotonic() - began
+        return vm.frames_from_raw(times, raw)
+
     def samples(self, lo: int, hi: int) -> np.ndarray:
         """The sound of ``lo``..``hi`` ms as floats from -1 to 1 (empty when the file has none)."""
         lo = max(0, lo)

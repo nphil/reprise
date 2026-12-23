@@ -207,6 +207,9 @@ def judge(cfg: Config, jpeg: bytes) -> tuple[str, bool] | None:
 # --- reading pictures from files ---------------------------------------------------------------------------------------
 
 
+SPARSE_S = 1.5  # keyframes closer together than this add nothing to a sparse look
+
+
 class Source(Protocol):
     """Where an episode's pictures come from (ffmpeg in production, scripted pictures in tests)."""
 
@@ -220,6 +223,10 @@ class Source(Protocol):
 
     def still(self, path: str, at_ms: int) -> bytes:
         """The picture at this time as a JPEG."""
+        ...
+
+    def sparse(self, path: str, start_ms: int, end_ms: int) -> tuple[list[int], bytes]:
+        """The keyframes of the stretch, ``SPARSE_S`` seconds or more apart, as ``(times ms, raw grey thumbnails)``."""
         ...
 
 
@@ -298,6 +305,37 @@ class FfmpegSource:
             120,
         )
         return done.stdout
+
+    def sparse(self, path: str, start_ms: int, end_ms: int) -> tuple[list[int], bytes]:
+        done = self._run(
+            [
+                "-skip_frame",
+                "nokey",
+                "-ss",
+                f"{start_ms / 1000:.3f}",
+                "-t",
+                f"{(end_ms - start_ms) / 1000:.3f}",
+                "-i",
+                path,
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{SPARSE_S})',showinfo,"
+                f"scale={vm.THUMB_W}:{vm.THUMB_H}:flags=area,format=gray",
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            300,
+            "info",
+        )
+        times = [
+            start_ms + round(float(m.group(1)) * 1000) for m in re.finditer(rb"pts_time:\s*(-?[0-9.]+)", done.stderr)
+        ]
+        return times, done.stdout
 
     def audio(self, path: str, start_ms: int, end_ms: int) -> bytes:
         """The sound of the stretch as raw signed 16-bit mono samples at 8 kHz (what ``signals`` reads)."""

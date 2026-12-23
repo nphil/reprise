@@ -12,10 +12,12 @@ is not paused (quiet hours included), reading a few seconds around each edge and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import statistics
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -27,6 +29,7 @@ from . import (
     consensus,
     credits_rules,
     creditveto,
+    endingpictures,
     localvision,
     patterns,
     postcredits,
@@ -44,6 +47,7 @@ from .shadow import (
     AUDIT,
     BOUNDARY,
     CHAPTER_FIT,
+    ENDING_PICTURES,
     ESCALATE,
     POST_CREDITS,
     REPLACE,
@@ -64,6 +68,7 @@ NOTE_BOUNDARY = "Checked against the picture and the sound."
 NOTE_STORY = "The story carries on after the credits, so the skip stops where it starts."
 NOTE_CHAPTER = "The opening or ending is the whole chapter: the other sources and your confirmed episodes agree."
 NOTE_ENDING = "The whole ending, from where your confirmed episodes of the season put it: the other sources agree."
+NOTE_PICTURES = "The whole ending, found by the pictures the season's ending song starts and stops on."
 NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
 NOTE_LONG = "Needs your look: this ending is much longer than the ones you approved for this season."
 
@@ -74,6 +79,8 @@ EARLY_CREDITS_MS = (
     15_000  # ... and so are credits that start this much earlier before the file's end than the earliest approved
 )
 LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
+SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
+SONGS_KEPT = 12  # of their songs kept in memory (under 2 MB each)
 WITNESSES = ("compared", "matches")  # an answer's basis that says the picture recurs in other episodes
 
 
@@ -445,14 +452,19 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
             out[row["kind"]] = replace(
                 pick, end_ms=would["end_ms"], final=False, sure=False, notes=(*pick.notes, NOTE_STORY)
             )
-        elif row["name"] in (CHAPTER_FIT, SEASON_ENDING):
+        elif row["name"] in (CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES):
             out[row["kind"]] = replace(
                 pick,
                 start_ms=would["span"][0],
                 end_ms=would["span"][1],
                 sure=True,
                 final=_final(duration_ms, would["span"][1]),
-                notes=(*pick.notes, NOTE_CHAPTER if row["name"] == CHAPTER_FIT else NOTE_ENDING),
+                notes=(
+                    *pick.notes,
+                    {CHAPTER_FIT: NOTE_CHAPTER, SEASON_ENDING: NOTE_ENDING, ENDING_PICTURES: NOTE_PICTURES}[
+                        row["name"]
+                    ],
+                ),
             )
         elif row["name"] == ESCALATE:
             note = NOTE_LONG if would.get("escalate") == LONG else NOTE_DISPUTED
@@ -502,6 +514,8 @@ class SelfReliance:
         self._make_eyes = make_eyes or self._eyes
         self._lock = threading.Lock()
         self.last: dict = {}
+        self._songs: OrderedDict[tuple[str, int, int], endingpictures.Song | None] = OrderedDict()
+        self._pictures_later: dict[str, float] = {}
 
     # what the cross-check reads
 
@@ -552,6 +566,7 @@ class SelfReliance:
             version_id = self._next(now)
             if version_id is not None:
                 self.look(version_id, now)
+            self.watch_pictures(now)
         finally:
             self._lock.release()
 
@@ -654,6 +669,122 @@ class SelfReliance:
                 keep.add((owner[case.id], f.kind))
         self.record.drop_unacted(SEASON_ENDING, set(owner.values()), keep)
         self.state.put("ending_watch", stamp)
+
+    def watch_pictures(self, now: float) -> bool:
+        """One more episode for the ending-pictures ability (``endingpictures``): of a season with two or more
+        owner-confirmed endings, analysed or not, the owner-answered ones first (their record settles at once). It has
+        its own list of what it has looked at, because a season's answers arrive long after its episodes were looked
+        at: an episode is looked at again when the confirmed episodes nearest to it change. Returns whether one was."""
+        due = self._pictures_due(now)
+        if due is None:
+            return False
+        version_id, refs, stamp = due
+        try:
+            found = self._find_ending(version_id, refs)
+        except Exception as exc:
+            logger.warning("An ending could not be looked for: {}", type(exc).__name__)
+            self._pictures_later[version_id] = now + RETRY_S
+            return False
+        if found is not None:
+            self.record.record(
+                found.name,
+                version_id,
+                found.kind,
+                endingpictures.LOGIC,
+                found.would,
+                found.actual,
+                claim=found.claim,
+            )
+            if self.record.acting(ENDING_PICTURES):
+                self._second_look(version_id)
+        self.record.drop_unacted(ENDING_PICTURES, {version_id}, {(version_id, "credits")} if found else set())
+        done = self.state.get("ending_pictures") or {}
+        done[version_id] = stamp
+        self.state.put("ending_pictures", done)
+        return True
+
+    def _pictures_due(self, now: float) -> tuple[str, list[tuple], str] | None:
+        """``(episode, its season's nearest confirmed endings as (version_id, start, end, duration), stamp)``."""
+        store = self.service.store
+        confirmed: dict[tuple[str, int], list[tuple]] = {}
+        for version_id, show, truth, _, data in store.truth_cases():
+            span = truth.get("credits")
+            if not span:
+                continue
+            case = json.loads(data)
+            if not case.get("movie"):
+                confirmed.setdefault((show, case["season"]), []).append(
+                    (version_id, int(span[0]), int(span[1]), int(case["duration_ms"]), case["episode"])
+                )
+        confirmed = {key: rows for key, rows in confirmed.items() if len(rows) >= 2}
+        if not confirmed:
+            return None
+        done = self.state.get("ending_pictures") or {}
+        answered = {row[0] for rows in confirmed.values() for row in rows}
+        listed = sorted(store.catalogue(), key=lambda row: row["version_id"] not in answered)
+        for row in listed:
+            meta, version_id = row["metadata"], row["version_id"]
+            rows = confirmed.get((patterns.show_of(row["server_id"], meta), meta.get("season")))
+            if not rows or self._pictures_later.get(version_id, 0) > now:
+                continue
+            episode = meta.get("episode") or 0
+            refs = sorted((r for r in rows if r[0] != version_id), key=lambda r: (abs((r[4] or 0) - episode), r[0]))[
+                :SONG_REFS
+            ]
+            if len(refs) < 2:
+                continue
+            refs = [r[:4] for r in refs]
+            stamp = hashlib.sha1(json.dumps([endingpictures.LOGIC, refs]).encode()).hexdigest()[:12]
+            if done.get(version_id) != stamp:
+                return version_id, refs, stamp
+        return None
+
+    def _find_ending(self, version_id: str, refs: Sequence[tuple]) -> Finding | None:
+        version = self.service.store.get_media(version_id)
+        if version is None:
+            return None
+        cfg = replace(localvision.config(), enabled=False)  # pictures only: the model is never asked
+        duration = version.duration_ms
+        eyes = self._make_eyes(version.canonical_path, cfg)
+        keys = eyes.sparse(max(duration // 2, duration - endingpictures.SCAN_MS), duration)
+        songs = (s for ref in refs if (s := self._song(ref, cfg)) is not None)
+        span = endingpictures.propose(songs, keys, eyes.pictures, duration)
+        if span is None:
+            return None
+        return Finding(
+            ENDING_PICTURES,
+            "credits",
+            {"span": [span.start_ms, span.end_ms]},
+            self._credits_answer(version_id),
+            True,
+        )
+
+    def _song(self, ref: tuple, cfg: localvision.Config) -> endingpictures.Song | None:
+        """The song of one confirmed ending ``(version_id, start, end, duration)``, read once while it is kept."""
+        key = ref[:3]
+        if key in self._songs:
+            self._songs.move_to_end(key)
+            return self._songs[key]
+        media = self.service.store.get_media(ref[0])
+        if media is None:
+            return None
+        eyes = self._make_eyes(media.canonical_path, cfg)
+        song = endingpictures.read_song(eyes.pictures, ref[1], ref[2], ref[3])
+        self._songs[key] = song
+        while len(self._songs) > SONGS_KEPT:
+            self._songs.popitem(last=False)
+        return song
+
+    def _credits_answer(self, version_id: str) -> dict | None:
+        """What Reprise would do about this episode's credits without the ability, when it has anything to say."""
+        from .learning import build_case
+
+        case = build_case(self.service, version_id, need_truth=False)
+        if case is None:
+            return None
+        learner = getattr(self.service, "learner", None)
+        answer = replay.decide_case(case, learner.lessons(case.show) if learner else ()).get("credits")
+        return {"span": answer.span(), "how": answer.how} if answer is not None else None
 
     def _pattern_notices(self, cases: Sequence[replay.Case]) -> None:
         """One notice when a show's pattern the ability was using stops holding (the confirmed episodes stopped agreeing).
