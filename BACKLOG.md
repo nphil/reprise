@@ -19,7 +19,11 @@ Nothing.
    sources that agree on where the credits start, which silences 16 of 54 more.
 2. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
    see `DESIGN.md`) and learns the song from what two references share, so skips that run through the preview work. On My Hero Academia
-   it answered 19 of 32 episodes, none wrong; 9 unanswered previews fail on the song's first picture. What
+   it answered 19 of 33 episodes, none wrong; 9 unanswered previews fail on the song's first picture (63% of it matches
+   in S3E5, 80% is asked: try finer time steps, not a lower bar). It can only speak where a season has two confirmed
+   endings: on 2026-12-22 that was 7 of the 577 files without a credits skip. Before it may act: a story scene about as
+   long as the preview would be skipped to the end of the file, so that stretch needs `preview_tail`'s story look first;
+   and two references that differ from some point up to where the shorter one ends can still give an early end. What
    gets no answer: a season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become
    summer trees), near-white first or last pictures with names that differ per episode, and shows whose saved endings run
    over a next-episode card that is not a stretch of its own (Food Wars!, Made in Abyss, The Apothecary Diaries). Once it
@@ -29,8 +33,9 @@ Nothing.
    its written-down skips on frames (at least 1 in 10 wrong keeps it watching), and at how fast it gets through them.
 4. **Two credits skips in one episode.** Where a story scene stands between the ending song and the preview (most Food
    Wars! episodes, some Demon Slayer), the owner's rule stops the skip with the song, and the preview after the scene
-   plays. Plex can hold two credits skips; an owner's answer here is one span per kind. Let an answer hold the song and
-   the preview, with the scene between them never skipped.
+   plays. What We Do in the Shadows plays a scene of 5 to 100 s between the first names and the rest: there the skip
+   starts after the scene, so the first names play. Plex can hold two credits skips; an owner's answer here is one span
+   per kind. Let an answer hold both, with the scene between them never skipped.
 5. **Fuller end-credits reading.** Hey Arnold season 3: in 15 of 17 episodes the local model saw only the last 6 to 24 s
    of the ~46 s credits. Detect the credit cards themselves (text cards on a plain background, the same cards across a
    season), or scan only keyframes of the last ~2 minutes, so credits come out whole. Cases are listed in
@@ -81,6 +86,16 @@ Nothing.
     where the song ends, so any allowance for "short of the end" would also pass a skip that stops early inside the song.
     It needs the song's end as evidence, e.g. the preview card `preview_tail` saw, available before the other trial is
     judged.
+20. **Credits skips that start in the last scene.** Checked on frames on 2026-12-23: of 56 episodes where Plex's credits
+    start more than 5 s before the file's own Credits chapter, 38 cut story, from 5 s to 6 minutes (Ancient Aliens
+    S11E1). Reading only the key pictures finds them in about 3 s per episode on a busy server
+    (`-skip_frame nokey`), against a minute or more for every picture. Make it a check: with a named Credits chapter
+    later than the start, and story pictures between them, the credits start at the last cut before the names.
+    `story_inside` is for files without such a chapter.
+21. **A short scene after the ending cannot be kept whole.** `credits_rules` refuses credits that stop less than 30 s
+    before the end of the file unless a chapter names story there, also for the owner. Seven PERSONA5 episodes and Rick
+    and Morty S7E6 have a 10 to 29 s scene there; their skips stop 30 s before the end, so the last seconds of the song
+    play. Let an owner's answer say that a scene follows.
 
 ## Owner decisions pending
 
