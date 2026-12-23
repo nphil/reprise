@@ -278,6 +278,8 @@ class Autopilot:
             warn=self._warn_off,
             warn_pattern=self._warn_pattern,
         )
+        for sender in (self.sender, self.local_sender, self.refine_sender):
+            sender.before_send = self.selfreliance.before_send
         self.learner.voided = self.shadow.voided
         self.learner.patterns_on = lambda: self.shadow.acting(SHOW_PATTERN)
         self.story_under = StoryUnder(

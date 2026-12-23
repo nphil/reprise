@@ -150,7 +150,6 @@ CAPABILITIES: dict[str, Capability] = {
             "finds the season's opening in an episode by its sound and sets both ends to the picture, as two of your "
             "confirmed episodes of the season show it, so Plex's opening can be made exact",
             False,
-            acts=False,
         ),
         Capability(
             OPENING_FILL,
@@ -158,7 +157,6 @@ CAPABILITIES: dict[str, Capability] = {
             "where Plex has no opening skip and Reprise found none, takes the stretch that sounds and looks like the "
             "opening of two of your confirmed episodes of the season",
             False,
-            acts=False,
         ),
         Capability(
             STORY_INSIDE,

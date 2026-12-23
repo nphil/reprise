@@ -261,8 +261,12 @@ class Record:
     def __init__(self):
         self.rows = []
 
-    def record(self, name, version_id, kind, logic, would, actual, *, claim):
+    def record(self, name, version_id, kind, logic, would, actual, *, claim, acted):
+        assert acted is False  # written down here, acted on only once the second look puts it in a pick
         self.rows.append((name, version_id, kind, would, actual, claim))
+
+    def acting(self, name):
+        return False
 
     def drop_unacted(self, name, versions, keep):
         pass
@@ -291,7 +295,6 @@ def test_the_pass_writes_down_the_exact_opening_next_to_plexs_and_looks_once(mon
     assert (name, version_id, kind, claim) == (shadow.OPENING_MATCH, "v3", "intro", True)
     assert near(om.Found(*would["span"]), 83_000, 113_000)
     assert actual["span"] == [85_000, 110_000]
-    assert not any(shadow.CAPABILITIES[n].acts for n in (shadow.OPENING_MATCH, shadow.OPENING_FILL))
 
 
 @pytest.mark.parametrize(
