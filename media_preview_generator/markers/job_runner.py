@@ -33,6 +33,7 @@ from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
     JobLogSink,
+    JobStatus,
     WorkerStatus,
     get_job_manager,
     wait_for_job_log,
@@ -89,16 +90,12 @@ MIN_VERIFY_DELAY_S = 600
 VERIFY_DELAY_FACTOR = 3
 # Job sources where the user chose the files (API/Start job dialog, Inspector re-detect, Season view Publish).
 _USER_PICKED_SOURCES = frozenset({"manual", "inspector", "inspector_season"})
-# The follow-up of a scheduled Recently Added scan (``jobs.orchestrator._queue_intro_credits_follow_ups``).
+# The follow-up of a scheduled Recently Added scan (``jobs.orchestrator``).
 RECENTLY_ADDED_SOURCE = "recently_added"
-# A follow-up's config key once its runner has read its files: nothing joins it after that.
+# A loudness follow-up's config key once its runner has read its files: nothing joins it after that.
 FILES_SEALED = "files_sealed"
-# A webhook's job's config key: episodes of the same season that later webhooks report join it until it seals its files.
+# A webhook's loudness job's config key: later webhooks' files join it until it seals its files.
 WEBHOOK_FILES = "webhook_files"
-# Serialises webhook episodes joining a waiting follow-up with its runner reading them.
-FOLLOW_UP_LOCK = threading.Lock()
-# Config keys updated by webhook joins or the runner's file seal.
-_JOINED_KEYS = ("file_paths", "webhook_item_id_hints", FILES_SEALED)
 # Job sources whose files no sender just reported: a file missing from disk won't appear by waiting (and nothing was
 # just replaced). A retry Check servers queued is one of them; its not-in-library retries still chain. A scheduled
 # Recently Added scan's follow-up lists what servers had already indexed, like a library listing.
@@ -507,23 +504,6 @@ def trigger_words(job, cfg: dict) -> str:
     if source == "inspector_season":
         return "Publish from the Season view"
     return _SENDER_WORDS.get(source, source or "manual run")
-
-
-def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
-    """The config whose files the job lists now: re-read and sealed when other requests may have added files to it.
-
-    Webhook episodes can join until the runner seals its files under the same lock.
-
-    Returns:
-        The config to list the files of.
-    """
-    if not cfg.get(WEBHOOK_FILES):
-        return cfg
-    with FOLLOW_UP_LOCK:
-        # Only the seal is written (under the job manager's lock): a key another thread set meanwhile stays.
-        jm.merge_job_config(job_id, {FILES_SEALED: True})
-        latest = jm.get_job(job_id) or job
-        return {**(latest.config or {}), FILES_SEALED: True}
 
 
 def wait_for_retry_time(
@@ -1553,7 +1533,6 @@ def _run_job(
     if registry is None:
         jm.complete_job(job_id, error="Couldn't load the media servers configuration")
         return
-    cfg = state.cfg = _seal_files(jm, job_id, job, cfg)
     ctx = build_context(
         registry=registry,
         config=config,
@@ -1741,37 +1720,53 @@ def _run_job(
     state.sweep_store = ctx.store
 
 
+def _end_unasked(jm, job) -> None:
+    """Complete a queued job nobody asked for by hand, and its retry chain's row with it.
+
+    Reprise finds intros and credits itself, so a job from anything else (a webhook, a scan, a schedule, Check servers,
+    their retries), queued by an earlier version, is ended without running.
+    """
+    if job.status is not JobStatus.PENDING:
+        return
+    jm.add_log(job.id, "INFO - Not run: Reprise finds intros and credits itself")
+    jm.complete_job(job.id)
+    cfg = job.config or {}
+    if head := cfg.get("parent_job_id"):
+        attempt = int(cfg.get("retry_attempt") or 0)
+        _upsert_chain(
+            jm, head, attempt=attempt, max_attempts=int(cfg.get("max_retries") or attempt), outcome="completed"
+        )
+
+
 def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = None) -> None:
     """Start the job on a daemon thread (a second start for a job already in flight is ignored).
 
     Args:
         job_id: The job to start.
         config_overrides: Keys merged into the job's config first (resume paths pass a snapshot of the job's own
-            config); files that joined the job since the snapshot are kept.
+            config).
     """
     queued = get_job_manager().get_job(job_id)
     if queued is None or (queued.config or {}).get("is_retry_chain"):
         return
+    if (queued.config or {}).get("source") not in _USER_PICKED_SOURCES:
+        _end_unasked(get_job_manager(), queued)
+        return
     if config_overrides:
         jm = get_job_manager()
-        # Resume paths pass a snapshot of the job's config; webhook episodes that joined it since are kept.
-        # Only this branch takes the lock: create_intro_credits_job starts jobs without overrides,
-        # and its caller submit_webhook_follow_up holds the (non-reentrant) lock then.
-        with FOLLOW_UP_LOCK:
-            job = jm.get_job(job_id)
-            if job is not None:
-                live = job.config or {}
-                # Only the keys an override changes are written, so a key another thread sets meanwhile (a stop-time
-                # pause) stays.
-                updates = {
-                    key: value
-                    for key, value in config_overrides.items()
-                    if key not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
-                    and not (key in _JOINED_KEYS and key in live)
-                    and (key not in live or live[key] != value)
-                }
-                if updates:
-                    jm.merge_job_config(job_id, updates)
+        job = jm.get_job(job_id)
+        if job is not None:
+            live = job.config or {}
+            # Only the keys an override changes are written, so a key another thread sets meanwhile (a stop-time
+            # pause) stays.
+            updates = {
+                key: value
+                for key, value in config_overrides.items()
+                if key not in {"pause_reasons", "paused_by_schedule", "resource_wait", "parked_checkpoint"}
+                and (key not in live or live[key] != value)
+            }
+            if updates:
+                jm.merge_job_config(job_id, updates)
     with _inflight_lock:
         if job_id in _inflight_jobs:
             logger.info("Skipping duplicate Intro & Credits start for {} — already in flight", job_id)

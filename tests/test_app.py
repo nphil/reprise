@@ -8,7 +8,7 @@ run_scheduled_job, and create_app configuration.
 import json
 import os
 from datetime import UTC
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -591,48 +591,6 @@ class TestRequeueInterruptedOnStartup:
 
         mock_create.assert_not_called()
         mock_get_job_manager.return_value.fail_unrevived_interrupted_jobs.assert_any_call("intro_credits")
-
-
-class TestLeftoverIntroCreditsJobsBeforeSchedulesStart:
-    """A schedule tick that fires as the scheduler starts must not see a leftover job from before the restart."""
-
-    def test_tick_fired_during_startup_creates_a_job(self, tmp_path):
-        from media_preview_generator.web import scheduler as sched_mod
-        from media_preview_generator.web.app import create_app
-        from media_preview_generator.web.jobs import JobManager
-
-        config_dir = str(tmp_path / "config")
-        os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(config_dir, "settings.json"), "w") as f:
-            json.dump({"setup_complete": True, "auto_requeue_on_restart": False}, f)
-        before = JobManager(config_dir=config_dir)
-        before.create_job(
-            library_name="weekly",
-            kind="intro_credits",
-            priority=3,
-            parent_schedule_id="sched-1",
-            config={"kind": "intro_credits", "libraries": [], "file_paths": []},
-        )
-
-        created = []
-        real_start = sched_mod.ScheduleManager.start
-
-        def start_and_tick(manager):
-            real_start(manager)
-            # APScheduler can run a missed tick the moment it starts.
-            with patch(
-                "media_preview_generator.markers.triggers.create_intro_credits_job",
-                side_effect=lambda **kw: created.append(kw) or MagicMock(id="new"),
-            ):
-                sched_mod._start_scheduled_intro_credits_job(manager, "sched-1", [], "TV", None, None)
-
-        with (
-            patch.dict(os.environ, {"CONFIG_DIR": config_dir, "WEB_AUTH_TOKEN": "test-token-12345678"}),
-            patch.object(sched_mod.ScheduleManager, "start", start_and_tick),
-        ):
-            create_app(config_dir=config_dir)
-
-        assert len(created) == 1 and created[0]["parent_schedule_id"] == "sched-1"
 
 
 class TestResumeInterruptedRetryChains:

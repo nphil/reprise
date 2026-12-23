@@ -3676,7 +3676,9 @@ class TestReprocessJob:
 
         jm = get_job_manager()
         get_settings_manager().processing_paused = False
-        head = jm.create_job(kind=kind, config={"file_paths": ["/test/original.mkv"]})
+        # "manual": only an Intro & Credits job the owner asked for still runs.
+        owner = {"source": "manual"} if kind == "intro_credits" else {}
+        head = jm.create_job(kind=kind, config={"file_paths": ["/test/original.mkv"], **owner})
         chain = dict(
             canonical_path="",
             basename="Original",
@@ -3687,7 +3689,7 @@ class TestReprocessJob:
             originating_job_id=head.id,
         )
         jm.upsert_retry_chain_job(**chain, outcome="scheduled")
-        child = jm.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id})
+        child = jm.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id, **owner})
         assert jm.request_pause(child.id)
         with (
             patch.object(preview_runner, "threading") as previews,

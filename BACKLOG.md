@@ -103,6 +103,10 @@ Nothing.
     `online._answer` logs each one as "lookup failed: RuntimeError", about 150 lines an hour. Say nothing for that case, so a
     database that really fails stands out.
 
+26. **Remove the old Intro & Credits finder.** Nothing starts it by itself any more (`markers/job_runner._end_unasked`),
+    but manual runs, its job kind, the schedule choice and the Check servers code are still there. Reprise still calls
+    parts of `markers/` directly; those stay.
+
 ## Owner decisions pending
 
 - The show-level hold (`patterns.paused`) forgets a miss when that episode's file is replaced or removed, because the

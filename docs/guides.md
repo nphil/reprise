@@ -205,7 +205,7 @@ The Dashboard shows the next scheduled run in **Job statistics**, and **Run next
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
 - **Job Priority**, and for a whole library **Processing Order** (Previews and loudness) and the same media filters as **Start new job**.
 
-**Check servers** is not a schedule: it runs by itself every day at 04:30 whenever Intro & Credits is on for a server. During quiet hours or Pause All it waits in the queue until processing resumes.
+A schedule's **Intro & Credits** choice starts nothing: Reprise finds intros and credits by itself. There is no daily **Check servers** run any more.
 
 `/schedules` and `/webhooks` still work: they redirect to the Schedules and Triggers tabs of `/automation`.
 
@@ -1498,56 +1498,9 @@ earlier file), drawn to the length the server reports. With no length anywhere t
 
 ### Check servers
 
-The checks above only run for files a job looks at. To check everything this app has published, **Intro & Credits ·
-Check servers** runs by itself every day at 04:30 whenever Intro & Credits is on for a server (skipped while processing
-is paused). You can also run it now: `POST /api/markers/reconcile`. A normal Intro & Credits job already re-checks
-servers for the files it covers, so Check servers is the sweep of everything. It runs at Low priority unless you pick
-another. A marker you locked in the Inspector that a server didn't get (it was down or not ready when you saved)
-is published again on every run until the server has it. Only one runs at a time: asking again while one is queued or
-running reuses it ("A Check servers job is already queued"). **Re-run** on a finished Check servers job asks the same
-way. When the job already there is paused, the message is "A Check servers job is paused. Resume or cancel it on the
-dashboard." **Re-run** clears **Pause all**, as it does for any job. With Intro & Credits off on every server there's
-nothing to check. Check servers schedules from earlier versions are deleted at startup, with a warning in the log.
-
-Its tooltip says: "Checks that every server with Intro & Credits on still shows the markers this app sent, and
-sends them again where they're missing or changed (unless that server is set to keep its own). Covers all servers and
-libraries." In detail:
-
-- It reads back every item whose last publish from this app succeeded, on each server with Intro & Credits on (Plex
-  one item at a time, with the same same-machine checks as a write; Jellyfin and Emby one request per item), 500 items
-  per step so its progress moves. Pausing the job during the read-back holds it until you resume.
-- Only the files of items whose markers are gone or different, whose Plex item gained or lost a version, or that the
-  server replaced with a new item go through the normal rules again (**Keep Plex's** / **Keep Emby's**, versions, the
-  server switch). A server set back to **Use ours** gets ours for the types it was keeping. The Plex item's current
-  versions go along too: a file that replaced the one this app published there (an upgrade that deleted the old
-  file) gets its own markers on that item, and markers decided for the old file come off.
-- Items whose last publish failed (Plex's database still busy after a job's retries, a server that stopped answering
-  mid-write) aren't read back; their files run again 1 day after the failure, then 2, 4, 8 and 16 days after each
-  retry that fails too. After 5 retries they wait for the next job that runs those files. A publish that works, or a
-  new failure after one that did, starts over.
-- It also re-reads a server's own markers for files with decided credits where that server had none (or its answer
-  couldn't be used) and shows none of ours, since its own detection may have run since and can shorten our credits
-  (see [Sources and the publish rule](#sources-and-the-publish-rule)). Every enabled server counts, with Intro &
-  Credits on or not. The re-read waits until the answer is 1 day old, then 2, 4, 8 and 16 days after each re-read that
-  stays empty or fails; after 5 such re-reads it stops.
-- One run takes at most 500 files; the job warns "N more changed file(s) are checked on a later run", and waiting
-  items take turns across runs. Whatever is still waiting is listed again next run, with one exception below.
-- An item the server no longer has, with no file here that still belongs to it, is dropped from Check servers
-  quietly. When a listed file's row is **Waiting** because it isn't in that server's library yet, and that server
-  confirms the item is gone, the file gets one retry job, the same one any job queues for a file not in a server's
-  library yet (same delay and retry count), since the server may not have added the file's new item yet. Once that
-  retry is queued the item is dropped too, until this app publishes to it again. If the job is cancelled or fails
-  first, or retries are off, nothing is dropped and the next run checks the file again. If the server doesn't confirm
-  the item is gone, there is no retry and the file is listed again next run.
-- A server that can't take markers is skipped with its reason ("Skipped Home Plex: …"). Items whose read fails get a
-  warning ("Couldn't read what 3 item(s) show on Home Plex") and are read again next run. "Couldn't check Home Plex"
-  means reading that server raised an error, or a Jellyfin or Emby server failed 20 reads in a row and the rest of it
-  was left for the next run; "Couldn't check Home Plex: no connection to it" means there was no client for it.
-- With nothing to fix it finishes at once; its log says "Every server checked still shows what this app published".
-- A Check servers job that was running when the app restarted picks up where it was: it checks the files its first run
-  listed, skipping those it had finished, rather than listing again. A file's recheck or retry is used up only once
-  that file is actually checked, so a cancelled or interrupted run doesn't push any file's next check further out.
-  The list is kept on the job only until it ends.
+The daily **Check servers** run is gone. Reprise checks what it has sent itself, so a Check servers job
+(`POST /api/markers/reconcile`, or one still queued from before) ends at once with "Not run: Reprise finds intros
+and credits itself". Check servers schedules from earlier versions are deleted at startup.
 
 ### Turning it off, or revoking the Plex confirmation
 
@@ -1555,36 +1508,22 @@ Turning the per-server switch off — or revoking the Plex database-write confir
 including for a job that's already running: its next per-file write to that server is skipped rather than going
 ahead on a stale setting.
 
-### Webhook follow-ups and retries
+### Webhooks, scans and retries
 
-A webhook queues each job its file needs when it arrives: previews, Intro & Credits and Plex loudness, each only where
-that feature is on for the file's library, and none waits for another. With Previews off for the library, no preview
-job is made at all. A file no library holds (often a missing path mapping) gets no job; the webhook history shows it
-as ignored and the log says why, with the path mapping it likely needs. Each **Recently Added** scan also queues an Intro & Credits job for the files it finds. The
-Intro & Credits job starts after the webhook delay, so the server can add the file first, and is kept across a
-restart. It sends markers where previews would go: a webhook pinned to one server (`/api/webhooks/server/<id>`, or `?server_id=`), an Emby or
-Jellyfin webhook, a file a Recently Added scan found on Emby or Jellyfin, or a Recently Added schedule pinned to one
-server, publishes to that server only; anything else goes to every server with Intro & Credits on. It
-runs at Normal priority, or at Low when incoming jobs run at Low. If a file isn't on disk yet, a server hasn't indexed it into its library yet, or Plex didn't answer
-its Plex Pass check, it's retried the way preview jobs are, with the same backoff — **Settings → Processing options → Retry policy → Retry
-count / Initial retry delay**. The job stays one row in the queue: **Pending**, with a **Retry 1/5** chip (5 retries
-by default) and "Retry starting in …", then **Running** while the retry checks the files still waiting. Files that were already
-done keep their results. The row turns **Completed** once every file is in, or **Failed** when the retries run out
-with files still waiting (the Files panel lists them). **Retry now** starts the waiting retry at once. A manual job or an Inspector one
-retries the same way.
-A retry resolves the path Sonarr/Radarr sent again, so a file that lands on a
-different disk than the first mapped one is still found. A retry batch holds at most 500 files at a time — a bigger backlog (e.g. a brand new library)
-is picked up on the next run instead.
+A new file (Sonarr, Radarr, Plex, Emby, Jellyfin or a custom sender) tells Reprise, which analyzes it for its intro
+and credits once your server knows it. It also queues the jobs the file needs: previews and Plex loudness, each only
+where that feature is on for the file's library, and neither waits for the other. A file no library holds (often a
+missing path mapping) gets no job; the webhook history shows it as ignored and the log says why. Each **Recently
+Added** scan queues loudness and Reprise's analysis for the files it finds.
 
-Senders report one file at a time. A file that arrives while an earlier webhook's Intro & Credits job is still
-waiting joins it (up to 500 files) when it came from the same sender or is in the same season, so a season pack
-becomes one Intro & Credits job rather than one per episode.
+Nothing starts an **Intro & Credits** job by itself: not a webhook, a scan, a schedule or a finished preview job. It
+runs only when you start it (**Start new job** or the Inspector), and Reprise does not accept what it finds for
+sending. An Intro & Credits job that was queued any other way ends at once with "Not run: Reprise finds intros and
+credits itself".
 
-A new episode can change what the season's other episodes should get (for example, an intro chapter that looked
-normal turns out far longer than the rest of the season). Other episodes wait until a manual or scheduled
-**Find markers** run includes them. The app does not create additional **Season: …** jobs after a run, cancellation,
-or restart. You can also use **Publish** in the Inspector's Season view to run that season explicitly. Existing
-queued Season jobs remain available, but do not create another job when they finish.
+If a file isn't on disk yet, or a server hasn't indexed it, a job is retried with backoff (**Settings → Processing
+options → Retry policy → Retry count / Initial retry delay**). It stays one row in the queue: **Pending** with a
+**Retry 1/5** chip, then **Running** while the retry checks the files still waiting. **Retry now** starts it at once.
 
 ### Reading an Intro & Credits job's log
 
