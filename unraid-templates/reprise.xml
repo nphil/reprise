@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Reprise</Name>
-  <Repository>ghcr.io/nphil/reprise@sha256:988dce12af12372025d750e79d5311cc73ec379a47e871e821f24175034a563d</Repository>
+  <Repository>ghcr.io/nphil/reprise@sha256:62dbf5c62b00171f09b990539865073d3382f3646cec128cd7c62e9ec82e714f</Repository>
   <Registry>https://github.com/nphil/reprise/pkgs/container/reprise</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
