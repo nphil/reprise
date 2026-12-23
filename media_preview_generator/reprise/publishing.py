@@ -31,6 +31,7 @@ from .models import (
     NothingToPublish,
     PlaybackIdentity,
     PublicationRefused,
+    scene_follows,
 )
 from .review import plex_projection
 from .store import RevisionConflict
@@ -452,10 +453,12 @@ class ReprisePublisher:
         }
 
     @one_look()
-    def _canonical(self, snapshot, identity, media_version_id, expected_revision, actor=AUTO_ACTOR, remove=()):
+    def _canonical(
+        self, snapshot, identity, media_version_id, expected_revision, actor=AUTO_ACTOR, remove=(), restore=None
+    ):
         """What every playable version of the item says it should hold: ``(canonical, projection)``. A ``remove``
-        (kinds the owner takes out of Plex altogether) projects nothing: the item then holds no skip of those kinds,
-        whatever the analysis suggested, so the versions have nothing to disagree about."""
+        (kinds the owner takes out of Plex altogether) or a ``restore`` (an owner's change taken back) projects
+        nothing: what Plex will hold does not come from the analysis, so the versions have nothing to disagree about."""
         media = [m for m in snapshot["media_items"] if _live(m)]
         metadata = {m["id"]: m for m in snapshot["metadata_items"]}
         if not media or any(not _live(m) for m in metadata.values()):
@@ -474,7 +477,7 @@ class ReprisePublisher:
                 "ORDER BY rating_key,media_id,part_id,audio_id,version_id",
                 (identity.plex_machine_identifier, *items),
             )
-        canonical, wanted, own, lengths = [], None, None, set()
+        canonical, wanted, own, lengths, scene_ends = [], None, None, set(), set()
         selected_found = False
         for item in media:
             parts = [p for p in snapshot["media_parts"] if p["media_item_id"] == item["id"] and _live(p)]
@@ -496,10 +499,13 @@ class ReprisePublisher:
             stale = "A playable media version or its evidence is no longer current"
             if not version or not is_current(version) or not result:
                 raise PublicationConflict(stale)
+            # A removal or a restore is a person's and takes nothing from the analysis.
+            from_owner = bool(remove or restore)
             # Without an analysis that counts, a send by a person still writes the exact skips a person set.
-            unbacked = actor != AUTO_ACTOR and not remove and not self.service.analysis_sound(result)
-            if result.freshness != "current" and not unbacked:
+            unbacked = actor != AUTO_ACTOR and not from_owner and not self.service.analysis_sound(result)
+            if result.freshness != "current" and not (unbacked or from_owner):
                 raise PublicationConflict(stale)
+            scene_ends.update(r.end_ms for r in result.ranges if scene_follows(r) and r.review_status == "approved")
             if version_id == media_version_id and result.result_revision != expected_revision:
                 raise PublicationConflict("The reviewed revision changed")
             audio = [
@@ -544,7 +550,7 @@ class ReprisePublisher:
                     or "#" in bound.part_key
                 ):
                     raise ValueError("The part key is not an exact token-free playback path")
-                if remove:
+                if from_owner:
                     projection = []
                 else:
                     if unbacked:
@@ -581,16 +587,19 @@ class ReprisePublisher:
             raise ValueError(COPIES_DISAGREE)  # Plex could not hold one end as the end of both files
         if actor == AUTO_ACTOR:
             self._check_automatic(own, self.store.get_media(media_version_id))
-        self._check_credits(own, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR)
+        self._check_credits(
+            own, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR, scene_ends=scene_ends
+        )
         wanted = [(kind, start, min(lengths) if end is None else end) for kind, start, end in wanted]
         # Stable JSON shape avoids tuple/list differences after durable reload.
         return json.loads(_json(canonical)), wanted
 
     @staticmethod
-    def _check_credits(projection, version, owner_confirmed=False):
+    def _check_credits(projection, version, owner_confirmed=False, scene_ends=()):
         """Refuse a credits set that would leave the player not knowing what to do (see ``credits_rules``): the
         approval is taken back to the owner's list with the reason instead of reaching Plex. Only the credits that
-        are being written are looked at: they replace every credits marker Plex holds for the episode."""
+        are being written are looked at: they replace every credits marker Plex holds for the episode. Credits that
+        end at one of ``scene_ends`` end where the owner said a scene follows."""
         spans = [(start, end) for kind, start, end in projection or () if kind == "credits"]
         if not spans or version is None:
             return
@@ -598,7 +607,13 @@ class ReprisePublisher:
         from .media import paired_ffprobe
 
         marks = chapters.read(paired_ffprobe(ffmpeg_binary()), version.canonical_path)
-        found = credits_rules.problems(spans, version.duration_ms, marks, owner_confirmed=owner_confirmed)
+        found = credits_rules.problems(
+            spans,
+            version.duration_ms,
+            marks,
+            owner_confirmed=owner_confirmed,
+            scene_follows=max(end for _, end in spans) in scene_ends,
+        )
         if found:
             raise PublicationRefused(" ".join(p.sentence for p in found))
 
@@ -613,6 +628,75 @@ class ReprisePublisher:
             why = credits_rules.automatic_problem(kind, start, end, version.duration_ms)
             if why:
                 raise PublicationRefused(why)
+
+    @staticmethod
+    def _plan_restore(conn, before, source, kind):
+        """``before`` with its ``kind`` markers as they were before the change ``source`` (that change's journalled
+        payload), rows and part entry alike; every other marker stays. Refused when Plex's markers of the kind are no
+        longer what that change wrote."""
+        if _served_spans(before, kind) != _served_spans(source["after"], kind):
+            raise PublicationConflict(_PLEX_ROWS_CHANGED)
+        marker_tags = {t["id"] for t in before["tags"] if t["tag_type"] == 12}
+
+        def ours(row):
+            return row["tag_id"] in marker_tags and row["text"] == kind
+
+        after = copy.deepcopy(before)
+        replaced = {r["id"] for r in after["taggings"] if ours(r)}  # their ids are free for the rows put back
+        after["taggings"] = [r for r in after["taggings"] if not ours(r)]
+        sequence = before["tagging_sequence"]
+        last_id = sequence[0]["seq"] if sequence else 0
+        highest = conn.execute("SELECT COALESCE(MAX(id),0) FROM taggings").fetchone()[0]
+        next_id = max(last_id, highest) + 1
+        used = {r["id"] for r in after["taggings"]}
+        items = {m["id"] for m in before["metadata_items"]}
+        inserted = []
+        for row in source["before"]["taggings"]:
+            if not ours(row) or row["metadata_item_id"] not in items:
+                continue
+            row = dict(row)
+            taken = (
+                row["id"] not in replaced and conn.execute("SELECT 1 FROM taggings WHERE id=?", (row["id"],)).fetchone()
+            )
+            if row["id"] in used or taken:
+                row["id"], next_id = next_id, next_id + 1
+            used.add(row["id"])
+            inserted.append(row["id"])
+            after["taggings"].append(row)
+        for key in items:  # one contiguous run per item, ordered by type then time, as ``_plan`` numbers them
+            run = sorted(
+                (r for r in after["taggings"] if r["metadata_item_id"] == key and r["tag_id"] in marker_tags),
+                key=lambda r: (r["text"], r["time_offset"], r["end_time_offset"]),
+            )
+            for index, row in enumerate(run):
+                row["index"] = index
+        after["taggings"].sort(key=lambda r: r["id"])
+        field = "pv:" + ("intros" if kind == "intro" else "credits")
+        earlier = {p["id"]: p for p in source["before"]["media_parts"]}
+        for part in after["media_parts"]:
+            if not _live(part) or part["id"] not in earlier:
+                continue
+            try:
+                fields, url_form = plex_db.decode_extra_data(part["extra_data"])
+                old_fields, _ = plex_db.decode_extra_data(earlier[part["id"]]["extra_data"])
+            except plex_db.PublishError as exc:
+                raise ValueError("Existing Plex part encoding is unsupported") from exc
+            if fields.get(field) == old_fields.get(field):
+                continue
+            rest = {k: v for k, v in old_fields.items() if k != "url"}  # "url" only repeats the other fields
+            if field in old_fields:
+                fields[field] = old_fields[field]
+            else:
+                del fields[field]
+            # nothing else differs from then: the very text Plex had
+            part["extra_data"] = (
+                earlier[part["id"]]["extra_data"]
+                if {k: v for k, v in fields.items() if k != "url"} == rest
+                else plex_db.encode_extra_data(fields, url_form=url_form)
+            )
+        if inserted:  # AUTOINCREMENT moves to the highest id ever inserted
+            after["tagging_sequence"] = [{"name": "taggings", "seq": max(last_id, *inserted)}]
+        return after
 
     @staticmethod
     def _plan(conn, before, projection, remove=()):
@@ -735,17 +819,22 @@ class ReprisePublisher:
                 changed = True
             if changed:
                 part["extra_data"] = plex_db.encode_extra_data(fields, url_form=url_form)
-        after["tagging_sequence"] = [{"name": "taggings", "seq": next_id - 1}]
+        if next_id > 1:  # a table that never held a tag has no sequence, and none appears by writing nothing
+            after["tagging_sequence"] = [{"name": "taggings", "seq": next_id - 1}]
         return after
 
-    def prepare(self, media_version_id, expected_revision, identity, actor, remove=()):
+    def prepare(self, media_version_id, expected_revision, identity, actor, remove=(), restore=None):
         """Journal what Plex will hold after the change, without writing to it. ``remove`` (``intro`` and/or
         ``credits``) is the owner's removal of Plex's own skips of that kind from the episode: nothing is projected, and
-        the item's rows and part entry of that kind are taken out (``NothingToPublish`` when Plex holds none)."""
+        the item's rows and part entry of that kind are taken out (``NothingToPublish`` when Plex holds none).
+        ``restore`` ``(change_id, kind)`` puts that kind back to what Plex held before that change."""
         self._actor(actor)
         remove = sorted(set(remove))
         if remove and (actor == AUTO_ACTOR or not set(remove) <= {"intro", "credits"}):
             raise ValueError("Only the owner can remove an intro or a credits skip from Plex")
+        if restore and (actor == AUTO_ACTOR or remove or restore[1] not in ("intro", "credits")):
+            raise ValueError("Only the owner can take a change to Plex back")
+        source = self._load(restore[0])["payload"] if restore else None
         if not isinstance(identity, PlaybackIdentity) or type(expected_revision) is not int:
             raise ValueError("An exact playback identity and revision are required")
         bindings = [b for b in self.store.get_bindings(media_version_id) if b[0] == identity]
@@ -761,9 +850,14 @@ class ReprisePublisher:
                 conn.execute("BEGIN")
                 before = self._snapshot(conn, identity)
                 canonical, projection = self._canonical(
-                    before, identity, media_version_id, expected_revision, actor, remove
+                    before, identity, media_version_id, expected_revision, actor, remove, restore
                 )
-                after = self._plan(conn, before, projection, remove)
+                if restore:
+                    after = self._plan_restore(conn, before, source, restore[1])
+                    if _marker_view(after) == _marker_view(before):
+                        raise NothingToPublish("Plex already holds what it held before")
+                else:
+                    after = self._plan(conn, before, projection, remove)
                 if remove and after == before:
                     raise NothingToPublish(
                         f"Plex has no {' or '.join(remove)} skip here, so there is nothing to remove"
@@ -780,6 +874,8 @@ class ReprisePublisher:
                 after=after,
                 db_identity=db_identity,
             )
+            if restore:
+                payload["restore"] = list(restore)
             change_id, now = uuid.uuid4().hex, int(time.time())
             app.execute(
                 "INSERT INTO reprise_publication_changes VALUES (?,?,?,?,?,?,?,?)",
@@ -914,16 +1010,54 @@ class ReprisePublisher:
                 return "An earlier change to Plex for it is not finished."
         return None
 
+    def journal_mark(self):
+        """Where the journal stands now, for ``first_change_since``."""
+        with self.store.marker_store._reading() as conn:
+            return conn.execute("SELECT COALESCE(MAX(rowid),0) FROM reprise_publication_changes").fetchone()[0]
+
+    def first_change_since(self, mark, media_version_ids, kind):
+        """The id of the first change after ``mark`` that altered what Plex holds of ``kind`` for these files and
+        stands, or None: what Plex held before it is what an undo of that time puts back."""
+        ids = list(media_version_ids)
+        with self.store.marker_store._reading() as conn:
+            rows = conn.execute(
+                "SELECT id,payload FROM reprise_publication_changes WHERE rowid>? AND state='applied' "
+                f"AND media_version_id IN ({','.join('?' * len(ids))}) ORDER BY rowid",  # noqa: S608 - only "?"
+                (mark, *ids),
+            ).fetchall()
+        for row in rows:
+            payload = json.loads(row["payload"])
+            if _served_spans(payload["before"], kind) != _served_spans(payload["after"], kind):
+                return row["id"]
+        return None
+
+    def sent_spans(self, media_version_ids):
+        """``[(kind, start_ms, end_ms, actor)]`` of what the latest standing change of these files projected."""
+        ids = list(media_version_ids)
+        with self.store.marker_store._reading() as conn:
+            rows = conn.execute(
+                "SELECT actor,json_extract(payload,'$.projection') AS projection FROM reprise_publication_changes "
+                f"WHERE state='applied' AND media_version_id IN ({','.join('?' * len(ids))}) ORDER BY rowid DESC",  # noqa: S608
+                ids,
+            ).fetchall()
+        found: dict[str, list] = {}
+        for row in rows:
+            spans = json.loads(row["projection"] or "[]")
+            for kind in {s[0] for s in spans} - set(found):
+                found[kind] = [(kind, start, end, row["actor"]) for k, start, end in spans if k == kind]
+        return [span for spans in found.values() for span in spans]
+
     def queue_send(self, media_version_id, reason, now=None):
-        """Keep an approval that could not be sent to be sent again by itself: first in ``QUEUE_RETRY_S``, then later
-        and later (up to ``QUEUE_RETRY_MAX_S``). ``reason`` is the sentence that says why it could not go."""
+        """Keep an approval that could not be sent to be sent again by itself: at the next pass, then after
+        ``QUEUE_RETRY_S``, then later and later (up to ``QUEUE_RETRY_MAX_S``). ``reason`` is the sentence that says why
+        it could not go."""
         now = int(time.time() if now is None else now)
         with self._journal() as conn:
             row = conn.execute(
                 "SELECT tries FROM reprise_send_queue WHERE media_version_id=?", (media_version_id,)
             ).fetchone()
             tries = (row["tries"] if row else 0) + 1
-            wait = min(QUEUE_RETRY_S * 2 ** (tries - 1), QUEUE_RETRY_MAX_S)
+            wait = 0 if tries == 1 else min(QUEUE_RETRY_S * 2 ** (tries - 2), QUEUE_RETRY_MAX_S)
             conn.execute(
                 "INSERT INTO reprise_send_queue VALUES (?,?,?,?,?) ON CONFLICT(media_version_id) DO UPDATE SET "
                 "reason=excluded.reason, tries=excluded.tries, retry_after=excluded.retry_after",
@@ -1109,6 +1243,7 @@ class ReprisePublisher:
                                 payload["revision"],
                                 row["actor"],
                                 payload.get("remove", ()),
+                                payload.get("restore"),
                             )
                             if (
                                 canonical != payload["canonical"]

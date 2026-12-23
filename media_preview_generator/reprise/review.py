@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from .models import ORIGIN_PLEX, NothingToPublish, PublicationRefused, is_owner_span
+from .models import ORIGIN_PLEX, NothingToPublish, PublicationRefused, is_owner_span, scene_follows
 from .policy import blocked_sentence, clock, end_in_file, final_credits_end, owner_blockers, span_limit
 
 
@@ -67,11 +67,8 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=(), *, span
         """Whether Reprise would write this range to Plex: an owner span unless Plex has exactly it already, and any
         other skip unless it is Plex's own or the owner's span replaced its kind."""
         if is_owner_span(r):
-            return (
-                r.kind,
-                r.start_ms,
-                final_credits_end(r.kind, r.end_ms, identity.duration_ms, True, marks),
-            ) not in plex_now
+            end = final_credits_end(r.kind, r.end_ms, identity.duration_ms, not scene_follows(r), marks)
+            return (r.kind, r.start_ms, end) not in plex_now
         # a range Plex serves exactly already needs no sending, so two copies of an episode agree whether or not each
         # one's own bookkeeping approved it (one copy approved and sent it earlier, the other never did)
         return r.origin != ORIGIN_PLEX and r.kind not in owned and (r.kind, r.start_ms, r.end_ms) not in plex_now
@@ -113,9 +110,8 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=(), *, span
             raise ValueError(limit)
         if identity.audio_stream_id not in item.audio_stream_ids:
             raise ValueError("You haven't reviewed this audio track yet")
-        item = replace(
-            item, end_ms=final_credits_end(item.kind, item.end_ms, identity.duration_ms, is_owner_span(item), marks)
-        )
+        runs_on = is_owner_span(item) and not scene_follows(item)
+        item = replace(item, end_ms=final_credits_end(item.kind, item.end_ms, identity.duration_ms, runs_on, marks))
         if joins:
             merged[-1] = replace(merged[-1], end_ms=item.end_ms)
         else:

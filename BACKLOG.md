@@ -99,12 +99,6 @@ Nothing.
     (`-skip_frame nokey`), against a minute or more for every picture. Make it a check: with a named Credits chapter
     later than the start, and story pictures between them, the credits start at the last cut before the names.
     `story_inside` is for files without such a chapter.
-22. **A short scene after the ending cannot be kept whole.** `credits_rules` refuses credits that stop less than 30 s
-    before the end of the file unless a chapter names story there, also for the owner. Seven PERSONA5 episodes and Rick
-    and Morty S7E6 have a 10 to 29 s scene there; their skips stop 30 s before the end, so the last seconds of the song
-    play. Let an owner's answer say that a scene follows.
-23. **Removing a skip needs an analysed episode.** `POST /approvals/decide` with `remove` answers 404 while Reprise has no
-    result for the episode, though setting a skip there works. Let the owner take a skip away in both cases.
 25. **False alarms in the log.** Looking back at an episode makes no online call on purpose (`learning._Offline` raises), but
     `online._answer` logs each one as "lookup failed: RuntimeError", about 150 lines an hour. Say nothing for that case, so a
     database that really fails stands out.

@@ -1,0 +1,268 @@
+"""Setting one skip in one step: POST/GET ``/api/reprise/skips`` and its undo, against a real Plex database file."""
+
+# ruff: noqa: F811 - the fixtures are imported from the approvals tests
+
+from types import SimpleNamespace
+
+import pytest
+
+from media_preview_generator.reprise import approvals, credits_rules
+from media_preview_generator.reprise.autosend import QueuedSender
+from media_preview_generator.reprise.localvision import HIGH
+from tests.reprise.test_approvals import analyse, client, lab, owner_spans  # noqa: F401 - fixtures
+from tests.reprise.test_autosend import DURATION, _marker_times, _plex
+
+SKIPS = "/api/reprise/skips"
+
+
+@pytest.fixture
+def held(lab):
+    """Someone is watching while ``held["why"]`` is set."""
+    state = {}
+    playback = SimpleNamespace(send_hold=lambda: state.get("why"))
+    lab.service.autopilot = SimpleNamespace(playback=playback)
+    return state
+
+
+def next_pass(lab, held, at=10):
+    """A new sender on the same database (as after a restart) makes one pass."""
+    lab.clock.now = at
+    sender = QueuedSender(
+        lab.service,
+        lab.concerns,
+        lab.state,
+        config_dir=str(lab.dir),
+        clock=lab.clock,
+        backup=lab.backups,
+        hold=lambda: held.get("why"),
+    )
+    return sender.sweep(at)
+
+
+def post(client, ep, kind="intro", **body):
+    return client.post(SKIPS, json={"media_version_id": ep.vid, "kind": kind, **body})
+
+
+def intro(client, ep, start=5_000, end=20_000, **body):
+    return post(client, ep, start_ms=start, end_ms=end, **body)
+
+
+def take_back(client, answer):
+    return client.post(f"{SKIPS}/undo", json={"undo": answer.get_json()["undo"]})
+
+
+def row_of(start_ms, end_ms):
+    """What Plex's row holds for a credits skip it serves as ``start_ms``-``end_ms``."""
+    return (start_ms - 2_000, end_ms + 2_000)
+
+
+def times(lab, kind="intro", item=1):
+    return [tuple(row) for row in _marker_times(lab.plex, kind, item)]
+
+
+def test_a_skip_set_on_a_never_analysed_episode_is_in_plex_at_once_and_shown_as_yours(client, lab, held):
+    ep = lab.episode(1)
+
+    answer = intro(client, ep)
+
+    assert answer.status_code == 200
+    body = answer.get_json()
+    assert (body["state"], body["skip"]) == ("in_plex", {"kind": "intro", "start_ms": 5_000, "end_ms": 20_000})
+    assert times(lab) == [(5_000, 20_000)] and len(lab.backups.calls) == 1
+    lab.plex_markers["1"] = [{"kind": "intro", "start_ms": 5_000, "end_ms": 20_000}]
+    seen = client.get(f"{SKIPS}?media_version_id={ep.vid}").get_json()
+    assert seen["episode"] == {
+        "title": "Episode 1",
+        "show": "Community",
+        "season": 1,
+        "episode": 1,
+        "duration_ms": DURATION,
+    }
+    assert seen["revision"] == body["revision"]
+    assert seen["skips"] == [
+        {"kind": "intro", "start_ms": 5_000, "end_ms": 20_000, "set_by": "you", "state": "in_plex"}
+    ]
+
+
+def test_credits_that_stop_just_before_the_end_need_your_word_that_a_scene_follows(client, lab, held, monkeypatch):
+    monkeypatch.setattr(credits_rules, "SHORT_FILE_MS", 60_000)  # the fixture's files run 100 seconds
+    ep = lab.episode(1)
+    end = DURATION - 12_000
+
+    refused = post(client, ep, "credits", start_ms=70_000, end_ms=end)
+
+    assert refused.status_code == 422
+    assert (refused.get_json()["error"], refused.get_json()["ask"]) == ("near_end", "scene_follows")
+    assert times(lab, "credits") == [] and lab.store.get_result(ep.vid) is None
+
+    accepted = post(client, ep, "credits", start_ms=70_000, end_ms=end, scene_follows=True)
+
+    assert accepted.get_json()["state"] == "in_plex"
+    assert times(lab, "credits") == [row_of(70_000, end)]
+    # Plex loses the marker: the same approval is sent again, past the same checks
+    with_marker_gone(lab)
+    result = lab.store.get_result(ep.vid)
+    status, detail = approvals._send_one(lab.service, ep.vid)
+    assert status == "sent", detail
+    assert times(lab, "credits") == [row_of(70_000, end)]
+    assert lab.store.get_result(ep.vid) == result
+    with pytest.raises(approvals.ReviewRefused, match="scene follows"):
+        approvals.add_correction(lab.service, ep.vid, "credits", 70_000, DURATION)
+    assert not lab.store.add_correction(ep.vid, "credits", 70_000, DURATION, (70_000, end), "x", "y", 1.0)
+
+
+def with_marker_gone(lab):
+    with _plex(lab.plex) as db:
+        db.execute("DELETE FROM taggings WHERE text='credits'")
+        db.execute("UPDATE media_parts SET extra_data=''")
+
+
+def test_a_change_made_while_someone_watches_is_sent_by_the_next_pass(client, lab, held):
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+
+    answer = intro(client, ep).get_json()
+
+    assert answer["state"] == "waiting" and "playing" in answer["message"]
+    assert times(lab) == []
+    assert client.get(f"{SKIPS}?media_version_id={ep.vid}").get_json()["skips"][0]["state"] == "waiting"
+    assert next_pass(lab, held) == 0 and times(lab) == []
+    held.clear()
+    lab.switch["on"] = False  # "only when I say so" says nothing about what you changed yourself
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(5_000, 20_000)]
+    assert next_pass(lab, held) == 0
+
+
+def test_with_sending_switched_off_the_change_is_saved_and_goes_out_once_it_is_on(client, lab, held):
+    ep = lab.episode(1)
+    lab.publisher.writes_enabled = False
+
+    assert intro(client, ep).get_json()["state"] == "saved"
+    assert times(lab) == []
+    lab.publisher.writes_enabled = True
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(5_000, 20_000)]
+
+
+def test_only_the_last_of_two_waiting_changes_is_sent(client, lab, held):
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    first = intro(client, ep)
+    intro(client, ep, 6_000, 22_000)
+    held.clear()
+
+    assert take_back(client, first).status_code == 409
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(6_000, 22_000)]
+
+
+def test_undo_takes_a_sent_skip_back_out_of_plex_and_can_itself_be_undone(client, lab, held):
+    ep = lab.episode(1)
+    before = lab.rows()
+    set_ = intro(client, ep)
+
+    undone = take_back(client, set_)
+
+    assert undone.status_code == 200 and undone.get_json()["state"] == "in_plex"
+    assert times(lab) == [] and owner_spans(lab, ep) == []
+    assert lab.rows()["taggings"] == before["taggings"]
+    assert lab.rows()["media_parts"] == before["media_parts"]
+    assert take_back(client, set_).status_code == 409
+    assert take_back(client, undone).get_json()["state"] == "in_plex"
+    assert times(lab) == [(5_000, 20_000)]
+
+
+def test_undo_of_a_change_that_still_waited_writes_nothing(client, lab, held):
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    answer = intro(client, ep)
+    held.clear()
+
+    assert take_back(client, answer).status_code == 200
+    assert owner_spans(lab, ep) == []
+    assert next_pass(lab, held) == 0 and times(lab) == [] and lab.applied()["n"] == 0
+
+
+def test_undo_of_a_newer_time_puts_the_earlier_one_back(client, lab, held):
+    ep = lab.episode(1)
+    intro(client, ep)
+    newer = intro(client, ep, 6_000, 22_000)
+
+    assert take_back(client, newer).get_json()["skip"] == {"kind": "intro", "start_ms": 5_000, "end_ms": 20_000}
+    assert times(lab) == [(5_000, 20_000)]
+
+
+def test_no_intro_takes_plexs_own_out_of_a_never_analysed_episode_and_undo_puts_it_back(client, lab, held):
+    plex_own = lab.episode(1)
+    intro(client, plex_own)  # a marker for Plex to hold
+    lab.store.delete_owner_change(lab.store.owner_changes(*_key(lab, plex_own))[0]["id"])
+    second = lab.episode(2)
+    intro(client, second)
+    rows = lab.rows()
+
+    removed = post(client, second, none=True)
+
+    assert removed.get_json()["state"] == "in_plex" and removed.get_json()["skip"] is None
+    assert times(lab, item=2) == [] and times(lab, item=1) == [(5_000, 20_000)]
+    assert "intro" in lab.store.no_skip([second.vid])[second.vid]
+    assert take_back(client, removed).get_json()["state"] == "in_plex"
+    assert times(lab, item=2) == [(5_000, 20_000)]
+    assert lab.store.no_skip([second.vid]) == {}
+    assert lab.rows()["taggings"] == rows["taggings"] and lab.rows()["media_parts"] == rows["media_parts"]
+
+
+def _key(lab, ep):
+    return lab.store.episode_keys([ep.vid])[ep.vid], "intro"
+
+
+def test_none_on_an_episode_with_no_analysis_and_nothing_in_plex_is_recorded(client, lab, held):
+    ep = lab.episode(1)
+
+    answer = post(client, ep, "credits", none=True)
+
+    assert answer.status_code == 200 and answer.get_json()["state"] == "in_plex"
+    assert answer.get_json()["revision"] == 1
+    assert "credits" in lab.store.no_skip([ep.vid])[ep.vid]
+
+
+def test_every_copy_of_the_episode_takes_the_answer_and_its_undo(client, lab, held):
+    first = analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, HIGH))
+    second = lab.copy_of(first)
+
+    answer = intro(client, first, 6_000, 21_000)
+
+    assert answer.get_json()["state"] == "in_plex"
+    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, second)] == [(6_000, 21_000)]
+    assert times(lab) == [(6_000, 21_000)]
+    take_back(client, answer)
+    assert owner_spans(lab, first) == [] and owner_spans(lab, second) == [] and times(lab) == []
+
+
+def test_an_answer_that_changed_since_it_was_read_is_refused(client, lab, held):
+    ep = lab.episode(1)
+    intro(client, ep, expected_revision=0)
+
+    refused = intro(client, ep, 6_000, 22_000, expected_revision=0)
+
+    assert (refused.status_code, refused.get_json()["error"]) == (409, "changed")
+    assert times(lab) == [(5_000, 20_000)]
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"media_version_id": "nobody", "kind": "intro", "start_ms": 1, "end_ms": 2}, 404),
+        ({"kind": "intro", "start_ms": 9_000, "end_ms": 1_000}, 400),
+        ({"kind": "intro", "start_ms": 1_000, "end_ms": DURATION + 1}, 400),
+        ({"kind": "recap", "start_ms": 1_000, "end_ms": 9_000}, 400),
+        ({"kind": "intro", "none": True, "start_ms": 1_000}, 400),
+    ],
+)
+def test_a_request_that_cannot_be_carried_out_says_why(client, lab, held, body, status):
+    ep = lab.episode(1)
+
+    answer = client.post(SKIPS, json={"media_version_id": ep.vid, **body})
+
+    assert answer.status_code == status
+    assert answer.get_json()["error"] and answer.get_json()["message"].endswith(".")

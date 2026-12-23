@@ -20,6 +20,7 @@ from .models import (
     ORIGIN_OWNER,
     ORIGIN_PLEX,
     REASON_OWNER_SPAN,
+    REASON_SCENE_FOLLOWS,
     SUGGESTION_ORIGINS,
     AnalysisResult,
     ClientPrincipal,
@@ -29,6 +30,7 @@ from .models import (
     PlaybackIdentity,
     ReviewRefused,
     is_owner_span,
+    scene_follows,
 )
 from .policy import blocked_sentence, final_credits_end, owner_blockers, span_limit
 from .recovery import INTERRUPTED_REASON
@@ -200,6 +202,7 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_replay_scores (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, logic TEXT NOT NULL, report TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_story_under (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, story INTEGER NOT NULL, basis TEXT NOT NULL, from_ms INTEGER, seen INTEGER NOT NULL, checked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_no_skip (version_id TEXT NOT NULL, kind TEXT NOT NULL, change_id TEXT NOT NULL, spans TEXT NOT NULL, accepted TEXT NOT NULL, removed_at REAL NOT NULL, PRIMARY KEY (version_id, kind))",
+                "CREATE TABLE IF NOT EXISTS reprise_owner_changes (id TEXT PRIMARY KEY, episode TEXT NOT NULL, kind TEXT NOT NULL, version_id TEXT NOT NULL, at REAL NOT NULL, pending TEXT, superseded INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', data TEXT NOT NULL)",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -1153,9 +1156,16 @@ class RepriseStore:
     def add_correction(self, media_version_id, kind, start_ms, end_ms, approved, source, reason, now):
         """Propose ``start_ms``-``end_ms`` for ``kind`` in place of the owner's approved ``approved`` ``(start, end)``.
         Returns False, adding nothing, when the owner already kept their approval against this proposal (a proposal
-        within a second at both ends counts as the same). Another open proposal for the same kind is replaced; the
-        approval itself is never touched."""
+        within a second at both ends counts as the same), or said a scene follows it and the proposal runs on into
+        that scene. Another open proposal for the same kind is replaced; the approval itself is never touched."""
         with self.transaction() as c:
+            if end_ms > approved[1]:
+                result = self._result(c, media_version_id)
+                if any(
+                    scene_follows(r) and r.kind == kind and r.review_status == "approved"
+                    for r in (result.ranges if result else ())
+                ):
+                    return False
             for row in c.execute(
                 "SELECT start_ms,end_ms FROM reprise_corrections WHERE version_id=? AND kind=? AND status='kept'",
                 (media_version_id, kind),
@@ -1192,6 +1202,67 @@ class RepriseStore:
             ]
             c.executemany("DELETE FROM reprise_corrections WHERE rowid=?", [(rowid,) for rowid in gone])
         return len(gone)
+
+    def bump_revision(self, media_version_id):
+        """Say that the owner's answer for this file changed although no range did (a skip taken out of an episode that
+        was never analysed): anything that works from the old revision is told to look again."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO reprise_decision_results VALUES (?,?,?,?,?,?,?)",
+                (media_version_id, "", 0, "", POLICY_VERSION, "missing", "[]"),
+            )
+            c.execute("UPDATE reprise_decision_results SET revision=revision+1 WHERE version_id=?", (media_version_id,))
+
+    def save_owner_change(self, change):
+        """Keep one change the owner made to one kind of one episode (see ``onestep``)."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT INTO reprise_owner_changes (id,episode,kind,version_id,at,pending,data) VALUES (?,?,?,?,?,?,?)",
+                (
+                    change["id"],
+                    change["episode"],
+                    change["kind"],
+                    change["version_id"],
+                    change["at"],
+                    change["pending"],
+                    _json(change["data"]),
+                ),
+            )
+
+    def owner_change(self, change_id):
+        with self.marker_store._reading() as c:
+            row = c.execute("SELECT * FROM reprise_owner_changes WHERE id=?", (change_id,)).fetchone()
+        return None if row is None else {**dict(row), "data": json.loads(row["data"])}
+
+    def owner_changes(self, episode=None, kind=None):
+        """The changes not replaced by a newer one, oldest first: of one ``episode`` and ``kind``, else those still
+        waiting to reach Plex."""
+        where, args = "superseded=0 AND pending IS NOT NULL", []
+        if episode is not None:
+            where, args = "superseded=0 AND episode=?", [episode]
+            if kind is not None:
+                where, args = where + " AND kind=?", [episode, kind]
+        with self.marker_store._reading() as c:
+            rows = c.execute(f"SELECT * FROM reprise_owner_changes WHERE {where} ORDER BY at, rowid", args).fetchall()
+        return [{**dict(row), "data": json.loads(row["data"])} for row in rows]
+
+    def update_owner_change(self, change_id, **fields):
+        """Set ``pending``, ``superseded``, ``tries``, ``retry_after`` or ``reason`` of one change."""
+        if not fields or set(fields) - {"pending", "superseded", "tries", "retry_after", "reason"}:
+            raise ValueError("unknown owner change field")
+        with self.transaction() as c:
+            c.execute(
+                f"UPDATE reprise_owner_changes SET {','.join(f'{name}=?' for name in fields)} WHERE id=?",
+                (*fields.values(), change_id),
+            )
+
+    def delete_owner_change(self, change_id):
+        with self.transaction() as c:
+            c.execute("DELETE FROM reprise_owner_changes WHERE id=?", (change_id,))
+
+    def forget_no_skip_of(self, media_version_id, kind):
+        with self.transaction() as c:
+            c.execute("DELETE FROM reprise_no_skip WHERE version_id=? AND kind=?", (media_version_id, kind))
 
     def queue_snapshot(self):
         """The last "To approve" list that was worked out, as ``(json text, when)``, or None: the page shows it at once
@@ -1804,13 +1875,14 @@ class RepriseStore:
     @staticmethod
     def _new_owner_span(c, media_version_id, rid, edit, duration_ms):
         """A new owner span from the type and times the owner gave: a skip, approved and locked, for every audio track
-        the file can be played with (each one has a Plex binding). The owner may state those three facts, but they
-        cannot be anything else."""
+        the file can be played with (each one has a Plex binding). The owner may state those three facts, and that a
+        scene follows (``scene_follows``, for credits), but they cannot be anything else."""
         if (
-            set(edit) - {"kind", "start_ms", "end_ms", "action", "review_status", "locked"}
+            set(edit) - {"kind", "start_ms", "end_ms", "action", "review_status", "locked", "scene_follows"}
             or edit.get("action", "skip") != "skip"
             or edit.get("review_status", "approved") != "approved"
             or edit.get("locked", True) is not True
+            or type(edit.get("scene_follows", False)) is not bool
         ):
             raise ReviewRefused(
                 "A skip you set is always approved and locked. Give only its type (intro or credits) and its start "
@@ -1842,7 +1914,7 @@ class RepriseStore:
             "approved",
             True,
             ORIGIN_OWNER,
-            REASON_OWNER_SPAN,
+            REASON_SCENE_FOLLOWS if edit.get("scene_follows") and edit["kind"] == "credits" else REASON_OWNER_SPAN,
             "Set by you",
             (),
             tracks,
@@ -1946,6 +2018,9 @@ class RepriseStore:
                 if existing and is_owner_span(original) and not is_owner_span(updated):
                     raise ReviewRefused("A skip you set stays a skip: reject it, or set it again.")
                 if is_owner_span(updated) and (not existing or updated != original):  # one left as it is stays so
+                    # "A scene follows" was said about that end: a new end is a new answer.
+                    if existing and scene_follows(updated) and updated.end_ms != original.end_ms:
+                        updated = replace(updated, reason_code=REASON_OWNER_SPAN)
                     updated = replace(
                         updated,
                         locked=True,
@@ -1953,7 +2028,7 @@ class RepriseStore:
                             updated.kind,
                             updated.end_ms,
                             version.duration_ms,
-                            True,
+                            not scene_follows(updated),
                             self.chapters_of([media_version_id]).get(media_version_id, ()),
                         ),
                     )
