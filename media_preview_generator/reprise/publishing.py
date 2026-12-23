@@ -169,6 +169,12 @@ _TRY_AGAIN_LATER = frozenset(
 )
 
 
+def plex_moved_on(exc):
+    """Whether a send was refused, before anything was written, only because Plex wrote to its database meanwhile (its
+    nightly work adds over a hundred entries a minute): the same send works a moment later."""
+    return owner_sentence(exc) == _DATABASE_MOVED
+
+
 def worth_trying_again(exc):
     """Whether a refused send is worth repeating later with no change from the owner: Plex or its database could not
     be reached or read right now, or its layout is one this Reprise does not know (a later Reprise may)."""
@@ -1040,8 +1046,8 @@ class ReprisePublisher:
                         raise PublicationConflict("The bound library, path mapping, or authorization changed")
 
     def _roll_back_intent(self, change_id, intent_state, source_state, actor):
-        """Put a change back to the state it had before an undo began, when the undo was refused before anything was
-        written to Plex. Only if the journal still says the undo is under way (a recovery may have settled it)."""
+        """Put a change back to the state it had before a send or an undo began, when that was refused before anything was
+        written to Plex. Only if the journal still says it is under way (a recovery may have settled it)."""
         try:
             with self._journal() as conn:
                 conn.execute(
@@ -1049,7 +1055,7 @@ class ReprisePublisher:
                     (source_state, actor, int(time.time()), change_id, intent_state),
                 )
         except Exception:
-            logger.opt(exception=True).warning("Reprise could not return a refused undo to its earlier state")
+            logger.opt(exception=True).warning("Reprise could not return a refused change to its earlier state")
 
     def _execute(self, change_id, actor, *, undo):
         self._enabled()
@@ -1122,7 +1128,7 @@ class ReprisePublisher:
         except BaseException:
             # Refused before the commit began: nothing reached Plex, so the change is exactly as it was and can be
             # tried again. A failure during or after the commit may have written, and stays for recovery.
-            if undo and not committing:
+            if not committing:
                 self._roll_back_intent(change_id, intent_state, source_state, actor)
             raise
         # If this journal update fails, the earlier intent survives. Never

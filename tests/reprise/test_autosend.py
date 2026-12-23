@@ -1100,6 +1100,27 @@ def test_a_refusal_that_says_the_episode_changed_is_given_up_after_three_tries_w
     assert lab.post.calls == [] and lab.sender.blocked(T0 + 1) is None
 
 
+def test_plex_writing_in_the_middle_of_a_send_is_waited_out_without_an_alert(lab, monkeypatch):
+    ep = sure_intro(lab)
+    send = lab.publisher.apply
+
+    def overtaken(change_id, actor):
+        with _plex(lab.plex) as db:
+            db.execute("INSERT INTO taggings (metadata_item_id, tag_id, text) VALUES (999, 12, 'elsewhere')")
+        return send(change_id, actor)
+
+    monkeypatch.setattr(lab.publisher, "apply", overtaken)
+    assert lab.sweep(T0) == 0
+
+    assert [c["state"] for c in lab.publisher.list_changes(ep.vid)] == ["not_applied"]
+    assert lab.ranges(ep)[INTRO].review_status == "proposed"
+    assert lab.post.calls == [] and not lab.concerns.is_open(autosend.REFUSED_KEY)
+
+    monkeypatch.setattr(lab.publisher, "apply", send)
+    assert lab.sweep(T0 + autosend.PLEX_RETRY_S) == 1
+    assert _marker_times(lab.plex, "intro", ep.number) == [(10_000, 20_000)]
+
+
 def test_a_refusal_that_says_the_episode_changed_while_applying_is_not_blamed_on_plex(lab, monkeypatch):
     ep = sure_intro(lab)
     before = lab.rows()
