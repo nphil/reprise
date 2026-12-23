@@ -188,7 +188,7 @@ def card(ms: int) -> np.ndarray:
     return shot(888_888)
 
 
-def followed(start_ms: int, after_ms: int, *, story: int, preview: bool = True, names=None) -> Episode:
+def followed(start_ms: int, after_ms: int, *, story: int, preview: bool = True, names=None, closing=False) -> Episode:
     """Story, the song, then ``after_ms`` more: the card and this episode's own preview, or a story scene."""
     end = start_ms + SONG_MS
     opening = [(end, end + CARD_MS, card, 0)] if preview else []
@@ -196,10 +196,12 @@ def followed(start_ms: int, after_ms: int, *, story: int, preview: bool = True, 
     if names:
         a, b = names
         sung.insert(0, (start_ms + a, start_ms + b, scene(story + 70), 0))
+    last = [(end + after_ms - 4_000, end + after_ms, card, 0)] if closing else []
     return Episode(
         (0, start_ms, scene(story), 0),
         *sung,
         *opening,
+        *last,
         (end + (CARD_MS if preview else 0), end + after_ms, scene(story + 50), 0),
         duration_ms=end + after_ms,
     )
@@ -226,6 +228,25 @@ def test_names_that_differ_for_a_while_inside_the_song_do_not_end_it():
     a = to_the_end(1_310_063, 31_030, story=11, preview=False, names=(44_000, 49_000))
     b = to_the_end(1_282_119, 32_700, story=12, preview=False)
     assert abs(ep.shared_ms(a, b) - SONG_MS) <= 250
+
+
+def test_previews_that_close_on_the_same_card_still_share_only_the_song():
+    a = to_the_end(1_310_063, 31_030, story=11, closing=True)
+    b = to_the_end(1_282_119, 31_030, story=12, closing=True)
+    assert abs(ep.shared_ms(a, b) - (SONG_MS + CARD_MS)) <= 250
+
+
+def test_a_song_that_matches_again_after_differing_for_long_is_not_cut_there():
+    # JUJUTSU KAISEN: 60 s in, two references differ for longer than a name does, then show the same pictures again
+    a = to_the_end(1_310_063, 16_000, story=11, preview=False, names=(62_000, 76_000))
+    b = to_the_end(1_282_119, 16_000, story=12, preview=False)
+    assert ep.shared_ms(a, b) is None
+
+
+def test_sharing_much_less_than_an_owner_end_inside_the_file_says_nothing():
+    a = to_the_end(1_310_063, 31_030, story=11, preview=False, names=(62_000, SONG_MS))
+    b = ep.read_song(episode(1_282_119, story=12).pictures, 1_282_119, 1_282_119 + SONG_MS, DUR)
+    assert ep.shared_ms(a, b) is None
 
 
 def test_skips_that_stop_short_of_the_song_end_say_nothing_about_where_it_ends():

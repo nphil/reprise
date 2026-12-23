@@ -231,8 +231,9 @@ def find(keys: vm.Frames, pictures: Dense, song: Song, earliest_ms: int, latest_
 def shared_ms(a: Song, b: Song) -> int | None:
     """How long two confirmed endings go on showing the same pictures at the same offset from their starts: the song
     they share. The preview after it differs from episode to episode, while a few names that differ inside the song
-    pass (shorter than ``MAX_EDGE_MS``). None when they do not start on the same pictures, when what they share is not
-    the length of an ending song, or when they still match where one of the two stops being known."""
+    pass (shorter than ``MAX_EDGE_MS``). None when they do not start on the same pictures, when they match again after
+    differing for longer than that (other than on the card a preview closes on), when what they share is not the length of an ending song or stops well short of an
+    owner's end that is before the end of its file, or when they still match where one of the two stops being known."""
     known = min(a.length_ms, b.length_ms) + PAD_MS
     mine = _take(a.frames, (a.frames.t >= 0) & (a.frames.t <= known))
     if len(mine) < 2 or len(b.frames) < 2:
@@ -250,14 +251,22 @@ def shared_ms(a: Song, b: Song) -> int | None:
     if not _together(match[head], detail[head]):
         return None
     last = float(mine.t[head][-1])
+    # previews close on the same card: matching again that late in a skip that runs to its file's end is that card
+    ends = [one.length_ms + one.after_ms for one in (a, b) if one.after_ms is not None]
+    card_from = min(ends, default=known) - MAX_EDGE_MS
     for at in mine.t[match & detail]:
-        if at - last > MAX_EDGE_MS:
-            break
         window = (mine.t > at - EDGE_MS) & (mine.t <= at)
         if detail[window].sum() * gap >= DETAIL_MS and _together(match[window], detail[window]):
+            if at - last > MAX_EDGE_MS:
+                if at - EDGE_MS >= card_from:
+                    break
+                return None  # the same pictures again later: the song had not ended where they first differed
             last = max(last, float(at))
     length = round(last + gap)
     if last >= known - DETAIL_MS or not MIN_SONG_MS <= length <= MAX_SONG_MS:
+        return None
+    # a skip that stops before the end of its file was ended where the song ends: sharing much less is not the song
+    if any(one.after_ms is None and length < one.length_ms - MAX_EDGE_MS for one in (a, b)):
         return None
     return length
 
