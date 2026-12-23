@@ -173,6 +173,29 @@ def test_the_finale_is_looked_at_first_and_only_written_down_while_watching(lab,
     assert show.record.rows_of(show.first.vid) == [] and not show.reliance.watch_stories(T0)
 
 
+def test_it_steps_aside_while_episodes_wait_for_their_own_look(lab, show, monkeypatch):  # noqa: F811
+    looked, waiting = [], ["episode"]
+    for name in ("_hold", "_paused"):
+        monkeypatch.setattr(show.reliance, name, lambda: False)
+    for name in ("settle", "look", "watch_pictures", "fill_next", "raise_stories", "watch_previews"):
+        monkeypatch.setattr(show.reliance, name, lambda *_: None)
+    monkeypatch.setattr(show.reliance, "_next", lambda now: waiting[0] if waiting else None)
+    due = (show.first.vid, SKIP, False, [show.last.vid], "always one more")
+    monkeypatch.setattr(show.reliance, "_story_due", lambda now: due)
+    nothing = storyunder.Check(False, "", None, 0)
+    monkeypatch.setattr(storyunder, "names_over_story", lambda *_: looked.append(1) or nothing)
+
+    start = 1e9
+    show.reliance.run(start)  # the first look comes at once
+    show.reliance.run(start + 120)
+    assert len(looked) == 1
+    show.reliance.run(start + examine.STORY_GAP_S)
+    assert len(looked) == 2
+    waiting.clear()  # nothing else to look at: one every pass
+    show.reliance.run(start + examine.STORY_GAP_S + 120)
+    assert len(looked) == 3
+
+
 def test_the_episodes_ordinary_ending_does_not_take_back_what_was_found_earlier_in_it(lab, show):  # noqa: F811
     spans = (SKIP, ENDING)
     lab.refresh(

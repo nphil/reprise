@@ -96,6 +96,9 @@ SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for 
 SONGS_KEPT = 12  # of their songs kept in memory (under 2 MB each)
 TAILS_KEPT = 6  # other episodes' endings kept in memory for the story-under-names look (under 2 MB each)
 STORY_CARDS_OPEN = 3  # story-under-names questions that may wait for the owner at once, in the whole library
+STORY_GAP_S = (
+    30 * 60
+)  # a story-under-names look reads minutes of video: this rare while episodes wait for their own look
 WITNESSES = ("compared", "matches")  # an answer's basis that says the picture recurs in other episodes
 
 
@@ -556,6 +559,7 @@ class SelfReliance:
         self._pictures_later: dict[str, float] = {}
         self._tails: OrderedDict[str, vm.Frames] = OrderedDict()
         self._previews_later: dict[str, float] = {}
+        self._story_looked = 0.0
 
     # what the cross-check reads
 
@@ -615,11 +619,12 @@ class SelfReliance:
             if not (self._hold() or self._paused()):  # looking took a while: Plex may be playing by now
                 self.watch_pictures(now)
                 self.fill_next()
-            for extra in (self.watch_stories, self.raise_stories):
+            extras = [self.watch_previews, self.raise_stories]
+            if version_id is None or now - self._story_looked >= STORY_GAP_S:
+                extras.append(self.watch_stories)
+            for extra in extras:
                 if not (self._hold() or self._paused()):  # and so did what ran before
                     extra(now)
-            if not (self._hold() or self._paused()):
-                self.watch_previews(now)
         finally:
             self._lock.release()
 
@@ -967,6 +972,7 @@ class SelfReliance:
         due = self._story_due(now)
         if due is None:
             return False
+        self._story_looked = now
         version_id, marker, finale, others, key = due
         version = self.service.store.get_media(version_id)
         try:
