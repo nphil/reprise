@@ -55,7 +55,10 @@ JUDGED = 8  # detailed pictures nearest an edge: they place it, and ...
 JUDGED_SHARE = 0.5  # ... at least this share of them must show the same
 SEARCH_MS = 375  # an edge may sit this far (in picture steps) from where the sound puts it
 BETTER = 0.1  # the picture moves an edge only when clearly better than leaving it
-CUT_MS = 400  # a hard cut this close to the end stands in for a title card
+CUT_MS = 400  # a hard cut this close to an edge stands in for a title card, or for an edge that changes nothing
+BESIDE_MS = 420  # the picture must change between this much before an edge and this much after it:
+HELD_SHAPE = 0.9  # two detailed pictures more alike in shape than this ...
+HELD_MEAN = 12.0  # ... and no further apart in brightness are one shot
 
 Sound = Callable[[int, int], np.ndarray]  # ``lo, hi`` ms: samples at ``SOUND_RATE``
 Pictures = Callable[[int, int], vm.Frames]  # ``lo, hi`` ms: thumbnails with their times
@@ -275,6 +278,28 @@ def _cut_at(seen: vm.Frames, at_ms: int) -> int | None:
     return min(times, key=lambda t: abs(t - at_ms)) if times else None
 
 
+def _changes(seen: vm.Frames, at_ms: int, duration_ms: int) -> bool:
+    """Whether another picture shows after ``at_ms`` than before it: an edge inside one shot is not where the titles
+    start or stop. At either end of the file there is nothing to compare."""
+    if at_ms < BESIDE_MS or at_ms + BESIDE_MS > duration_ms or len(seen) == 0:
+        return True
+    a, b = (int(np.abs(seen.t - t).argmin()) for t in (at_ms - BESIDE_MS, at_ms + BESIDE_MS))
+    if seen.flat[a] or seen.flat[b]:
+        return True
+    return float(seen.unit[a] @ seen.unit[b]) <= HELD_SHAPE or abs(float(seen.mean[a] - seen.mean[b])) >= HELD_MEAN
+
+
+def _settled(seen: vm.Frames, at_ms: int, inward: int, duration_ms: int) -> int | None:
+    """``at_ms`` when the picture changes there, else the hard cut nearest it on the side of the opening (``inward``: 1
+    for its start, -1 for its end), which never skips more. None when there is neither."""
+    if _changes(seen, at_ms, duration_ms):
+        return at_ms
+    cut = _cut_at(seen, at_ms)
+    if cut is None or (cut - at_ms) * inward < 0 or not _changes(seen, cut, duration_ms):
+        return None
+    return cut
+
+
 def _exact(opening: Opening, other: Opening, pictures: Pictures, start_ms: int, duration_ms: int) -> Found | None:
     """The opening whose sound starts at ``start_ms``, set to the pictures; ``other`` is the reference that agreed."""
     end_ms = start_ms + opening.length_ms
@@ -295,7 +320,11 @@ def _exact(opening: Opening, other: Opening, pictures: Pictures, start_ms: int, 
         if len(pick) == 0 or _shows(theirs) or cut is None:
             return None
         end = cut
-    return Found(max(0, start_ms + head), min(end, duration_ms))
+    start = _settled(head_seen, max(0, start_ms + head), 1, duration_ms)
+    end = _settled(tail_seen, min(end, duration_ms), -1, duration_ms)
+    if start is None or end is None:
+        return None
+    return Found(start, end)
 
 
 def find(
@@ -306,8 +335,8 @@ def find(
     duration_ms: int,
 ) -> Found | None:
     """The opening of an episode from the season's ``openings`` (nearest episodes first), looked for in ``look`` (see
-    ``window``). Two that match by sound must put both edges at the same place, and the pictures must bear it out.
-    None otherwise."""
+    ``window``). Two that match by sound must put both edges at the same place, the pictures must bear it out
+    and they must change at both edges. None otherwise."""
     lo, hi = look
     heard: np.ndarray | None = None
     matched: list[tuple[Opening, int]] = []  # references that matched, and where their opening starts here (ms)
@@ -328,15 +357,25 @@ def find(
         ]
         if len(group) >= 2:
             groups.append(group)
-    # The span most references agree on first, the shorter of two on a tie; the next one only if the pictures say no.
+    # The span most references agree on first (the shorter of two on a tie). Where they split, an answer stands only when
+    # the pictures bear out one span and no other.
     groups.sort(key=lambda group: (-len(group), spans[group[0]][1] - spans[group[0]][0]))
     tried: list[tuple[int, int]] = []
+    answer: Found | None = None
     for group in groups:
         (nearest, at), (other, _) = matched[group[0]], matched[group[1]]
         span = spans[group[0]]
-        if any(abs(a - span[0]) <= SAME_SPAN_MS and abs(b - span[1]) <= SAME_SPAN_MS for a, b in tried):
+        if any(_close(span, seen) for seen in tried):
             continue
         tried.append(span)
-        if found := _exact(nearest, other, pictures, at, duration_ms):
-            return found
-    return None
+        found = _exact(nearest, other, pictures, at, duration_ms)
+        if found is None:
+            continue
+        if answer is not None and not _close(answer, found):
+            return None
+        answer = answer or found
+    return answer
+
+
+def _close(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return abs(a[0] - b[0]) <= SAME_SPAN_MS and abs(a[1] - b[1]) <= SAME_SPAN_MS

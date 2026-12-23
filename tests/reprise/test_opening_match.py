@@ -48,8 +48,10 @@ class Episode:
     """An episode as ``[(at_ms, until_ms, sound source, its ms, picture source, its ms)]``; anywhere else it plays its
     own story."""
 
-    def __init__(self, own: str, *parts, level: float = 1.0, noise: float = 0.0, black=(), duration_ms: int = DUR):
-        self.own, self.parts, self.black = own, parts, black
+    def __init__(
+        self, own: str, *parts, level: float = 1.0, noise: float = 0.0, black=(), held=(), duration_ms: int = DUR
+    ):
+        self.own, self.parts, self.black, self.held = own, parts, black, held
         self.level, self.noise, self.duration_ms = level, noise, duration_ms
 
     def _at(self, ms: int, sound: bool) -> tuple[str, int]:
@@ -75,8 +77,15 @@ class Episode:
         times = np.arange(max(0, lo), min(hi, self.duration_ms), 1000 // vm.FPS)
         if not len(times):
             return vm.frames(times, np.zeros((0, vm.THUMB_W * vm.THUMB_H)))
-        frames = [BLACK if any(a <= t < b for a, b in self.black) else picture(*self._at(int(t), False)) for t in times]
+        frames = [self._picture(int(t)) for t in times]
         return vm.frames(times, np.stack(frames))
+
+    def _picture(self, ms: int) -> np.ndarray:
+        if any(a <= ms < b for a, b in self.black):
+            return BLACK
+        if any(a <= ms < b for a, b in self.held):
+            return picture(self.own, -1)
+        return picture(*self._at(ms, False))
 
 
 def played(at: int, length: int = OP_MS, start: int = 0, source: str = "op", pictures: str | None = None):
@@ -169,6 +178,12 @@ def test_a_longer_version_in_one_reference_does_not_silence_the_two_that_agree()
     longer = confirmed(3, 70_000, OP_MS + 2_000)
 
     assert near(answer(Episode("mine", played(83_000)), [*season(), longer]), 83_000, 113_000)
+
+
+def test_an_edge_inside_one_held_story_shot_gets_no_answer():
+    target = Episode("mine", played(83_000), held=((82_000, 83_500),))  # one shot before and after where it starts
+
+    assert answer(target, season()) is None
 
 
 def test_one_reference_alone_is_no_answer():
