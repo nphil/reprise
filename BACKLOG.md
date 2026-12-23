@@ -14,14 +14,10 @@ Nothing.
    the cross-check already picked, so an episode with no proposal, or never analyzed, stays without one even when its
    ending is found exactly. Most of the 80 missing My Hero Academia credits (2026-12-20) were like that. Let a proven
    whole-ending answer stand as a pick of its own, through every hard gate, watch-only first with its own record.
-2. **Run the credits through the preview by itself.** The owner wants the next-episode preview skipped too, never a story
-   scene (118 My Hero Academia endings were lengthened by hand on 2026-12-22, each checked on frames). Without chapters
-   Reprise's own answers still stop with the song: the show's lesson is there (the databases stop 29 to 33 s before the end
-   of the file, and he ran all 94 of those to the end), but a lesson may move an edge by at most 20 s
-   (`consensus.TAUGHT_MS`), and this preview is 31 s. Do not just raise that number: let a lesson that runs to the end of
-   the file go further only when the story-after-the-credits check has looked at the stretch it adds, watch-only first.
-   Test set: those 118, plus the endings with story after the song (S4E1, S4E23, S4E25, S5E13, S5E16, S5E18, S5E25, S7E4,
-   S7E17), which must stay short.
+2. **The preview, what is left.** `preview_tail` runs credits through the next-episode preview, watch-only until its
+   record earns it (`DESIGN.md`). Left: it says nothing for a preview that has no title card at its start, or ends on
+   footage; a preview over 60 s; a show without 5 confirmed episodes of the same gap; and an unanswered episode that was
+   looked at before this shipped is not looked at again for it until `examine.LOGIC` changes.
 3. **Whole ending from its pictures: more episodes answered.** The check shipped watching-only (`ending_pictures`,
    see `DESIGN.md`). On 159 confirmed episodes it answered 59 and was never wrong on frames. What gets no answer: a
    season whose ending changes its first picture mid-season (My Hero Academia: spring blossoms become summer trees),
@@ -80,7 +76,10 @@ Nothing.
     that was not, the story-after-the-credits check has not looked at that longer end yet. It must, first.
 19. **Trials count an end at the song as wrong** where the owner runs the credits through the preview
     (`shadow._edge_state`). Stopping early there cuts no story, so it should count as close, or those checks can never
-    prove themselves on such shows.
+    prove themselves on such shows. Not a looser limit: `judge_row` sees only the two spans, and nothing in them says
+    where the song ends, so any allowance for "short of the end" would also pass a skip that stops early inside the song.
+    It needs the song's end as evidence, e.g. the preview card `preview_tail` saw, available before the other trial is
+    judged.
 
 ## Owner decisions pending
 

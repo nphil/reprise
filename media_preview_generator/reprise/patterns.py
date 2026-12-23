@@ -42,13 +42,18 @@ class Sample:
     opinions: tuple[tuple[str, int, int], ...]
 
 
-def sample(kind: str, duration_ms: int, truth: Sequence[int], found: consensus.Opinions) -> Sample:
-    """The sample of an episode the owner answered ``truth`` for, from what :func:`consensus.opinions` found for it."""
-    views = [(s.role, s.start_ms, s.end_ms) for s in found.sources]
+def views(found: consensus.Opinions) -> tuple[tuple[str, int, int], ...]:
+    """``(role, start_ms, end_ms)`` for every source, and for the comparison's confirmed stretch (``RUN``)."""
+    said = [(s.role, s.start_ms, s.end_ms) for s in found.sources]
     pieces = consensus.merged(found.confirmed)
     if pieces:
-        views.append((RUN, pieces[0][0], pieces[-1][1]))
-    return Sample(kind, duration_ms, (int(truth[0]), int(truth[1])), tuple(views))
+        said.append((RUN, pieces[0][0], pieces[-1][1]))
+    return tuple(said)
+
+
+def sample(kind: str, duration_ms: int, truth: Sequence[int], found: consensus.Opinions) -> Sample:
+    """The sample of an episode the owner answered ``truth`` for, from what :func:`consensus.opinions` found for it."""
+    return Sample(kind, duration_ms, (int(truth[0]), int(truth[1])), views(found))
 
 
 def learn(samples: Iterable[Sample]) -> tuple[Lesson, ...]:

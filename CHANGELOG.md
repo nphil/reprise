@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **New watching-only check: "Skip the next-episode preview too".** Where your confirmed episodes of a show run the credits through the next-episode preview to the end, Reprise works out the same for a new episode, but only after looking that the added part opens with the preview's title card and holds no story. It changes nothing until it has 30 checked episodes over 7 days with nothing wrong and no story cut.
+
 - **Fixed: Reprise would have asked you about hundreds of skips you had already set.** After a new analysis, your whole skip was compared with the one piece of the song Reprise happened to match, so a right skip looked wrong. On a copy of the live library that made 231 new "correction" cards; now it is 1. A card appears only when the song goes on for more than 5 seconds right outside your skip.
 - **Fixed: credits you run through the next-episode preview are no longer questioned.** Online databases list only the song, so the nightly self-check would have suggested cutting seven My Hero Academia skips back to it. Story after the song is still flagged. A suggestion the evidence no longer supports is now taken back by itself.
 - **Fixed: an episode Plex holds as two files gets its credits skip to the end.** Two files of one episode are often a millisecond apart in length, which counted as "the copies don't agree" (My Hero Academia S4E2, E8, E9, E10, E12, E13).

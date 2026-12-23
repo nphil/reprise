@@ -81,6 +81,11 @@ class Eyes:
     def sound(self, lo: int, hi: int) -> list[signals.Event]:
         return signals.sound_events(self.samples(lo, hi), max(0, lo))
 
+    @property
+    def unanswered(self) -> bool:
+        """Whether a frame it showed the model got no answer."""
+        return None in self._scenes.values()
+
     def scenes(self, times: list[int]) -> list[tuple[str, bool] | None]:
         """``(scene, overlay text)`` for the frame at each time, or None where the frame or the model failed. Raises
         ``OutOfBudget`` before asking for more frames than the check may."""

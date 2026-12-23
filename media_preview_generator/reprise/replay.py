@@ -216,19 +216,20 @@ def _inputs(case: Case) -> tuple:
     return kinds, layout, plex, online, ranges, evidence
 
 
+def opinions_of(case: Case, wanted: Iterable[str]) -> dict[str, consensus.Opinions]:
+    """``{kind: what every source said}`` for those of the ``wanted`` kinds this case has."""
+    kinds, layout, plex, online, ranges, evidence = _inputs(case)
+    return {
+        kind: consensus.opinions(kind, case.duration_ms, layout, plex, online, ranges, evidence)
+        for kind in wanted
+        if kind in kinds
+    }
+
+
 def samples_of(case: Case) -> list[patterns.Sample]:
     """What every source said about each kind the owner answered for this case, with that answer."""
-    kinds, layout, plex, online, ranges, evidence = _inputs(case)
-    return [
-        patterns.sample(
-            kind,
-            case.duration_ms,
-            truth,
-            consensus.opinions(kind, case.duration_ms, layout, plex, online, ranges, evidence),
-        )
-        for kind, truth in case.truth.items()
-        if truth and kind in kinds
-    ]
+    found = opinions_of(case, [kind for kind, truth in case.truth.items() if truth])
+    return [patterns.sample(kind, case.duration_ms, case.truth[kind], opinions) for kind, opinions in found.items()]
 
 
 def decide_case(

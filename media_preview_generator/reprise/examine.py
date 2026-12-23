@@ -33,6 +33,7 @@ from . import (
     localvision,
     patterns,
     postcredits,
+    previewtail,
     publishing,
     refine,
     replay,
@@ -50,6 +51,7 @@ from .shadow import (
     ENDING_PICTURES,
     ESCALATE,
     POST_CREDITS,
+    PREVIEW_TAIL,
     REPLACE,
     SAME_SEGMENT,
     SEASON_ENDING,
@@ -69,6 +71,7 @@ NOTE_STORY = "The story carries on after the credits, so the skip stops where it
 NOTE_CHAPTER = "The opening or ending is the whole chapter: the other sources and your confirmed episodes agree."
 NOTE_ENDING = "The whole ending, from where your confirmed episodes of the season put it: the other sources agree."
 NOTE_PICTURES = "The whole ending, found by the pictures the season's ending song starts and stops on."
+NOTE_PREVIEW = "The next-episode preview after the song is skipped too, as in your confirmed episodes."
 NOTE_DISPUTED = "Needs your look: the picture and the sound disagree about this edge."
 NOTE_LONG = "Needs your look: this ending is much longer than the ones you approved for this season."
 
@@ -79,9 +82,10 @@ EARLY_CREDITS_MS = (
     15_000  # ... and so are credits that start this much earlier before the file's end than the earliest approved
 )
 LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
-# What an ability that is on does to a pick, in this order: an edge is moved, the whole opening or ending takes its place,
-# and what keeps story in or sends the pick to Review has the last word, whichever was written down first.
-APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, POST_CREDITS, ESCALATE)
+# What an ability that is on does to a pick, in this order: an edge is moved, the whole opening or ending takes its place
+# (and then runs on through the preview), and what keeps story in or sends the pick to Review has the last word,
+# whichever was written down first.
+APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, PREVIEW_TAIL, POST_CREDITS, ESCALATE)
 SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
 SONGS_KEPT = 12  # of their songs kept in memory (under 2 MB each)
 WITNESSES = ("compared", "matches")  # an answer's basis that says the picture recurs in other episodes
@@ -469,6 +473,8 @@ def apply(picks: dict, rows: list[dict], acting: Callable[[str], bool], duration
                     ],
                 ),
             )
+        elif row["name"] == PREVIEW_TAIL:  # the end only: it never makes a pick sure
+            out[row["kind"]] = replace(pick, end_ms=would["span"][1], final=True, notes=(*pick.notes, NOTE_PREVIEW))
         elif row["name"] == ESCALATE:
             note = NOTE_LONG if would.get("escalate") == LONG else NOTE_DISPUTED
             out[row["kind"]] = replace(pick, sure=False, notes=(*pick.notes, note))
@@ -519,6 +525,7 @@ class SelfReliance:
         self.last: dict = {}
         self._songs: OrderedDict[tuple[str, int, int], endingpictures.Song | None] = OrderedDict()
         self._pictures_later: dict[str, float] = {}
+        self._previews_later: dict[str, float] = {}
 
     # what the cross-check reads
 
@@ -571,6 +578,8 @@ class SelfReliance:
                 self.look(version_id, now)
             if not (self._hold() or self._paused()):  # looking took a while: Plex may be playing by now
                 self.watch_pictures(now)
+            if not (self._hold() or self._paused()):
+                self.watch_previews(now)
         finally:
             self._lock.release()
 
@@ -777,6 +786,85 @@ class SelfReliance:
             self._songs.popitem(last=False)
         return song
 
+    def watch_previews(self, now: float) -> bool:
+        """The preview ability's record for the episodes the owner has answered, whose answers are its test: each one
+        the show's *other* episodes teach to run to the end of the file (``previewtail.taught``) is looked at, one a
+        pass. Which those are is worked out again only when the owner's answers or the rules changed, and one is looked
+        at again only when what would be claimed did. Returns whether one was looked at."""
+        stamp = [previewtail.LOGIC, consensus.LOGIC, self.service.store.truth_stamp()]
+        watch = self.state.get("preview_watch") or {}
+        if watch.get("stamp") != stamp:
+            watch = {"stamp": stamp, "claims": self._preview_claims(), "seen": watch.get("seen", {})}
+            self.state.put("preview_watch", watch)
+        due = next(
+            (
+                (version_id, claim)
+                for version_id, claim in watch["claims"].items()
+                if watch["seen"].get(version_id) != claim and self._previews_later.get(version_id, 0) <= now
+            ),
+            None,
+        )
+        if due is None:
+            return False
+        version_id, claim = due
+        cfg = localvision.config()
+        if not (cfg.enabled and localvision.model_ready(cfg)):
+            return False
+        _logic, start_ms, end_ms, how, marks = claim
+        version = self.service.store.get_media(version_id)
+        try:
+            found = [] if version is None else self._preview_finding(version, marks, start_ms, end_ms, how, cfg)
+        except Exception as exc:
+            logger.warning("A preview could not be looked at: {}", type(exc).__name__)
+            found = None
+        if found is None:
+            self._previews_later[version_id] = now + RETRY_S
+            return True
+        for f in found:
+            self.record.record(f.name, version_id, f.kind, previewtail.LOGIC, f.would, f.actual, claim=f.claim)
+        self.record.drop_unacted(PREVIEW_TAIL, {version_id}, {(version_id, f.kind) for f in found})
+        watch["seen"][version_id] = claim
+        self.state.put("preview_watch", watch)
+        if found and self.record.acting(PREVIEW_TAIL):
+            self._second_look(version_id)
+        return True
+
+    def _preview_claims(self) -> dict[str, list]:
+        """``{version_id: [rules, start, end, how, chapter marks]}``: the owner-answered episodes the preview ability
+        would claim without their own answer; what it wrote down for any other answered episode is forgotten."""
+        rows = self.service.store.truth_cases()
+        cases = [replay.case_from_json(json.loads(data)) for _, _, _, _, data in rows]
+        owner = {case.id: row[0] for case, row in zip(cases, rows, strict=True)}
+        samples = {case.id: replay.samples_of(case) for case in cases}
+        answers = replay.replay(cases, learn=True, brake=False).answers
+        claims = {}
+        for case in cases:
+            answer = answers.get(case.id, {}).get("credits")
+            if answer is None:
+                continue
+            lessons = patterns.learn(
+                s for other in cases if other.show == case.show and other.id != case.id for s in samples[other.id]
+            )
+            if previewtail.taught(case, answer, lessons):
+                claim = [previewtail.LOGIC, answer.start_ms, answer.end_ms, answer.how, case.chapters]
+                claims[owner[case.id]] = claim
+        self.record.drop_unacted(PREVIEW_TAIL, set(owner.values()), {(v, "credits") for v in claims})
+        return claims
+
+    def _preview_finding(
+        self, version, marks: Sequence, start_ms: int, end_ms: int, how: str, cfg: localvision.Config
+    ) -> list[Finding] | None:
+        """``[the finding]`` when what follows the answer is the preview (``previewtail.look``), ``[]`` when it is not,
+        None when that could not be seen."""
+        eyes = self._make_eyes(version.canonical_path, cfg)  # its own, so the other checks cannot use up its frames
+        seen = previewtail.look(marks, start_ms, end_ms, version.duration_ms, eyes)
+        if seen is None:
+            return None
+        if not seen:
+            return []
+        would = {"span": [start_ms, version.duration_ms]}
+        return [Finding(PREVIEW_TAIL, "credits", would, {"span": [start_ms, end_ms], "how": how}, True)]
+
     def _credits_answer(self, version_id: str) -> dict | None:
         """What Reprise would do about this episode's credits without the ability, when it has anything to say."""
         from .learning import build_case
@@ -862,16 +950,27 @@ class SelfReliance:
                 ending = None if case.truth else ending_finding(case, answers, shown, eyes)
                 if ending is not None:
                     found.append(ending)
+            tail: list[Finding] | None = []  # an episode the owner has answered is ``watch_previews``'s
+            credits = answers.get("credits")
+            if not case.truth and credits and previewtail.taught(case, credits, lessons):
+                tail = (
+                    self._preview_finding(version, case.chapters, credits.start_ms, credits.end_ms, credits.how, cfg)
+                    if loaded
+                    else None
+                )
         except Exception as exc:
             logger.warning("An episode could not be looked at: {}", type(exc).__name__)
             self.record.mark_examined(version_id, LOGIC, now, now + RETRY_S)
             return False
         asked = eyes.frames
+        if tail is not None and not case.truth:
+            self.record.drop_unacted(PREVIEW_TAIL, {version_id}, {(version_id, f.kind) for f in tail})
+            found += tail
         for f in found:
             self.record.record(f.name, version_id, f.kind, LOGIC, f.would, f.actual, claim=f.claim)
         for f in (x for x in found if x.name == AUDIT and x.would.get("differs") and self.record.acting(AUDIT)):
             self._suggest(version_id, case, f, now)
-        self.record.mark_examined(version_id, LOGIC, now, None if loaded else now + RETRY_S)
+        self.record.mark_examined(version_id, LOGIC, now, None if loaded and tail is not None else now + RETRY_S)
         self.last = {"version_id": version_id, "frames": asked, "seconds": round(time.monotonic() - began, 1)}
         if any(self.record.acting(f.name) and f.name != AUDIT for f in found):
             self._second_look(version_id)
