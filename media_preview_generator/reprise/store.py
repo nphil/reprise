@@ -1285,14 +1285,15 @@ class RepriseStore:
     def save_story_under(self, media_version_id, start_ms, end_ms, duration_ms, *, story, basis, from_ms, seen, now):
         """Keep what the story check found for Plex's credits skip ``start_ms``-``end_ms``: whether it covers ``story``,
         what ``basis`` says so, where the story ``from_ms`` begins (None for a skip inside the episode) and how many of
-        the frames looked at (``seen``) showed it. A check made again starts open."""
+        the frames looked at (``seen``) showed it. A check made again starts open, unless the owner already answered to
+        leave Plex's skip as it is."""
         with self.transaction() as c:
             c.execute(
                 "INSERT INTO reprise_story_under (version_id,kind,start_ms,end_ms,duration_ms,story,basis,from_ms,seen,"
                 "checked_at,status) VALUES (?,'credits',?,?,?,?,?,?,?,?,'open') "
                 "ON CONFLICT(version_id,kind,start_ms,end_ms) DO UPDATE SET duration_ms=excluded.duration_ms,"
                 "story=excluded.story,basis=excluded.basis,from_ms=excluded.from_ms,seen=excluded.seen,"
-                "checked_at=excluded.checked_at,status='open'",
+                "checked_at=excluded.checked_at,status=CASE WHEN status='kept' THEN 'kept' ELSE 'open' END",
                 (media_version_id, start_ms, end_ms, duration_ms, 1 if story else 0, basis, from_ms, seen, now),
             )
 
@@ -1313,6 +1314,16 @@ class RepriseStore:
         for row in rows:
             found.setdefault(row["version_id"], []).append(dict(row))
         return found
+
+    def story_under_kept(self, media_version_ids):
+        """Which of these versions the owner answered a story question about by keeping Plex's skip."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT DISTINCT version_id FROM reprise_story_under WHERE status='kept' "
+                "AND version_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(media_version_ids)),),
+            ).fetchall()
+        return {row["version_id"] for row in rows}
 
     def settle_story_under(self, media_version_id, kind, status):
         """The owner's answer to the credits skips of this episode found to cover story: ``kept`` (leave Plex as it is;

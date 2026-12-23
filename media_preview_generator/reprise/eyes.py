@@ -30,8 +30,11 @@ class Eyes:
         *,
         budget: int = 16,
         judge: Callable[[localvision.Config, bytes], tuple[str, bool] | None] = localvision.judge,
+        judge_underneath: Callable[[localvision.Config, bytes], bool | None] = localvision.judge_underneath,
     ) -> None:
         self.path, self.source, self.cfg, self.budget, self._judge = path, source, cfg, budget, judge
+        self._judge_underneath = judge_underneath
+        self._underneath: dict[int, bool | None] = {}
         self.frames = 0  # frames shown to the model
         self.reads = 0  # stretches of picture or sound read from the file
         self.seconds = 0.0  # time spent reading and asking
@@ -84,17 +87,25 @@ class Eyes:
     def scenes(self, times: list[int]) -> list[tuple[str, bool] | None]:
         """``(scene, overlay text)`` for the frame at each time, or None where the frame or the model failed. Raises
         ``OutOfBudget`` before asking for more frames than the check may."""
-        fresh = [t for t in dict.fromkeys(times) if t not in self._scenes]
+        return self._ask(times, self._scenes, self._judge)
+
+    def underneath(self, times: list[int]) -> list[bool | None]:
+        """Whether the picture under any names at each time is a moment of the story, or None where the frame or the
+        model failed. Raises ``OutOfBudget`` like ``scenes``, from the same allowance."""
+        return self._ask(times, self._underneath, self._judge_underneath)
+
+    def _ask(self, times: list[int], known: dict, judge: Callable) -> list:
+        fresh = [t for t in dict.fromkeys(times) if t not in known]
         if not self.cfg.enabled or self.frames + len(fresh) > self.budget:
             if fresh:
                 raise OutOfBudget
         for t in fresh:
             began = time.monotonic()
             try:
-                answer = self._judge(self.cfg, self.source.still(self.path, t))
+                answer = judge(self.cfg, self.source.still(self.path, t))
             except (OSError, ValueError):
                 answer = None
             self.frames += 1
             self.seconds += time.monotonic() - began
-            self._scenes[t] = answer
-        return [self._scenes.get(t) for t in times]
+            known[t] = answer
+        return [known.get(t) for t in times]

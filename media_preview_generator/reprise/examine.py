@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from loguru import logger
 
 from . import (
+    approvals,
     chapterfit,
     chapters,
     consensus,
@@ -40,9 +41,12 @@ from . import (
     seasonending,
     shadow,
     showpattern,
+    storyunder,
     truthcases,
 )
+from . import visionmatch as vm
 from .eyes import Eyes
+from .models import ORIGIN_PLEX
 from .shadow import (
     AUDIT,
     BOUNDARY,
@@ -55,6 +59,7 @@ from .shadow import (
     SAME_SEGMENT,
     SEASON_ENDING,
     SHOW_PATTERN,
+    STORY_INSIDE,
     TEXT_VETO,
 )
 
@@ -85,6 +90,8 @@ LONG, FIRST_FRAME, NO_WITNESS = "long", "first_frame", "no_witness"
 APPLY_ORDER = (BOUNDARY, CHAPTER_FIT, SEASON_ENDING, ENDING_PICTURES, ENDING_FILL, POST_CREDITS, ESCALATE)
 SONG_REFS = 6  # confirmed episodes of the season (nearest first) looked at for its ending song
 SONGS_KEPT = 12  # of their songs kept in memory (under 2 MB each)
+TAILS_KEPT = 6  # other episodes' endings kept in memory for the story-under-names look (under 2 MB each)
+STORY_CARDS_OPEN = 3  # story-under-names questions that may wait for the owner at once, in the whole library
 WITNESSES = ("compared", "matches")  # an answer's basis that says the picture recurs in other episodes
 
 
@@ -541,6 +548,7 @@ class SelfReliance:
         self.last: dict = {}
         self._songs: OrderedDict[tuple[str, int, int], endingpictures.Song | None] = OrderedDict()
         self._pictures_later: dict[str, float] = {}
+        self._tails: OrderedDict[str, vm.Frames] = OrderedDict()
 
     # what the cross-check reads
 
@@ -600,6 +608,9 @@ class SelfReliance:
             if not (self._hold() or self._paused()):  # looking took a while: Plex may be playing by now
                 self.watch_pictures(now)
                 self.fill_next()
+            for extra in (self.watch_stories, self.raise_stories):
+                if not (self._hold() or self._paused()):  # and so did what ran before
+                    extra(now)
         finally:
             self._lock.release()
 
@@ -838,7 +849,8 @@ class SelfReliance:
             return
         store = self.service.store
         asked = self.state.get("ending_fill_asked") or {}
-        for version_id, span in self.record.waiting_to_act(ENDING_FILL):
+        for version_id, would in self.record.waiting_to_act(ENDING_FILL):
+            span = would["span"]
             if asked.get(version_id) == span:
                 continue
             asked[version_id] = span
@@ -856,6 +868,177 @@ class SelfReliance:
             except Exception as exc:
                 logger.warning("An episode could not be queued for its analysis: {}", type(exc).__name__)
             return
+
+    def watch_stories(self, now: float) -> bool:
+        """One more of Plex's credits skips on an episode, looked at for the episode's own scenes with names over them
+        (``storyunder.names_over_story``), analysed or not, season finales first. What is found is written down, and
+        shown to the owner only once the ability is on (``raise_stories``). Returns whether one was looked at."""
+        cfg = localvision.config()
+        if not (cfg.enabled and localvision.model_ready(cfg)):
+            return False
+        due = self._story_due(now)
+        if due is None:
+            return False
+        version_id, marker, finale, others, key = due
+        version = self.service.store.get_media(version_id)
+        try:
+            found = version and storyunder.names_over_story(
+                marker, self._make_eyes(version.canonical_path, cfg), lambda: self._endings(others, cfg)
+            )
+        except Exception as exc:
+            logger.warning("A credits skip could not be looked at for story: {}", type(exc).__name__)
+            found = None
+        if found is None:
+            self._pictures_later[key] = now + RETRY_S
+            return False
+        if found.story:
+            would = {"span": list(marker), "seen": found.seen, "finale": finale}
+            self.record.record(STORY_INSIDE, version_id, "credits", storyunder.NAMED_BASIS, would, None, claim=True)
+        elif dict(self.record.waiting_to_act(STORY_INSIDE)).get(version_id, {}).get("span") == list(marker):
+            self.record.drop_unacted(STORY_INSIDE, {version_id}, set())  # this same skip no longer reads as story
+        done = self.state.get("story_inside") or {}
+        done[key] = True
+        self.state.put("story_inside", done)
+        return True
+
+    def _story_due(self, now: float) -> tuple[str, tuple[int, int], bool, list[str], str] | None:
+        """``(episode, Plex's credits skip, whether it is its season's last, the nearest other episodes of the season,
+        the key it is remembered by)``."""
+        done = self.state.get("story_inside") or {}
+        seasons: dict[tuple, dict[str, tuple[int, list]]] = {}
+        for row in self.service.store.catalogue():
+            meta = row["metadata"]
+            if meta.get("kind") != "movie" and isinstance(meta.get("episode"), int):
+                season = (patterns.show_of(row["server_id"], meta), meta.get("season"))
+                seasons.setdefault(season, {})[row["version_id"]] = (meta["episode"], meta.get("candidates", []))
+        # the last episode of each season first: the finale is where names roll over the closing scenes
+        listed = []
+        for episodes in seasons.values():
+            skipped = [number for number, c in episodes.values() if any(f.get("kind") == "credits" for f in c)]
+            last = max(skipped, default=None)
+            listed += [(number != last, episodes, v, number, c) for v, (number, c) in episodes.items()]
+        for earlier, episodes, version_id, number, candidates in sorted(listed, key=lambda item: (item[0], item[2])):
+            for found in candidates:
+                if found.get("kind") != "credits":
+                    continue
+                marker = (int(found["start_ms"]), int(found["end_ms"]))
+                key = f"{version_id}:{marker[0]}:{marker[1]}"
+                if key in done or self._pictures_later.get(key, 0) > now or len(episodes) < 2:
+                    continue
+                others = sorted(
+                    (o for o in episodes if o != version_id), key=lambda o: (abs(episodes[o][0] - number), o)
+                )
+                return version_id, marker, not earlier, others[: storyunder.REPEAT_OTHERS], key
+        return None
+
+    def _endings(self, version_ids: Sequence[str], cfg: localvision.Config) -> list[vm.Frames]:
+        """The pictures at the end of each of these episodes, read once while they are kept."""
+        out = []
+        for version_id in version_ids:
+            if version_id not in self._tails:
+                media = self.service.store.get_media(version_id)
+                if media is None:
+                    continue
+                eyes = self._make_eyes(media.canonical_path, cfg)
+                start = max(0, media.duration_ms - storyunder.TAIL_MS)
+                tail = storyunder.dense(eyes, start, media.duration_ms)
+                if not len(tail):  # a file that cannot be read is not one the pictures were not found in
+                    raise OSError("no pictures could be read")
+                self._tails[version_id] = tail
+                while len(self._tails) > TAILS_KEPT:
+                    self._tails.popitem(last=False)
+            self._tails.move_to_end(version_id)
+            out.append(self._tails[version_id])
+        return out
+
+    def raise_stories(self, now: float) -> None:
+        """While that ability is on: put its clearest findings in front of the owner as the story check's own card, never
+        more than ``STORY_CARDS_OPEN`` waiting at once in the whole library. Clearest is the most story frames, then a
+        season's last episode, then the shows watched most. The card needs Plex's skip in the episode's current analysis,
+        so an episode without it is analysed first and holds its place meanwhile. Never sends or changes anything."""
+        if not self.record.acting(STORY_INSIDE):
+            return
+        findings = dict(self.record.waiting_to_act(STORY_INSIDE))
+        if not findings:
+            return
+        store = self.service.store
+        rows = {row["version_id"]: row for row in store.catalogue()}
+        flags = store.story_under_open(rows)
+        # the ability's cards that still wait: not answered, and Plex still serves the skip they ask about
+        mine = {
+            v: (rows[v]["metadata"], f["start_ms"], f["end_ms"], f["duration_ms"])
+            for v, found in flags.items()
+            for f in found
+            if f["basis"] == storyunder.NAMED_BASIS and not self._story_answered(v)
+        }
+        gone = approvals.story_skips_gone(self.service, mine)
+        keys = store.episode_keys([*mine, *findings])
+        taken = {keys.get(v, v) for v in mine if v not in gone}
+        autopilot = getattr(self.service, "autopilot", None)
+        plays = autopilot.state.plays() if autopilot is not None else {}
+
+        def clearest(version_id: str) -> tuple:
+            would, watched = findings[version_id], approvals.show_watched(plays, rows[version_id])
+            return -would["seen"], not would["finale"], -watched[0], -watched[1], version_id
+
+        asked = self.state.get("story_inside_asked") or {}
+        for version_id in sorted((v for v in findings if v in rows), key=clearest):
+            if len(taken) >= STORY_CARDS_OPEN:
+                break
+            span = findings[version_id]["span"]
+            episode = keys.get(version_id, version_id)
+            if episode in taken or self._story_answered(version_id):
+                continue
+            if version_id in flags:  # the story check already asks about this episode
+                self.record.mark_acted(STORY_INSIDE, version_id, "credits")
+                continue
+            version = store.get_media(version_id)
+            skip = (rows[version_id]["metadata"], *span, version.duration_ms)
+            if approvals.story_skips_gone(self.service, {version_id: skip}):
+                continue
+            result = store.get_result(version_id)
+            if (
+                result is not None
+                and result.analysis_status == "complete"
+                and result.freshness == "current"
+                and any(
+                    r.origin == ORIGIN_PLEX and r.kind == "credits" and [r.start_ms, r.end_ms] == span
+                    for r in result.ranges
+                )
+            ):
+                store.save_story_under(
+                    version_id,
+                    *span,
+                    version.duration_ms,
+                    story=True,
+                    basis=storyunder.NAMED_BASIS,
+                    from_ms=None,
+                    seen=findings[version_id]["seen"],
+                    now=now,
+                )
+                self.record.mark_acted(STORY_INSIDE, version_id, "credits")
+            else:
+                asked_span, at = asked.get(version_id, (None, 0))
+                if asked_span != span:
+                    asked[version_id] = (span, now)
+                    self.state.put("story_inside_asked", asked)
+                    try:
+                        self.service.queue_episode_analysis(version_id)
+                    except Exception as exc:
+                        logger.warning("An episode could not be queued for its analysis: {}", type(exc).__name__)
+                elif now - at >= RETRY_S:
+                    continue  # its analysis never brought Plex's skip: the place goes to the next one
+            taken.add(episode)
+
+    def _story_answered(self, version_id: str) -> bool:
+        """Whether the owner has spoken about this episode's credits: set or removed a skip, or kept Plex's after a
+        story question, on any file of the episode."""
+        store = self.service.store
+        files = [version_id, *store.other_copies(version_id)]
+        with store.marker_store._reading() as conn:
+            if any("credits" in truthcases.truth_of(conn, v) for v in files):
+                return True
+        return any("credits" in kinds for kinds in store.no_skip(files).values()) or bool(store.story_under_kept(files))
 
     def _pattern_notices(self, cases: Sequence[replay.Case]) -> None:
         """One notice when a show's pattern the ability was using stops holding (the confirmed episodes stopped agreeing).

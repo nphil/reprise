@@ -44,6 +44,12 @@ REPEAT_OTHERS = 3  # other episodes of the season looked at ...
 REPEAT_NEED = 2  # ... of which this many must show the same pictures
 STORY_BASIS = "picture, not repeated in the season"  # what a marker found to cover story by picture is saved with
 OLD_BASIS = "picture"  # saved before the repeat check existed: looked at again once
+PIECE_MS = 60_000  # long reads are cut up: 5 min of 1080p HEVC took 123 s on the busy NAS, past one read's 120 s limit
+TAIL_MS = 300_000  # how much of the end of another episode a skip's pictures are looked for in
+SHARED_SHARE = 0.5  # this share of a skip's pictures found there makes it the ending sequence
+NAMED_SPOTS = (5, 15, 25, 35, 45, 55, 65, 75, 85, 95)  # where in the skip (percent of its length) the model looks ...
+NAMED_NEED = 8  # ... and at how many of those the picture under the names must be a moment of the story
+NAMED_BASIS = "scenes with names over them, not in other episodes"
 
 
 @dataclass(frozen=True)
@@ -126,6 +132,54 @@ def check(
     if seen >= NEED and repeats(marker, eyes, others()):
         return Check(False, "the same pictures in other episodes", None, seen)
     return Check(seen >= NEED, STORY_BASIS, None, seen)
+
+
+def dense(eyes: Eyes, lo: int, hi: int) -> vm.Frames:
+    """Every picture of ``lo``..``hi`` ms, read ``PIECE_MS`` at a time."""
+    return vm.join([eyes.pictures(at, min(at + PIECE_MS, hi)) for at in range(lo, hi, PIECE_MS)])
+
+
+def shared(marker: tuple[int, int], eyes: Eyes, tails: Sequence[vm.Frames]) -> float | None:
+    """The share of the pictures inside ``marker`` that come anywhere in ``tails`` (the ends of other episodes), plain
+    pictures aside; a skip of nothing but plain ones counts as all shared, there is no scene in it. None when no picture
+    of the skip could be read, or the others are all plain."""
+    mine = dense(eyes, *marker)
+    if not len(mine):
+        return None
+    shown = mine.unit[~mine.flat]
+    if not len(shown):
+        return 1.0
+    theirs = [t.unit[~t.flat] for t in tails]
+    found = [(shown @ other.T).max(axis=1) >= vm.SAME for other in theirs if len(other)]
+    if not found:
+        return None
+    return float(sum(found).astype(bool).mean())
+
+
+def names_over_story(marker: tuple[int, int], eyes: Eyes, tails: Callable[[], Sequence[vm.Frames]]) -> Check | None:
+    """Whether Plex's credits skip ``marker`` runs over scenes of this episode that have names on them, which ``check``
+    cannot tell from credits (its question to the model calls words over footage credits): a season finale often rolls
+    its names over an epilogue or a closing ceremony. An ending sequence shows the same pictures in every episode, story
+    never does; only a skip whose pictures are mostly in no other episode's ending is shown to the model, asked what the
+    picture under the words is, which must be a moment of the story at ``NAMED_NEED`` of the spots. None when that
+    cannot be told now."""
+    start, end = marker
+    others = tails()
+    if not eyes.model or not others:
+        return None
+    share = shared(marker, eyes, others)
+    if share is None:
+        return None
+    if share >= SHARED_SHARE:
+        return Check(False, "", None, 0)
+    try:
+        answers = eyes.underneath([start + (end - start) * spot // 100 for spot in NAMED_SPOTS])
+    except OutOfBudget:
+        return None
+    if sum(1 for a in answers if a is not None) < len(NAMED_SPOTS) - 1:
+        return None
+    seen = sum(1 for a in answers if a)
+    return Check(seen >= NAMED_NEED, NAMED_BASIS, None, seen)
 
 
 def _open_eyes(path: str, cfg: localvision.Config) -> Eyes:
