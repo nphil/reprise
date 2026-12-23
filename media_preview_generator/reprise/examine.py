@@ -452,9 +452,10 @@ def apply(
         if row["name"] == ENDING_FILL:
             kind, span = row["kind"], row["would"]["span"]
             if row["claim"] and acting(ENDING_FILL) and kind not in picks and fillable(kind, span):
-                source = consensus.Source(consensus.PICTURES, "Ending song", *span)
+                start, end = span
+                source = consensus.Source(consensus.PICTURES, "Ending song", start, end)
                 out[kind] = consensus.Pick(
-                    kind, *span, _final(duration_ms, span[1]), True, (source,), False, (), (NOTE_PICTURES,)
+                    kind, start, end, _final(duration_ms, end), True, (source,), False, (), (NOTE_PICTURES,)
                 )
                 used.append(row)
             continue
@@ -767,8 +768,8 @@ class SelfReliance:
             if len(refs) < 2:
                 continue
             refs = [r[:4] for r in refs]
-            stamp = hashlib.sha1(json.dumps([endingpictures.LOGIC, refs, version_id in analysed]).encode())
-            stamp = stamp.hexdigest()[:12]
+            said = [endingpictures.LOGIC, refs, version_id in analysed]
+            stamp = hashlib.sha1(json.dumps(said).encode()).hexdigest()[:12]
             if done.get(version_id) != stamp:
                 return version_id, refs, stamp
         return None
