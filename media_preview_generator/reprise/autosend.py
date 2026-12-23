@@ -43,7 +43,7 @@ from .models import (
     is_owner_span,
 )
 from .policy import eligible_ranges
-from .publishing import needs_fresh_analysis, owner_sentence
+from .publishing import needs_fresh_analysis, owner_sentence, plex_moved_on
 from .review import plex_projection
 from .store import RevisionConflict
 from .verification_profile import ACCEPTED_POLICY_VERSIONS
@@ -623,7 +623,7 @@ class AutoSender:
                 except Exception:
                     logger.opt(exception=True).warning("Reprise could not close an automatic change that never started")
             back = self._take_back_all(version_id, new_revision, ids, copies)
-            if _transient(exc):
+            if _transient(exc) or plex_moved_on(exc):
                 return self._wait_for_plex(version_id, revision, now)
             if needs_fresh_analysis(exc):
                 return self._stale(version_id, (revision, back), now)
