@@ -63,6 +63,7 @@ from .models import (
     SUGGESTION_ORIGINS,
     NothingToPublish,
     ReviewRefused,
+    chapter_says_story,
     is_owner_span,
     scene_follows,
 )
@@ -1201,6 +1202,7 @@ def decide(
     copies=None,
     change_id=None,
     scene_follows=False,
+    chapter_says_story=False,
 ):
     """Settle one suggestion. ``skip`` sets the owner's own exact skip at ``start_ms``-``end_ms`` (what the owner saw,
     or moved; ``scene_follows``: the owner said a scene comes after these credits); ``keep`` rejects the suggestions of
@@ -1217,7 +1219,15 @@ def decide(
         raise ReviewRefused("Only an intro or a credits skip can be decided here.")
     if decision in CORRECTION_DECISIONS:
         return _decide_correction(
-            service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, scene_follows
+            service,
+            media_version_id,
+            expected_revision,
+            kind,
+            decision,
+            start_ms,
+            end_ms,
+            scene_follows,
+            chapter_says_story,
         )
     if decision in REMOVAL_DECISIONS:
         return _decide_removal(
@@ -1237,7 +1247,7 @@ def decide(
     if decision == "skip":
         if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms:
             raise ReviewRefused("Say where the skip starts and ends.")
-        extra.append(_exact(kind, start_ms, end_ms, scene_follows))
+        extra.append(_exact(kind, start_ms, end_ms, scene_follows, chapter_says_story))
         # What this answer replaces, which its undo puts back: the skip the owner had set (one Reprise set by itself is
         # no answer of theirs), or their "no skip here".
         before = _approved_span(stored, kind) if stored else None
@@ -1267,7 +1277,7 @@ def decide(
                 raise ReviewRefused("That is not a skip you set.")
             edits[span.id]["review_status"] = "rejected"
         if spans and type(start_ms) is int and type(end_ms) is int:  # the skip it had replaced takes its place again
-            extra.append(_exact(kind, start_ms, end_ms, scene_follows))
+            extra.append(_exact(kind, start_ms, end_ms, scene_follows, chapter_says_story))
         for rid in range_ids:
             if rid not in by_id or by_id[rid].kind != kind or by_id[rid].action != "skip":
                 raise ReviewRefused("That suggestion no longer exists.")
@@ -1316,6 +1326,7 @@ def decide(
                 start_ms=other.get("start_ms"),
                 end_ms=other.get("end_ms"),
                 scene_follows=other.get("scene_follows", False),
+                chapter_says_story=other.get("chapter_says_story", False),
             )
     elif copies is None:
         undo["copies"] = [
@@ -1323,7 +1334,7 @@ def decide(
                 "media_version_id": other,
                 **{
                     key: done[key]
-                    for key in ("span_id", "range_ids", "start_ms", "end_ms", "scene_follows")
+                    for key in ("span_id", "range_ids", "start_ms", "end_ms", "scene_follows", "chapter_says_story")
                     if key in done
                 },
             }
@@ -1337,6 +1348,7 @@ def decide(
                     start_ms=start_ms,
                     end_ms=_end_on_copy(service, media_version_id, other, kind, end_ms),
                     scene_follows=scene_follows,
+                    chapter_says_story=chapter_says_story,
                 )
             )
             is not None
@@ -1344,7 +1356,7 @@ def decide(
     return answer
 
 
-def _exact(kind, start_ms, end_ms, said_scene_follows=False):
+def _exact(kind, start_ms, end_ms, said_scene_follows=False, said_over_chapter=False):
     """The review edit that sets an exact skip of the owner's own."""
     edit = {
         "range_id": None,
@@ -1356,12 +1368,15 @@ def _exact(kind, start_ms, end_ms, said_scene_follows=False):
     }
     if said_scene_follows:
         edit["scene_follows"] = True
+    if said_over_chapter:
+        edit["chapter_says_story"] = True
     return edit
 
 
 def _said(span):
     """What an undo carries to set ``span`` again beyond its times."""
-    return {"scene_follows": True} if scene_follows(span) else {}
+    said = {"scene_follows": True} if scene_follows(span) else {}
+    return {**said, "chapter_says_story": True} if chapter_says_story(span) else said
 
 
 def _end_on_copy(service, media_version_id, other, kind, end_ms):
@@ -1417,7 +1432,7 @@ def _approved_span(result, kind):
     return owned[0] if len(owned) == 1 else None
 
 
-def _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, said):
+def _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, said, over):
     """Settle a correction (see ``corrections``). ``correct`` replaces the approved skip with the proposal; its undo,
     ``revert_correction``, sets the old approval back exactly and asks again. ``keep_approval`` leaves the approval as
     it is and the same proposal is never made again; its undo, ``reopen_correction``, asks again. Nothing here touches
@@ -1461,6 +1476,9 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
             end_ms=end_ms,
             # what the owner said about a scene after the credits holds as long as they do not run further into it
             scene_follows=scene_follows(approved) and end_ms <= approved.end_ms,
+            chapter_says_story=chapter_says_story(approved)
+            and approved.start_ms <= start_ms
+            and end_ms <= approved.end_ms,
         )
         store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "applied", now)
         undo = {
@@ -1487,6 +1505,7 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
         start_ms=start_ms,
         end_ms=end_ms,
         scene_follows=said,
+        chapter_says_story=over,
     )
     undo = {"decision": "correct", "kind": kind}
     if row is not None:
@@ -1597,6 +1616,10 @@ def add_correction(
     span = (approved.start_ms, approved.end_ms)
     if scene_follows(approved) and end_ms > approved.end_ms:
         raise ReviewRefused("You said a scene follows these credits, so they are not moved further into it.")
+    if chapter_says_story(approved) and (start_ms < approved.start_ms or end_ms > approved.end_ms):
+        raise ReviewRefused(
+            "You set these credits over what the file's chapters call story, so they are not made any wider."
+        )
     reason = corrections_of.manual_reason(kind, span, (start_ms, end_ms), note)
     if not store.add_correction(media_version_id, kind, start_ms, end_ms, span, source, reason, time.time()):
         raise ReviewRefused("You kept your approval against this suggestion already.")
@@ -1666,8 +1689,8 @@ def suggest_corrections(service, media_version_id, draft):
         )
         if wider is not None and scene_follows(approved):
             wider = (wider[0], approved.end_ms)  # past that end is the scene the owner keeps
-        if wider is None or wider == (approved.start_ms, approved.end_ms):
-            continue
+        if wider is None or wider == (approved.start_ms, approved.end_ms) or chapter_says_story(approved):
+            continue  # a skip set over a chapter's story is as wide as the owner looked
         try:
             add_correction(
                 service,
