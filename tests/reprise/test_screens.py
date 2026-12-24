@@ -151,6 +151,7 @@ def test_the_pages_never_read_through_everything_that_was_ever_sent_to_plex(lab,
         work.clear()
         screens.episodes(lab.service, season)
         screens.automatic(lab.service)
+        lab.service.publisher.unfinished_writes()
         return len(work)
 
     before = cost()

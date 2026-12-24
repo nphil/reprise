@@ -2074,14 +2074,9 @@ def _undo_reason(exc):
 # ── what Reprise sent by itself ──────────────────────────────────────────────────────────────────────────────────
 
 
-def recent_automatic(service, *, since=None, limit=50, exclude=()):
-    """What Reprise sent to Plex by itself that is still in Plex, newest first: ``[entry]`` for each applied change the
-    journal names Reprise as the actor of (a later undo takes it out of the list). ``since`` is the earliest ``sent_at``
-    (seconds since 1970), ``limit`` the most entries. An entry is ``{"change_id", "media_version_id", "show", "season",
-    "episode", "label", "kinds", "sent_at", "span_ids", "origin"}``. ``span_ids`` are the exact skips to withdraw when
-    the change is undone (what ``undo`` takes along with ``change_id``): the ones Reprise set from the local model's
-    suggestions (``origin`` ``local_model``), none for a skip the detector confirmed (``origin`` ``sure``). ``exclude``
-    holds change ids to leave out."""
+def automatic_sends(service, *, since=None, limit=50, exclude=()):
+    """``[(change_id, media_version_id, sent_at, kinds, span_ids)]`` of what Reprise sent to Plex by itself that is still
+    in Plex, newest first (``recent_automatic`` says what each of them is)."""
     if service.publisher is None:
         return []
     sql = "SELECT id,media_version_id,updated_at FROM reprise_publication_changes WHERE state='applied' AND actor=?"
@@ -2097,22 +2092,32 @@ def recent_automatic(service, *, since=None, limit=50, exclude=()):
         for row in rows:
             if row["id"] not in known:
                 known[row["id"]] = _what_was_sent(conn, row["id"], row["media_version_id"])
+    return [(row["id"], row["media_version_id"], row["updated_at"], *known[row["id"]]) for row in rows]
+
+
+def recent_automatic(service, *, since=None, limit=50, exclude=()):
+    """What Reprise sent to Plex by itself that is still in Plex, newest first: ``[entry]`` for each applied change the
+    journal names Reprise as the actor of (a later undo takes it out of the list). ``since`` is the earliest ``sent_at``
+    (seconds since 1970), ``limit`` the most entries. An entry is ``{"change_id", "media_version_id", "show", "season",
+    "episode", "label", "kinds", "sent_at", "span_ids", "origin"}``. ``span_ids`` are the exact skips to withdraw when
+    the change is undone (what ``undo`` takes along with ``change_id``): the ones Reprise set from the local model's
+    suggestions (``origin`` ``local_model``), none for a skip the detector confirmed (``origin`` ``sure``). ``exclude``
+    holds change ids to leave out."""
+    sends = automatic_sends(service, since=since, limit=limit, exclude=exclude)
+    where = service.store.places({version_id for _, version_id, *_ in sends})
     found = []
-    for row in rows:
-        version_id = row["media_version_id"]
-        kinds, spans = known[row["id"]]
-        bindings = service._bindings(version_id)
-        meta = bindings[0][2] if bindings else {}
+    for change_id, version_id, sent_at, kinds, spans in sends:
+        meta = where[version_id][2] if version_id in where else {}
         found.append(
             {
-                "change_id": row["id"],
+                "change_id": change_id,
                 "media_version_id": version_id,
                 "show": meta.get("show_title"),
                 "season": meta.get("season"),
                 "episode": meta.get("episode"),
                 "label": episode_label(meta),
-                "kinds": [kind for kind in KINDS if kind in kinds],
-                "sent_at": row["updated_at"],
+                "kinds": kinds,
+                "sent_at": sent_at,
                 "span_ids": spans,
                 "origin": "local_model" if spans else "sure",
             }
@@ -2121,7 +2126,7 @@ def recent_automatic(service, *, since=None, limit=50, exclude=()):
 
 
 def _what_was_sent(conn, change_id, version_id):
-    """``(kinds, ids of the exact skips of Reprise's own among them)`` of one automatic send."""
+    """``(kinds in their usual order, ids of the exact skips of Reprise's own among them)`` of one automatic send."""
     row = conn.execute(
         "SELECT json_extract(payload,'$.projection') AS projection,json_extract(payload,'$.canonical') AS canonical "
         "FROM reprise_publication_changes WHERE id=?",
@@ -2135,7 +2140,7 @@ def _what_was_sent(conn, change_id, version_id):
         if r["origin"] == "owner" and r["action"] == "skip" and r["review_status"] == "approved"
         if r["kind"] in kinds
     ]
-    return kinds, spans
+    return [kind for kind in KINDS if kind in kinds], spans
 
 
 def recent_removals(service, *, days=30, limit=50, exclude=()):

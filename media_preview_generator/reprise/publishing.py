@@ -298,6 +298,10 @@ def _plex_skips(snapshot):
     return frozenset(same)
 
 
+# The index of the changes that are being written holds only those, and SQLite uses it for these very words only.
+_UNFINISHED = "state IN ('applying','undoing')"
+
+
 class ReprisePublisher:
     def __init__(self, store, registry, service, *, writes_enabled=False):
         self.store, self.registry, self.service = store, registry, service
@@ -316,6 +320,10 @@ class ReprisePublisher:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS reprise_publication_sent ON reprise_publication_changes(actor,updated_at) "
                 "WHERE state='applied'"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS reprise_publication_unfinished ON reprise_publication_changes(state) "
+                f"WHERE {_UNFINISHED}"
             )
             # Approvals Reprise could not send yet (Plex or its database was in the way). They stay approved; the
             # queue only says which ones to send again by itself, and when.
@@ -1096,9 +1104,7 @@ class ReprisePublisher:
         """How many changes are being written to Plex right now or were cut off mid-write (``applying``/``undoing``).
         An ``uncertain`` one is not counted: it is final, and nothing resolves it from here."""
         with self.store.marker_store._reading() as conn:
-            return conn.execute(
-                "SELECT COUNT(*) FROM reprise_publication_changes WHERE state IN ('applying','undoing')"
-            ).fetchone()[0]
+            return conn.execute(f"SELECT COUNT(*) FROM reprise_publication_changes WHERE {_UNFINISHED}").fetchone()[0]
 
     def abandon(self, change_id, actor):
         """Give up a prepared change that was never applied: Plex was not touched and the change is no longer offered."""

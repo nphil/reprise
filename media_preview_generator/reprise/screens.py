@@ -474,20 +474,13 @@ def put_first(service, wanted, on):
 
 def automatic(service, now=None):
     """What Reprise put into Plex by itself in the last weeks, newest first, one entry per episode and send."""
-    if service.publisher is None:
-        return []
     since = (time.time() if now is None else now) - ACTIVITY_DAYS * 86400
-    rows = approvals.recent_automatic(service, since=since, limit=ACTIVITY_LIMIT)
-    where = service.store.places({r["media_version_id"] for r in rows})
+    sends = approvals.automatic_sends(service, since=since, limit=ACTIVITY_LIMIT)
+    where = service.store.places({version_id for _, version_id, *_ in sends})
     return [
-        {
-            "id": r["change_id"],
-            "at": r["sent_at"],
-            "episode": _head(r["media_version_id"], *where[r["media_version_id"]]),
-            "kinds": r["kinds"],
-        }
-        for r in rows
-        if r["media_version_id"] in where
+        {"id": change_id, "at": at, "episode": _head(version_id, *where[version_id]), "kinds": kinds}
+        for change_id, version_id, at, kinds, _ in sends
+        if version_id in where
     ]
 
 
