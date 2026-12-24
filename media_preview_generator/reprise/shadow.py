@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from . import consensus
+from . import consensus, subtitlelines, talk
 from .replay import EXACT_MS, NEAR_MS, STORY_MS, edge_errors
 
 # ── the abilities ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -47,6 +47,7 @@ OPENING_MATCH = "opening_match"
 OPENING_FILL = "opening_fill"
 STORY_INSIDE = "story_inside"
 PREVIEW_TAIL = "preview_tail"
+TALK_INSIDE = "talk_inside"
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,14 @@ CAPABILITIES: dict[str, Capability] = {
             "episodes of the show do, after the pictures and the sound show no story in it",
             True,
         ),
+        Capability(
+            TALK_INSIDE,
+            "Somebody talking under a skip",
+            "reads the subtitles under a skip; where somebody of the episode talks there, it holds the automatic send "
+            "for your approval and writes down where the skip would start or end instead; it moves nothing by itself",
+            True,
+            acts=False,
+        ),
     )
 }
 
@@ -241,6 +250,9 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     if name == STORY_INSIDE:
         # ``would["span"]`` is Plex's skip: right when the owner's credits start well after it does
         return AGREED if truth[0] - would["span"][0] > NEAR_MS else WRONG
+    if name == TALK_INSIDE:
+        # ``would["line"]`` is the talk found: right unless the owner's skip has it under it too
+        return WRONG if talk.counts(subtitlelines.Line(*would["line"]), truth[0], truth[1]) else AGREED
     if name == POST_CREDITS:
         if would["final"]:
             return AGREED if _final(duration_ms, truth[1]) else SILENT
