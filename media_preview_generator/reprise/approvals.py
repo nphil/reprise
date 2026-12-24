@@ -1474,7 +1474,12 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
             return {
                 **answer,
                 "revision": stored.result_revision,
-                "undo": {"decision": "reopen_correction", "kind": kind},
+                "undo": {
+                    "decision": "reopen_correction",
+                    "kind": kind,
+                    "start_ms": row["start_ms"],
+                    "end_ms": row["end_ms"],
+                },
             }
         if start_ms is None and end_ms is None:
             start_ms, end_ms = row["start_ms"], row["end_ms"]
@@ -1502,7 +1507,7 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
         }
         return {**saved, **answer, "undo": undo}
     if decision == "reopen_correction":
-        row = store.correction(media_version_id, kind, "kept")
+        row = store.correction(media_version_id, kind, "kept", proposed=(start_ms, end_ms))
         if row is None:
             raise ReviewRefused("That decision no longer exists.")
         store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "open", now)
@@ -1755,10 +1760,10 @@ def _backup(service, versions, now):
     return {"created": created, "files": [f.rsplit("/", 1)[-1] for f in files]}
 
 
-def _send_one(service, version_id, remove=(), restore=None):
+def _send_one(service, version_id, remove=(), restore=None, still=None):
     """Prepare and apply one episode through the publisher, as a manual send does (``remove``: kinds to take out of
     Plex instead, see ``_remove_plex_skip``; ``restore``: an owner's change to take back, see
-    ``ReprisePublisher.prepare``). ``(state, detail)``: ``sent`` with
+    ``ReprisePublisher.prepare``; ``still``: see ``ReprisePublisher.apply``). ``(state, detail)``: ``sent`` with
     the change, ``already`` (Plex holds exactly what was approved: nothing to send), ``failed`` with a reason (nothing
     reached Plex and only the owner can fix it), ``later`` with a reason (nothing reached Plex, but Plex's database was
     in the way and the same send may work later), ``unreachable`` (Plex could not be reached) or ``uncertain`` (nobody
@@ -1779,7 +1784,7 @@ def _send_one(service, version_id, remove=(), restore=None):
             return "unreachable", "Plex could not be reached."
         return ("later" if worth_trying_again(exc) else "failed"), owner_sentence(exc)
     try:
-        return "sent", publisher.apply(change["id"], OWNER)
+        return "sent", publisher.apply(change["id"], OWNER, still)
     except Exception as exc:
         try:
             settled = publisher.recover(change["id"], OWNER)

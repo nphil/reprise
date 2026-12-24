@@ -1208,7 +1208,7 @@ class ReprisePublisher:
         except Exception:
             logger.opt(exception=True).warning("Reprise could not return a refused change to its earlier state")
 
-    def _execute(self, change_id, actor, *, undo):
+    def _execute(self, change_id, actor, *, undo, still=None):
         self._enabled()
         self._actor(actor)
         row = self._load(change_id)
@@ -1231,6 +1231,8 @@ class ReprisePublisher:
             with self._journal():
                 if self._load(change_id)["state"] != intent_state:
                     raise PublicationConflict("The publication intent was already recovered")
+                if still is not None and not still():
+                    raise PublicationConflict("The reviewed revision changed")
                 if undo:
                     self._undo_authorized(payload)
                 else:
@@ -1320,8 +1322,10 @@ class ReprisePublisher:
             for r in (stored.ranges if stored else ())
         )
 
-    def apply(self, change_id, actor):
-        return self._execute(change_id, actor, undo=False)
+    def apply(self, change_id, actor, still=None):
+        """Write a prepared change to Plex. ``still()`` says, in the same turn as the write (``store.locked``), whether
+        it is still wanted."""
+        return self._execute(change_id, actor, undo=False, still=still)
 
     def undo(self, change_id, actor):
         return self._execute(change_id, actor, undo=True)

@@ -1403,14 +1403,18 @@ class RepriseStore:
             found.setdefault(row["version_id"], []).append(row)
         return found
 
-    def correction(self, media_version_id, kind, status="open", approved=None):
-        """The latest correction of this kind in this state (and, when given, against this approved ``(start, end)``),
-        or None."""
+    def correction(self, media_version_id, kind, status="open", *, approved=None, proposed=None):
+        """The latest correction of this kind in this state, or None. ``approved``: only one against this approved
+        ``(start, end)``; ``proposed``: only the one that proposes exactly this ``(start, end)``."""
+        sql, args = "version_id=? AND kind=? AND status=?", [media_version_id, kind, status]
+        if approved is not None:
+            sql, args = sql + " AND approved_start=? AND approved_end=?", [*args, *approved]
+        if proposed is not None:
+            sql, args = sql + " AND start_ms=? AND end_ms=?", [*args, *proposed]
         with self.marker_store._reading() as c:
             row = c.execute(
-                "SELECT * FROM reprise_corrections WHERE version_id=? AND kind=? AND status=? "
-                "AND (? IS NULL OR (approved_start=? AND approved_end=?)) ORDER BY COALESCE(decided_at,created_at) DESC LIMIT 1",
-                (media_version_id, kind, status, *((None, None, None) if approved is None else (1, *approved))),
+                f"SELECT * FROM reprise_corrections WHERE {sql} ORDER BY COALESCE(decided_at,created_at) DESC LIMIT 1",
+                args,
             ).fetchone()
         return dict(row) if row else None
 

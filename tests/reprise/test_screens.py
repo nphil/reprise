@@ -53,14 +53,21 @@ def test_only_the_better_place_he_was_shown_is_turned_down(client, lab, held):
     lab.store.add_correction(ep.vid, "intro", 9_000, 24_000, his, "x", "y", 1.0)
     lab.store.add_correction(ep.vid, "intro", 12_000, 27_000, his, "x", "y", 2.0)  # it takes the first one's place
 
-    seen = onestep.seen_now(lab.service, ep.vid, "intro")
+    seen = onestep.seen(lab.service, ep.vid, "intro")
 
     assert screens.leave(lab.service, ep.vid, "intro", 9_000, 24_000, seen) is None
     assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, "another answer") is None
     assert lab.store.correction(ep.vid, "intro")["start_ms"] == 12_000
 
-    assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, seen)["decision"] == "reopen_correction"
+    left = screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, seen)
     assert lab.store.correction(ep.vid, "intro") is None
+
+    # another one turned down since stays so when the first is taken back
+    lab.store.add_correction(ep.vid, "intro", 9_000, 24_000, his, "x", "y", 3.0)
+    assert screens.leave(lab.service, ep.vid, "intro", 9_000, 24_000, seen) is not None
+    approvals.decide(lab.service, ep.vid, lab.store.get_result(ep.vid).result_revision, **left)
+    assert lab.store.correction(ep.vid, "intro")["start_ms"] == 12_000
+    assert lab.store.correction(ep.vid, "intro", "kept")["start_ms"] == 9_000
 
 
 def test_a_better_place_for_a_skip_he_changed_since_is_not_asked_about(client, lab, held, monkeypatch):
@@ -76,7 +83,7 @@ def test_a_better_place_for_a_skip_he_changed_since_is_not_asked_about(client, l
     intro(client, ep, 5_000, 20_500)
 
     assert screens.questions(lab.service, about=ep.vid) == []
-    seen = onestep.seen_now(lab.service, ep.vid, "intro")
+    seen = onestep.seen(lab.service, ep.vid, "intro")
     assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, seen) is None
 
 

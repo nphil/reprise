@@ -97,7 +97,6 @@ def episodes(service, version_ids, *, live=False):
     ids = list(dict.fromkeys(version_ids))
     if not ids:
         return {}
-    ranges = {}
     store = service.store
     with one_look():
         results = store.read_results(ids)
@@ -119,7 +118,7 @@ def episodes(service, version_ids, *, live=False):
         meta, duration = where[i][2:]
         last_read = [c for c in meta.get("candidates") or [] if c.get("source") == "plex"]
         result = results[i][1] if i in results else None
-        ranges[i] = result.ranges if result else ()
+        ranges = result.ranges if result else ()
         skips = []
         for kind in KINDS:
             wrote = _longest([{"start_ms": s, "end_ms": e} for k, s, e in written.get(i, ()) if k == kind])
@@ -131,7 +130,7 @@ def episodes(service, version_ids, *, live=False):
             else:
                 plex = [m for m in last_read if m["kind"] == kind]
             own = next(
-                (r for r in ranges[i] if is_owner_span(r) and r.kind == kind and r.review_status == "approved"),
+                (r for r in ranges if is_owner_span(r) and r.kind == kind and r.review_status == "approved"),
                 None,
             )
             approved = own and {"start_ms": own.start_ms, "end_ms": own.end_ms}
@@ -152,10 +151,7 @@ def episodes(service, version_ids, *, live=False):
         found[i] = {
             **_head(i, *where[i]),
             "checked": result is not None and result.analysis_status == "complete",
-            "revision": result.result_revision if result else 0,
             "skips": skips,
-            # what a change made on this page is made on top of (see ``onestep.seen``)
-            "seen": {kind: onestep.seen(ranges[i], kind, kind in removed.get(i, {})) for kind in KINDS},
         }
     return found
 
@@ -204,7 +200,7 @@ def leave(service, version_id, kind, start_ms, end_ms, seen):
         stored = store.get_result(version_id)
         if (
             stored is None
-            or onestep.seen_now(service, version_id, kind) != seen
+            or onestep.seen(service, version_id, kind) != seen
             or _offered(store, stored, kind, start_ms, end_ms) is None
         ):
             return None

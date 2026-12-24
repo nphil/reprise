@@ -14,7 +14,7 @@ import requests
 from flask import Blueprint, Response, jsonify, request
 from loguru import logger
 
-from ...reprise import acceleration, approvals, folders, screens, shadow
+from ...reprise import acceleration, approvals, folders, onestep, screens, shadow
 from ...reprise.models import ReviewRefused
 from ...servers.plex import PlexServer
 from ...servers.registry import server_config_from_dict
@@ -363,10 +363,14 @@ def create_app_blueprint(service):
     @bp.get("/episode/<version_id>")
     @owner
     def episode(version_id):
+        # What a change made on this page is made on top of. Read first: a change made while the rest is read is then
+        # refused, never missed.
+        seen = {kind: onestep.seen(service, version_id, kind) for kind in screens.KINDS}
         found = screens.episodes(service, [version_id], live=True)[version_id]
         asked = screens.questions(service, about=version_id)
         return jsonify(
             **found,
+            seen=seen,
             questions=[{k: v for k, v in q.items() if k != "episode"} for q in asked],
             sending=approvals.sending(service)["enabled"],
         )

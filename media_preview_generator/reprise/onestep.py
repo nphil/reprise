@@ -97,24 +97,29 @@ def _answer(service, version_id, kind):
     }
 
 
-def seen(ranges, kind, none):
-    """A name for the owner's answer for ``kind``: their skips among an episode's ``ranges``, and whether they said there
-    is ``none``. The same answer always has the same name. A page sends back the one it shows with a change, so a change
-    is never made on top of an answer it did not show."""
-    skips = [r for r in ranges if r.kind == kind and r.action == "skip" and r.review_status == "approved"]
-    return json.dumps([sorted([*_said_span(r), is_owner_span(r)] for r in skips), none])
-
-
-def seen_now(service, version_id, kind):
-    stored = service.store.get_result(version_id)
-    return seen(stored.ranges if stored else (), kind, kind in service.store.no_skip([version_id]).get(version_id, {}))
+def seen(service, version_id, kind):
+    """A name for the owner's answer for ``kind`` of this episode as it stands, on every copy of it (one can refuse what
+    the others took): their skips, and whether they said there is none. The same answer always has the same name. A page
+    sends back the one it was given with a change, so a change is never made on top of an answer it did not show."""
+    store = service.store
+    copies = sorted((version_id, *store.other_copies(version_id)))
+    none, answers = store.no_skip(copies), []
+    for copy_id in copies:
+        stored = store.get_result(copy_id)
+        skips = [
+            [*_said_span(r), is_owner_span(r)]
+            for r in (stored.ranges if stored else ())
+            if r.kind == kind and r.action == "skip" and r.review_status == "approved"
+        ]
+        answers.append([sorted(skips), kind in none.get(copy_id, {})])
+    return json.dumps(answers)
 
 
 def _base(service, version_id, kind, expected_revision, on_top_of):
     """The revision a change is made on, asked in the same turn as it is made: refused when the episode is not at
     ``expected_revision`` any more, or the owner's answer is not the one named ``on_top_of``."""
     revision = _revision(service, version_id)
-    if expected_revision not in (None, revision) or on_top_of not in (None, seen_now(service, version_id, kind)):
+    if expected_revision not in (None, revision) or on_top_of not in (None, seen(service, version_id, kind)):
         raise _changed()
     return revision
 
@@ -215,9 +220,8 @@ def _held(service):
 
 def _push(service, change, now=None):
     """Write one pending change to Plex. ``(state, why)``: ``in_plex``, ``saved`` (sending is switched off),
-    ``waiting``, ``unreachable`` (waiting, and Plex can't be reached at all), ``failed`` (Plex will not take it),
-    ``uncertain`` or ``gone`` (a newer answer took its place). Only ``in_plex`` and ``uncertain`` settle the record
-    here."""
+    ``waiting``, ``unreachable`` (waiting, and Plex can't be reached at all), ``failed`` (Plex will not take it, or a
+    newer answer took its place) or ``uncertain``. Only ``in_plex`` and ``uncertain`` settle the record here."""
     publisher, version_id, kind = service.publisher, change["version_id"], change["kind"]
     if publisher is None or not publisher.writes_enabled:
         return "saved", None
@@ -234,12 +238,12 @@ def _push(service, change, now=None):
             to, written = change["data"]["restore_from"]
             restore = (to, kind, written)
         for _ in range(3):
-            if not _stands(service, change):  # a newer answer is there, which is sent on its own
-                return "gone", None
             started, revision = time.time(), _revision(service, version_id)
-            status, detail = _send_one(service, version_id, remove=remove, restore=restore)
+            status, detail = _send_one(
+                service, version_id, remove=remove, restore=restore, still=lambda: _stands(service, change)
+            )
             # Refused only because the episode changed on the way (its other skip was set, an analysis ended)? Again.
-            if status != "failed" or revision == _revision(service, version_id):
+            if status != "failed" or revision == _revision(service, version_id) or not _stands(service, change):
                 break
     except ReviewRefused as refused:
         return "waiting", str(refused)
@@ -324,7 +328,7 @@ def _response(service, change, state, why):
         if state in ("waiting", "saved") and why:
             store.update_owner_change(change["id"], reason=why)
         stored = store.get_result(version_id)
-        name = seen_now(service, version_id, kind)
+        name = seen(service, version_id, kind)
     ranges = stored.ranges if stored else ()
     his = [r for r in ranges if r.kind == kind and is_owner_span(r) and r.review_status == "approved"]
     spans = sorted((r.start_ms, r.end_ms) for r in his)

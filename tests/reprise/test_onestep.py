@@ -252,12 +252,10 @@ def test_an_answer_that_changed_since_it_was_read_is_refused(client, lab, held):
 
 
 def test_a_change_is_made_on_top_of_the_answer_it_names_or_not_at_all(client, lab, held):
-    from media_preview_generator.reprise import screens
-
     ep = lab.episode(1)
 
     def shown(kind):
-        return screens.episodes(lab.service, [ep.vid])[ep.vid]["seen"][kind]
+        return onestep.seen(lab.service, ep.vid, kind)
 
     empty = shown("intro")
     first = intro(client, ep, seen=empty).get_json()
@@ -278,7 +276,7 @@ def test_a_change_is_made_on_top_of_the_answer_it_names_or_not_at_all(client, la
 def test_of_changes_at_the_same_moment_one_counts_and_the_others_are_told(client, lab, held):
     first = analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, HIGH))
     copies = [first.vid, lab.copy_of(first).vid]
-    shown = {v: onestep.seen_now(lab.service, v, "intro") for v in copies}
+    shown = {v: onestep.seen(lab.service, v, "intro") for v in copies}
 
     def answer(n):
         version_id = copies[n % 2]
@@ -354,6 +352,38 @@ def test_an_older_no_intro_does_not_take_out_the_skip_set_after_it(client, lab, 
     assert times(lab) == [(6_000, 21_000)] and lab.store.no_skip([ep.vid]) == {}
 
 
+def test_a_no_intro_overtaken_at_the_last_moment_leaves_plex_alone(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    intro(client, ep)
+    send = onestep._send_one
+
+    def overtaken(*args, **kwargs):
+        monkeypatch.setattr(onestep, "_send_one", send)
+        onestep.set_skip(lab.service, ep.vid, "intro", 6_000, 21_000)
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(onestep, "_send_one", overtaken)
+
+    assert post(client, ep, none=True).status_code == 409
+    assert times(lab) == [(5_000, 20_000)] and lab.store.no_skip([ep.vid]) == {}
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(6_000, 21_000)]
+
+
+def test_an_answer_one_copy_refused_is_still_not_replaced_unseen(client, lab, held):
+    long = lab.episode(1)
+    short = lab.copy_of(long, duration=DURATION - 5_000)
+    lab.publisher.writes_enabled = False
+    shown = onestep.seen(lab.service, short.vid, "credits")
+    assert post(client, long, "credits", start_ms=70_000, end_ms=DURATION).status_code == 200
+    assert lab.store.get_result(short.vid) is None or owner_spans(lab, short) == []
+
+    refused = post(client, short, "credits", start_ms=60_000, end_ms=DURATION - 5_000, seen=shown)
+
+    assert (refused.status_code, refused.get_json()["error"]) == (409, "changed")
+    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, long)] == [(70_000, DURATION)]
+
+
 def test_a_removal_settled_late_does_not_say_none_over_a_newer_skip(client, lab, held):
     ep = lab.episode(1)
     intro(client, ep)
@@ -401,7 +431,7 @@ def test_a_change_a_restart_cut_off_while_writing_is_sent_again(client, lab, hel
     ep = lab.episode(1)
     execute = lab.publisher._execute
 
-    def killed(change_id, actor, *, undo):
+    def killed(change_id, actor, **_):
         lab.publisher._intent(change_id, "prepared", "applying", actor)
         raise SystemExit
 

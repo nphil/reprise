@@ -42,7 +42,6 @@ export interface Episode {
   still: string;
   poster: string;
   checked: boolean;
-  revision: number;
   skips: Skip[];
 }
 export interface Question extends Span {
