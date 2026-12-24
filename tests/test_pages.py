@@ -129,6 +129,14 @@ class TestWhoMayAsk:
             assert "plex-secret-token" not in text and "hook-secret-123456" not in text
 
 
+def reads(client, monkeypatch):
+    """The libraries Reprise is told to read, without reading them."""
+    asked = []
+    service = client.application.extensions["reprise"]
+    monkeypatch.setattr(service, "enqueue_refresh", lambda server, library, *a, **k: asked.append((server, library)))
+    return asked
+
+
 class TestFirstRun:
     @pytest.mark.parametrize("restarted", [False, True])
     def test_connecting_saves_the_server_with_the_libraries_picked_and_ends_the_first_run(
@@ -149,6 +157,7 @@ class TestFirstRun:
             Library(id="2", name="TV Shows", kind="show", enabled=True, remote_paths=("/tv",)),
         ]
         monkeypatch.setattr("media_preview_generator.web.routes.api_app._plex_listing", lambda url: listing)
+        read = reads(client, monkeypatch)
 
         answer = client.post(
             "/api/app/plex/connect", json={"url": "http://127.0.0.1:9", "name": "Home", "libraries": ["2"]}
@@ -156,12 +165,34 @@ class TestFirstRun:
 
         assert answer.status_code == 200, answer.text
         entry = plex_of(saved)
+        assert read == [(entry["id"], "2")]
         assert entry["url"] == "http://127.0.0.1:9"
         assert entry["auth"]["token"] == "signed-in-at-plex"
         assert {item["id"]: item["enabled"] for item in entry["libraries"]} == {"1": False, "2": True}
         assert client.get("/api/app/me").get_json()["ready"] is True
         # Reprise can't see /tv here, and says so instead of finding nothing later.
         assert any("/tv" in sentence for sentence in answer.get_json()["missing"])
+
+    @pytest.mark.parametrize("restarted", [False, True])
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_plexs_own_folder_is_used_when_it_is_shared_and_not_needed(
+        self, make_app, saved, monkeypatch, tmp_path, shared, restarted
+    ):
+        from media_preview_generator.reprise import folders
+        from media_preview_generator.servers.base import Library
+
+        folder = tmp_path if shared else tmp_path / "gone"
+        monkeypatch.setattr(folders, "SUGGESTED_PLEX_FOLDER", str(folder))
+        listing = [Library(id="1", name="Movies", kind="movie", enabled=True, remote_paths=("/movies",))]
+        monkeypatch.setattr("media_preview_generator.web.routes.api_app._plex_listing", lambda url: listing)
+        client = sign_in(make_app(**({"plex_token": "signed-in-at-plex"} if restarted else {})).test_client())
+        saved().set("plex_token", "signed-in-at-plex")
+        reads(client, monkeypatch)
+
+        answer = client.post("/api/app/plex/connect", json={"url": "http://127.0.0.1:9", "libraries": ["1"]})
+
+        assert answer.status_code == 200, answer.text
+        assert plex_of(saved)["output"].get("plex_config_folder", "") == (str(folder) if shared else "")
 
     def test_no_library_picked_is_refused_and_saves_nothing(self, make_app, saved, monkeypatch):
         client = sign_in(make_app().test_client())

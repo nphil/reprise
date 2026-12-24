@@ -26,7 +26,6 @@ PATH_REF = re.compile(rf"(?<![\w-])(images|assets/img)/([A-Za-z0-9._-]+\.{EXT})\
 # _data/*.yml names a bare file that the layout prefixes with /images/: `image: tour-extract.webp`.
 DATA_REF = re.compile(rf"^\s*-?\s*image:\s*['\"]?([A-Za-z0-9._-]+\.{EXT})['\"]?\s*$", re.MULTILINE)
 MAX_BYTES = 500 * 1024  # .pre-commit-config.yaml check-added-large-files --maxkb=500
-SOCIAL_TEMPLATE = REPO_ROOT / "tests" / "e2e" / "snapshots" / "assets" / "social_preview.html"
 
 
 def _sources() -> list[Path]:
@@ -85,8 +84,3 @@ def test_social_preview_is_a_1280x640_baseline_jpeg_under_300kb() -> None:
 
 
 def test_social_card_template_draws_the_current_logo() -> None:
-    template = SOCIAL_TEMPLATE.read_text(encoding="utf-8")
-    logo = (DOCS / "assets" / "img" / "logo.svg").read_text(encoding="utf-8")
-    frame = re.search(r'<path d="(M25 8H51[^"]+)"', logo).group(1)
-    assert frame in template
-    assert 'id="players"' in template

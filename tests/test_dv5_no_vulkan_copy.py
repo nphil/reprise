@@ -119,7 +119,7 @@ class TestTheFixNamesOnlyTheGpusTheContainerHas:
         assert "/dev/dri" not in hit and "NVIDIA" not in hit, hit
         assert "  " not in hit, hit
         if device is not None:
-            assert "GPU device tuning in the dashboard says why each GPU can't use Vulkan" in hit, hit
+            assert "Settings, Expert, Log says why each GPU can't use Vulkan" in hit, hit
 
 
 @pytest.mark.usefixtures("no_gpu_in_the_container")

@@ -51,34 +51,8 @@ _WEBHOOK_BATCH_MAX_WAIT_SECONDS = 600
 
 
 def reset_webhook_debounce() -> None:
-    """Test-only: cancel pending debounce Timers + wipe debounce state.
-
-    Called by ``/api/__test/reset`` so a session-scoped Flask subprocess
-    can be reused across e2e tests without one test's in-flight webhook
-    state contaminating the next. Three pieces of module-level state
-    must go together:
-
-    * ``_pending_timers`` — ``threading.Timer`` instances scheduled by
-      ``_schedule_webhook_job``. If left running, a Timer scheduled by
-      Test A's webhook will fire 60 s later inside Test B's
-      JobManager — producing the *"webhook debounce never fired"*
-      symptom documented in commit ``3179358``.
-    * ``_pending_batches`` — the payload-aggregation dict keyed by
-      debounce source. Even if the Timer is cancelled, a surviving
-      batch entry makes the next ``_schedule_webhook_job`` call for
-      the same source ATTACH to the orphan batch instead of starting
-      a fresh one — and that batch has no live Timer to fire it.
-      Verified via ``/api/webhooks/pending`` probe (2026-05-12): the
-      dict entry survives reset even after the Timer thread is gone.
-    * ``_recent_dispatches`` — the 600 s TTL dedup table. Without
-      clearing, Test B's first webhook for ``/data/foo.mkv`` is seen
-      as a "duplicate of a recent dispatch" from Test A and silently
-      dropped, producing the *"schedules-list assertions saw stale
-      rows"* symptom from the same commit.
-
-    All three live under ``_pending_lock``; cancel + clear atomically.
-    Caller must already hold ``MPG_TEST_RESET=1`` gate.
-    """
+    """Test-only: cancel the waiting webhook batches and forget them, with the record of what was sent lately, so one
+    test's webhooks can't fire in the next. All of it goes together: a batch without its timer would never fire."""
     with _pending_lock:
         for timer in _pending_timers.values():
             try:

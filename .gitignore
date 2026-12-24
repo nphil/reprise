@@ -2,6 +2,9 @@
 .env.*
 !.env.example
 
+# The interface, built from web/ (only the image has it here)
+media_preview_generator/web/pages/
+
 # Python build artifacts
 build/
 dist/

@@ -235,6 +235,9 @@ def create_app_blueprint(service):
         for item in libraries:
             item["remote_paths"] = list(item["remote_paths"])
         now = _plex_server(settings)
+        output = dict((now or {}).get("output") or {})
+        if not output.get("plex_config_folder") and os.path.isdir(folders.SUGGESTED_PLEX_FOLDER):
+            output["plex_config_folder"] = folders.SUGGESTED_PLEX_FOLDER
         if now is None:
             entry, error, status = add_server(
                 {
@@ -243,14 +246,15 @@ def create_app_blueprint(service):
                     "url": data["url"],
                     "auth": {"token": settings.plex_token},
                     "libraries": libraries,
-                    "output": {"plex_config_folder": folders.SUGGESTED_PLEX_FOLDER},
+                    "output": output,
                 }
             )
             if entry is None:
                 return refuse(error, status)
         else:  # the sign-in alone already made an entry when Reprise restarted halfway
             entry = now
-            _change_plex(service, {"url": data["url"], "auth": {"token": settings.plex_token}, "libraries": libraries})
+            auth = {"token": settings.plex_token}
+            _change_plex(service, {"url": data["url"], "auth": auth, "libraries": libraries, "output": output})
         settings.complete_setup()
         config = service.registry.get_config(entry["id"])
         chosen = [item for item in config.libraries if item.enabled]

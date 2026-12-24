@@ -1,8 +1,17 @@
 # =============================================================================
-# Build stages: `toolchain` (compiler + Python, shared), `model` (the credit
-# text detection model) and `builder` (dependency and app wheels)
+# Build stages: `web` (the interface), `toolchain` (compiler + Python, shared),
+# `model` (the credit text detection model) and `builder` (dependency and app
+# wheels)
 # =============================================================================
 FROM ghcr.io/linuxserver/baseimage-ubuntu:noble@sha256:cc0fb3598832cdfeb3bcdb8b170a232bba51ab4d769f59b079cc7138bc7f763b AS base
+
+# The interface, from web/. What it builds is the same on every processor, so it runs on the building machine's own.
+FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
 
 FROM base AS toolchain
 
@@ -206,9 +215,10 @@ ENV GIT_BRANCH=${GIT_BRANCH} \
     BUILD_DATE=${BUILD_DATE} \
     DOCKER_IMAGE_NAME=${DOCKER_IMAGE_NAME}
 
-# Copy application source (needed for Flask templates and static files)
+# The application source, which Python finds before the installed wheel, with the built interface inside it.
 COPY pyproject.toml ./
 COPY media_preview_generator/ ./media_preview_generator/
+COPY --from=web /web/dist/ ./media_preview_generator/web/pages/
 # Retain the filtered detector source for the Reprise integration; do not install its obsolete requirements.
 COPY third_party/recurring-content-detector/ ./third_party/recurring-content-detector/
 

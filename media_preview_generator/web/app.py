@@ -778,7 +778,7 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     # Create Flask app
     app = Flask(__name__, template_folder=None, static_folder=os.path.join(PAGES, "assets"), static_url_path="/assets")
-    app.get_send_file_max_age = _asset_age  # type: ignore[method-assign]
+    app.get_send_file_max_age = _asset_age  # type: ignore[assignment,method-assign]
 
     # Configuration with persistent secret key
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
