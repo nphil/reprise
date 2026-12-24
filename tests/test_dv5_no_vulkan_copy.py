@@ -119,7 +119,7 @@ class TestTheFixNamesOnlyTheGpusTheContainerHas:
         assert "/dev/dri" not in hit and "NVIDIA" not in hit, hit
         assert "  " not in hit, hit
         if device is not None:
-            assert "GPU device tuning in the dashboard says why each GPU can't use Vulkan" in hit, hit
+            assert "Settings, Expert, Log says why each GPU can't use Vulkan" in hit, hit
 
 
 @pytest.mark.usefixtures("no_gpu_in_the_container")
@@ -397,7 +397,7 @@ class TestDashboardWarning:
         assert "find / -xdev -name 'libGLX_nvidia.so*' 2&gt;/dev/null" in body, body
         assert "isn't passing them in" in body, body
         assert (
-            'href="https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/'
+            'href="https://github.com/nphil/reprise/blob/main/docs/previews-and-loudness.md'
             '#nvidia-graphics-files-missing-from-the-container"' in body
         ), body
         assert "installed without its graphics part" in body, body

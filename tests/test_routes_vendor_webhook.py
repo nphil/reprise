@@ -138,9 +138,9 @@ class TestVendorWebhookInfo:
             "Plugin steps MUST instruct the user to add the X-Auth-Token header"
         )
         assert any(
-            "[YOUR WEBHOOK SECRET]" in step and "Settings → Connections" in step
+            "[YOUR WEBHOOK SECRET]" in step and "Settings, Servers and sources, Sources" in step
             for step in data["plugin"]["config_steps"]
-        ), "Plugin steps must name the webhook secret and where to copy it from (Settings → Connections)"
+        ), "Plugin steps must name the webhook secret and where to copy it from in Reprise"
         assert not any("Automation → Triggers" in step for step in data["plugin"]["config_steps"])
         assert data["plugin"].get("supports_custom_headers") is True, (
             "Both Emby's built-in Webhooks (4.6+) and the Jellyfin Webhook plugin support custom headers — "

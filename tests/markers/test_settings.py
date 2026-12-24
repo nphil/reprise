@@ -309,7 +309,7 @@ class TestPlexMarkerAgentBlock:
 
     def test_choosing_a_node_that_isnt_configured_is_refused(self):
         block, err = ms.validate_server(self._stored(node_id="gone"), "plex", self._stored())
-        assert block is None and "isn't on the Nodes page" in err
+        assert block is None and "isn't in Settings, Helper machines" in err
 
     def test_a_stored_choice_is_not_looked_up_again_on_load(self):
         # A node removed by hand must not make the whole block fall back to disabled defaults.

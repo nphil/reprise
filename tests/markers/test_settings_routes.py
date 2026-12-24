@@ -597,7 +597,7 @@ def test_a_node_that_isnt_configured_is_refused_and_nothing_is_saved(client):
     sid = _plex_with_agent(client)
     posted = {"plex": {"agent": {"enabled": True, "node_id": "gone"}}}
     resp = client.put(f"/api/servers/{sid}", json={"markers": posted})
-    assert resp.status_code == 400 and "isn't on the Nodes page" in resp.get_json()["error"]
+    assert resp.status_code == 400 and "isn't in Settings, Helper machines" in resp.get_json()["error"]
     stored = get_settings_manager().get("media_servers")[0]["markers"]["plex"]
     assert stored["agent"]["node_id"] == "n1"
 

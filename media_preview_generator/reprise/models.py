@@ -203,6 +203,10 @@ class AnalysisRefused(ValueError):
     """A request the owner can put right; the message is a plain sentence that is safe to show as is."""
 
 
+# How a refusal ends when only the file, its Plex entry or its analysis moved on since Reprise read it.
+READS_AGAIN = "Reprise reads it again by itself, so try again later."
+
+
 class ReviewRefused(ValueError):
     """A review the client can put right; the message is a plain sentence that is safe to show as is."""
 

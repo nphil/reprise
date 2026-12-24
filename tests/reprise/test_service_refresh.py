@@ -223,7 +223,7 @@ def test_refresh_queue_pause_cancel_partial_and_reconcile(tmp_path, monkeypatch)
         # Wait for the cancelled runner to release its per-library scan lock.
         partial_id = submit()
         partial = wait_until(
-            lambda: (r if (r := get(partial_id))["status"] in ("completed", "failed", "cancelled") else None)
+            lambda: r if (r := get(partial_id))["status"] in ("completed", "failed", "cancelled") else None
         )
         # Episodes that can't be read don't make a refresh fail: it completes with a warning naming each one.
         assert partial["status"] == "completed" and partial["refresh"]["skipped"] == 1
@@ -242,7 +242,7 @@ def test_refresh_queue_pause_cancel_partial_and_reconcile(tmp_path, monkeypatch)
         state.update(keys=["101"], missing=False)
         complete_id = submit()
         complete = wait_until(
-            lambda: (r if (r := get(complete_id))["status"] in ("completed", "failed", "cancelled") else None)
+            lambda: r if (r := get(complete_id))["status"] in ("completed", "failed", "cancelled") else None
         )
         assert complete["status"] == "completed"
         assert complete["refresh"]["registered"] == 1

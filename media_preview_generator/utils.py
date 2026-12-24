@@ -215,24 +215,24 @@ def scratch_dir() -> str:
 
 def gpu_settings_hint() -> str:
     """Where a GPU is turned off: the app's GPU settings, or for a node's GPUs, the app's worker groups."""
-    return "the app's Settings → Workers" if is_node_mode() else "Settings → Advanced → GPU device tuning"
+    return "the app's Settings, Expert, Limits" if is_node_mode() else "Settings, When it works, Speed"
 
 
 def cpu_workers_hint() -> str:
     """Where the CPU worker count is set: the app's worker groups, for a node's CPU too."""
-    return "the app's Settings → Workers" if is_node_mode() else "Settings → Workers"
+    return "the app's Settings, Expert, Limits" if is_node_mode() else "Settings, Expert, Limits"
 
 
 def gpu_details_hint() -> str:
     """Where each GPU's test result is shown."""
     if is_node_mode():
-        return "this node's Overview tab on the app's Nodes page"
-    return "Settings → Advanced → GPU device tuning"
+        return "this node's Overview tab under Helper machines in the app"
+    return "Settings, When it works, Speed"
 
 
 def log_viewer_hint() -> str:
     """Where the live log is read."""
-    return "this node's Log tab on the app's Nodes page" if is_node_mode() else "the live web log viewer"
+    return "this node's Log tab under Helper machines in the app" if is_node_mode() else "the live web log viewer"
 
 
 def working_folder_hint(tmp_folder: str | None = None) -> tuple[str, str]:
@@ -344,7 +344,7 @@ def debug_logging_hint() -> str:
     """How to see FFmpeg's detailed output (a node keeps no DEBUG lines for the app to read; its console has them)."""
     if is_node_mode():
         return "set LOG_LEVEL=DEBUG on the node and read its docker logs"
-    return "enable Debug logging (Settings → Logging)"
+    return "enable Debug logging (Settings, Expert, Log)"
 
 
 def sanitize_path(path: str) -> str:

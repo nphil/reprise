@@ -296,15 +296,16 @@ def test_one_message_per_season_with_an_approve_button_bound_to_the_sure_ones(en
     assert sure["url"] == f"{NTFY_URL}/{NTFY_TOPIC}"
     assert sure["headers"]["Title"] == "Community S2: 3 sure ones, 2 to look at"
     assert sure["data"].decode().splitlines()[1] == "Sure ones: E3, E4, E5. They are ready for you to approve."
-    assert sure["headers"]["Click"] == f"{BASE}/reprise/approve"
+    assert sure["headers"]["Click"] == f"{BASE}/"  # about several episodes: Home, where their questions are
     assert sure["headers"]["Authorization"] == f"Bearer {TOKEN}"
     assert sure["headers"]["Actions"].count(";") == 1
     [approve, view] = buttons(sure)
     assert approve[:2] == ["http", "Approve & send 3"] and approve[3:] == ["method=POST", "clear=true"]
     assert approve[2].startswith(f"{BASE}/api/reprise/notify/act/v1.") and SECRET not in approve[2]
-    assert view == ["view", "Open", f"{BASE}/reprise/approve"]
+    assert view == ["view", "Open", f"{BASE}/"]
     assert look["headers"]["Title"] == "Parks and Recreation S1: 1 to look at"
-    assert buttons(look) == [["view", "Open", f"{BASE}/reprise/approve"]]  # nothing sure, so only Open
+    # One question: Open is that question, and there is nothing to approve.
+    assert buttons(look) == [["view", "Open", f"{BASE}/skip/look-0?kind=intro"]]
 
 
 def test_the_approve_button_approves_exactly_the_listed_ids_and_asks_for_plex_when_it_is_on(env):
@@ -369,7 +370,7 @@ def test_a_button_that_hits_an_unexpected_error_answers_plainly_and_logs_only_it
     monkeypatch.setattr(approvals, "send", boom)
     status, body = env.notifier.act(token_of(env.post.calls[0]))
 
-    assert status == 500 and "To approve page" in body["message"]
+    assert status == 500 and "Open Reprise" in body["message"]
     assert not any(TOKEN in line or "secret detail" in line for line in logs)
 
 
@@ -402,8 +403,8 @@ def test_the_public_address_can_be_changed_by_the_environment(env, monkeypatch):
 
     env.notifier.run()
 
-    assert buttons(env.post.calls[0])[1][2] == "https://example.test/reprise/approve"
-    assert env.post.calls[0]["headers"]["Click"] == "https://example.test/reprise/approve"
+    assert buttons(env.post.calls[0])[1][2] == "https://example.test/skip/a?kind=credits"
+    assert env.post.calls[0]["headers"]["Click"] == "https://example.test/skip/a?kind=credits"
 
 
 def test_a_label_with_a_comma_is_quoted_for_the_actions_header():
@@ -589,7 +590,7 @@ def test_automatic_sends_are_told_in_one_message_with_an_undo_for_exactly_those(
     assert call["data"].decode().startswith("Reprise sent 2 endings to Plex automatically: Community S2 E3, E5.")
     [undo, view] = buttons(call)
     assert undo[:2] == ["http", "Undo"] and undo[3:] == ["method=POST", "clear=true"]
-    assert view == ["view", "Open", f"{BASE}/reprise/approve"]
+    assert view == ["view", "Open", f"{BASE}/"]
     status, body = env.notifier.act(token_of(call))
     assert (status, body["message"]) == (200, "Put 2 episodes back as they were in Plex.")
     assert env.world.calls == [("undo", ["c3", "c5"])]  # oldest first, as ``approvals.undo`` expects

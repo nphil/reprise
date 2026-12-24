@@ -21,7 +21,7 @@ import unicodedata
 from datetime import UTC, datetime
 from functools import wraps
 
-from flask import jsonify, redirect, request, session, url_for
+from flask import jsonify, request, session
 from loguru import logger
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -36,18 +36,6 @@ AUTH_METHOD_EXTERNAL = "external"
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 256
 MAX_USERNAME_LENGTH = 64
-
-ONBOARDING_PENDING = "pending"
-ONBOARDING_DISMISSED = "dismissed"
-ONBOARDING_COMPLETED = "completed"
-ONBOARDING_STATES = (ONBOARDING_PENDING, ONBOARDING_DISMISSED, ONBOARDING_COMPLETED)
-
-# The setup guide's own memory, kept apart from the tour's: ``pending`` (open it by itself while a required step is
-# open), ``dismissed`` (they chose Skip) or ``completed`` (every required step was done).
-SETUP_GUIDE_PENDING = "pending"
-SETUP_GUIDE_DISMISSED = "dismissed"
-SETUP_GUIDE_COMPLETED = "completed"
-SETUP_GUIDE_STATES = (SETUP_GUIDE_PENDING, SETUP_GUIDE_DISMISSED, SETUP_GUIDE_COMPLETED)
 
 _account_lock = threading.RLock()
 _secret_lock = threading.RLock()
@@ -211,7 +199,7 @@ def _now() -> str:
 
 
 def create_account(username: str, password: str) -> None:
-    """Create the one owner account (first-run setup) and start onboarding and the setup guide for it.
+    """Create the one owner account (first-run setup).
 
     Raises:
         AccountError: The username or password isn't acceptable.
@@ -231,8 +219,6 @@ def create_account(username: str, password: str) -> None:
             "epoch": secrets.token_hex(16),
             "created_at": _now(),
         }
-        config["onboarding"] = {"state": ONBOARDING_PENDING}
-        config["setup_guide"] = {"state": SETUP_GUIDE_PENDING}
         save_auth_config(config)
     logger.info("Owner account '{}' created", username)
 
@@ -328,8 +314,6 @@ def reset_account() -> bool:
         config = load_auth_config()
         had = _valid_account(config) is not None
         config.pop("account", None)
-        config.pop("onboarding", None)
-        config.pop("setup_guide", None)
         if config:
             save_auth_config(config)
         elif os.path.exists(AUTH_FILE):
@@ -411,11 +395,7 @@ def login_required(f):
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not is_authenticated():
-            if request.is_json or request.path.startswith("/api/"):
-                return jsonify({"error": "Authentication required"}), 401
-            if is_setup_required():
-                return redirect(url_for("main.first_run"))
-            return redirect(url_for("main.login"))
+            return jsonify({"error": "Authentication required"}), 401
         return f(*args, **kwargs)
 
     return decorated_function
@@ -469,7 +449,7 @@ def get_webhook_secret() -> str:
                 "scripts that used it keep working. Sign-in is now a username and password."
             )
         else:
-            logger.info("Made a webhook secret; see Settings > Connections.")
+            logger.info("Made a webhook secret; see Settings, Servers and sources.")
         return secret
 
 
@@ -488,7 +468,7 @@ def webhook_secret_matches(candidate: object) -> bool:
     """Whether ``candidate`` is the webhook secret (compares bytes: a non-ASCII ``str`` would raise otherwise).
 
     A settings.json that lost the secret (a restored backup, a reset) gets one made here, as at startup, so the
-    owner can copy it from Settings > Connections without restarting; the caller is refused until then.
+    owner can copy it from Settings, Servers and sources without restarting; the caller is refused until then.
     """
     if not isinstance(candidate, str) or not candidate:
         return False
@@ -544,93 +524,29 @@ def api_token_required(f):
     return decorated_function
 
 
-def setup_or_auth_required(f):
-    """Decorator that allows unauthenticated access during setup, requires auth after.
+def open_for_first_run() -> bool:
+    """Whether what the first run needs answers without signing in: there is no owner account yet and setup was never
+    finished. A damaged ``auth.json`` or settings file keeps it closed."""
+    from .settings_manager import get_settings_manager
 
-    If the setup wizard has not been completed, the request is allowed without
-    authentication (the wizard needs open access to configure the app).
-    Once setup is complete, falls through to the same logic as
-    ``api_token_required`` -- checking session, Bearer token, and X-Auth-Token.
+    return is_setup_required() and not get_settings_manager().is_setup_complete()
+
+
+def setup_or_auth_required(f):
+    """Decorator for what the first run needs: open only while ``open_for_first_run``.
+
+    From the moment the account exists (whether or not setup is finished), a session, Bearer token or X-Auth-Token
+    is needed, as with ``api_token_required``.
     """
 
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        from .settings_manager import get_settings_manager
-
-        settings = get_settings_manager()
-        if not settings.is_setup_complete():
-            return f(*args, **kwargs)
-
-        if is_authenticated():
-            return f(*args, **kwargs)
-
-        if _check_token_headers():
+        if open_for_first_run() or is_authenticated() or _check_token_headers():
             return f(*args, **kwargs)
 
         return jsonify({"error": "Authentication required"}), 401
 
     return decorated_function
-
-
-# ---------------------------------------------------------------------------
-# Onboarding (the first-run tour): remembered on the server, with the account
-# ---------------------------------------------------------------------------
-
-
-def get_onboarding_state() -> str:
-    """``pending`` (offer the tour), ``dismissed`` (they chose Skip) or ``completed`` (they finished it)."""
-    state = (load_auth_config().get("onboarding") or {}).get("state")
-    return state if state in ONBOARDING_STATES else ONBOARDING_PENDING
-
-
-def set_onboarding_state(state: str) -> None:
-    """Remember the tour's state.
-
-    Raises:
-        ValueError: ``state`` isn't one of ONBOARDING_STATES.
-        OSError: auth.json couldn't be written.
-    """
-    if state not in ONBOARDING_STATES:
-        raise ValueError(f"Unknown onboarding state: {state!r}")
-    with _account_lock:
-        config = load_auth_config()
-        config["onboarding"] = {"state": state, "updated_at": _now()}
-        save_auth_config(config)
-
-
-def get_setup_guide_state(*, configured: bool) -> str:
-    """What the owner chose for the setup guide: ``pending``, ``dismissed`` or ``completed``.
-
-    A new account starts ``pending`` (``create_account`` writes it). An account from before the guide existed has no
-    saved choice: when a media server is already connected it counts as set up (``completed``), so the guide never
-    opens by itself on an install that works; with none connected it is ``pending``, since setup was never finished.
-
-    Args:
-        configured: Whether a media server is connected (``SettingsManager.is_configured``).
-
-    Returns:
-        One of ``SETUP_GUIDE_STATES``.
-    """
-    saved = load_auth_config().get("setup_guide")
-    state = saved.get("state") if isinstance(saved, dict) else None
-    if state in SETUP_GUIDE_STATES:
-        return state
-    return SETUP_GUIDE_COMPLETED if configured else SETUP_GUIDE_PENDING
-
-
-def set_setup_guide_state(state: str) -> None:
-    """Remember the setup guide's state.
-
-    Raises:
-        ValueError: ``state`` isn't one of SETUP_GUIDE_STATES.
-        OSError: auth.json couldn't be written.
-    """
-    if state not in SETUP_GUIDE_STATES:
-        raise ValueError(f"Unknown setup guide state: {state!r}")
-    with _account_lock:
-        config = load_auth_config()
-        config["setup_guide"] = {"state": state, "updated_at": _now()}
-        save_auth_config(config)
 
 
 # ---------------------------------------------------------------------------
@@ -691,34 +607,3 @@ def initialize_auth() -> None:
         logger.info("=" * 60)
         logger.info("FIRST RUN: open the web interface and create your username and password.")
         logger.info("=" * 60)
-
-
-def install_auth_hooks(app) -> None:
-    """Send every page to the first-run page until an account exists; give templates the sign-in facts.
-
-    Only pages (the ``main`` blueprint) are redirected. API and webhook routes answer for themselves: a webhook
-    carries its own secret and keeps working before anyone has made an account.
-    """
-
-    @app.before_request
-    def _first_run_gate():
-        endpoint = request.endpoint
-        if not endpoint or not endpoint.startswith("main.") or endpoint == "main.first_run":
-            return None
-        if is_setup_required():
-            return redirect(url_for("main.first_run"))
-        return None
-
-    @app.context_processor
-    def _auth_context() -> dict:
-        signed_in = is_authenticated()
-        return {
-            "auth_ui": {
-                "external": is_auth_external(),
-                "username": get_username() if signed_in else None,
-                # The tour opens by itself only for a signed-in owner who hasn't dismissed or finished it.
-                "onboarding_auto": signed_in and get_onboarding_state() == ONBOARDING_PENDING,
-            },
-            # Called only by the Connections page's secret card; the secret itself never goes into a page.
-            "webhook_secret_masked": lambda: mask_secret(get_webhook_secret()),
-        }

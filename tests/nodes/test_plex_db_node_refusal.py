@@ -97,7 +97,7 @@ CELLS = [
     pytest.param((True, AGENT_UNREACHABLE), AGENT_UNREACHABLE, id="id-not-checked-yet"),
 ]
 MESSAGES = {
-    AGENT_DISABLED: "Plex box is turned off on the Nodes page",
+    AGENT_DISABLED: "Plex box is turned off in Settings, Helper machines",
     AGENT_UNCONFIRMED_NODE: "Plex box reports a new id and this app can't confirm it is the same Plex.",
     AGENT_UNREACHABLE: "Checking Plex box before sending it Plex database work.",
 }
@@ -192,7 +192,10 @@ def test_a_node_record_that_is_gone_is_refused_with_a_message_naming_the_fix(nod
     db = plex_database(load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home")
     report = db.file_checks(deadline=1e12)
     assert report.state is Capability.AGENT_UNAVAILABLE
-    assert report.message == "This server has no Plex database node on the Nodes page. Choose one in Edit → Connection."
+    assert (
+        report.message
+        == "This server has no Plex database node in Settings, Helper machines. Choose one in Edit → Connection."
+    )
     assert report.details["agent"]["state"] == AGENT_NO_NODE
 
 
@@ -207,7 +210,7 @@ class TestLoudnessWithoutANode:
         # Kept switched on with no node (as v24 leaves a helper it couldn't move): refused like a removed node.
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert report.message == (
-            "This server has no Plex database node on the Nodes page. Choose one in Edit → Connection."
+            "This server has no Plex database node in Settings, Helper machines. Choose one in Edit → Connection."
         )
 
     def test_switched_on_with_a_node_that_was_removed(self, node, tmp_path):
@@ -221,7 +224,7 @@ class TestLoudnessWithoutANode:
         )
         report = loudness_capability(server, _cfg(tmp_path))
         assert report.state is Capability.AGENT_UNAVAILABLE
-        assert report.message.startswith("This server has no Plex database node on the Nodes page.")
+        assert report.message.startswith("This server has no Plex database node in Settings, Helper machines.")
 
 
 class TestTurnedOffAfterTheDatabaseWasOpened:

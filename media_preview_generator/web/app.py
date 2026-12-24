@@ -8,6 +8,7 @@ import hmac
 import json
 import logging  # stdlib logging only — required to mute werkzeug's own logger; app code must use loguru
 import os
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,8 +23,9 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
-from .auth import initialize_auth, install_auth_hooks
+from .auth import initialize_auth
 from .jobs import JobStatus, get_job_manager
+from .routes.pages import PAGES
 from .scheduler import get_schedule_manager
 
 # Global SocketIO instance
@@ -475,7 +477,7 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
         else:
             logger.warning(
                 "Media mount {!r} does not exist inside this container — check the volume mount "
-                "and the path mapping under Settings → Media Servers.",
+                "and the path mapping under Settings, Servers and sources.",
                 issue["path"],
             )
     return issues
@@ -492,7 +494,7 @@ def _fail_unrevived_own_runner_jobs() -> None:
     except Exception as exc:
         logger.warning(
             "Couldn't mark the Intro & Credits jobs left over from before the restart as failed ({}: {}). They stay "
-            "pending until a later restart settles them or you cancel them on the dashboard; until then their "
+            "pending until a later restart settles them or you cancel them in Activity; until then their "
             "schedules skip every run (a leftover Check servers job blocks every Check servers run) and new webhook "
             "follow-ups for the same files can be folded into them instead of running",
             type(exc).__name__,
@@ -556,7 +558,7 @@ def _fail_unrevived_preview_jobs() -> None:
     except Exception as exc:
         logger.warning(
             "Couldn't mark the preview jobs left over from before the restart as failed ({}: {}). They stay pending "
-            "and the next resume will start them; cancel them on the dashboard if you don't want them to run",
+            "and the next resume will start them; cancel them in Activity if you don't want them to run",
             type(exc).__name__,
             exc,
         )
@@ -704,7 +706,7 @@ def _install_csrf_protection(app: Flask) -> None:
     """Require a CSRF token on every state-changing request that relies on the browser session.
 
     A signed-in browser sends its session cookie with any request to this app, including one a page on another
-    site makes it send. The token (the ``csrf-token`` meta tag, or the login form's hidden field) proves the request
+    site makes it send. The token (the ``csrf-token`` meta tag) proves the request
     came from one of this app's own pages. Two kinds of request don't use the session, so need no token: one with a
     valid API token header (a script), and a webhook receiver, which checks its own secret on every call.
 
@@ -715,7 +717,7 @@ def _install_csrf_protection(app: Flask) -> None:
     Args:
         app: The app.
     """
-    from flask import jsonify, redirect, render_template, request, url_for
+    from flask import jsonify, request
     from flask_wtf.csrf import CSRFError
 
     from .auth import _check_token_headers
@@ -742,14 +744,12 @@ def _install_csrf_protection(app: Flask) -> None:
         if sent_api_token:
             # A script with a wrong token: the same answer the route's own auth check gives.
             return jsonify({"error": "Authentication required"}), 401
-        if request.endpoint == "main.login":
-            return render_template("login.html", page_expired=True), 400
-        if request.endpoint == "main.first_run":
-            return render_template("welcome.html", page_expired=True), 400
-        if request.endpoint == "main.logout":
-            # A Logout button on a page older than this session: the confirm page carries a fresh token.
-            return redirect(url_for("main.logout"))
         return jsonify({"error": _CSRF_REFUSED_MESSAGE}), 400
+
+
+def _asset_age(name: str | None) -> int:
+    """A built file has its contents in its name (``index-B1c2D3e4.js``) and never changes; the others are asked again."""
+    return 31536000 if re.search(r"-[\w-]{8}\.\w+$", name or "") else 0
 
 
 def create_app(config_dir: str | None = None) -> Flask:
@@ -777,11 +777,12 @@ def create_app(config_dir: str | None = None) -> Flask:
     log_config_health(config_dir)
 
     # Create Flask app
-    app = Flask(__name__, template_folder="templates", static_folder="static")
+    app = Flask(__name__, template_folder=None, static_folder=os.path.join(PAGES, "assets"), static_url_path="/assets")
+    app.get_send_file_max_age = _asset_age  # type: ignore[assignment,method-assign]
 
     # Configuration with persistent secret key
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
-    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=90)  # without use: every visit starts it again
     # SESSION_COOKIE_SECURE is set dynamically via ProxyFix + Talisman or per-request.
     # ProxyFix below trusts X-Forwarded-Proto so request.scheme == 'https' works.
     # SESSION_COOKIE_SECURE marks the cookie with the Secure flag so the
@@ -924,6 +925,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     from ..reprise.publishing import ReprisePublisher
     from ..reprise.service import RepriseService, SettingsRegistry, set_service
     from ..reprise.store import RepriseStore
+    from .routes.api_app import create_app_blueprint
     from .routes.api_reprise import create_reprise_blueprint
     from .routes.api_reprise_notify import create_notify_blueprint
 
@@ -947,141 +949,38 @@ def create_app(config_dir: str | None = None) -> Flask:
     app.extensions["reprise"] = reprise_service
     app.register_blueprint(create_reprise_blueprint(reprise_service))
     app.register_blueprint(create_notify_blueprint(reprise_service))
+    app.register_blueprint(create_app_blueprint(reprise_service))
     _resume_reprise_after_restart(reprise_service)
-
-    @app.context_processor
-    def _inject_navbar_version() -> dict:
-        from .routes.api_system import navbar_version_info
-
-        return {"navbar_version": navbar_version_info()}
 
     _load_history_from_disk()
 
     _install_csrf_protection(app)
-    install_auth_hooks(app)
 
     # Initialize rate limiter with app
     limiter.init_app(app)
 
-    # Custom 429 handler — for the login page render the template with a
-    # friendly rate-limit banner instead of Flask's default text response.
     @app.errorhandler(429)
-    def _rate_limited(e):
-        from flask import render_template, request
+    def _rate_limited(_error):
+        from flask import jsonify
 
-        if request.endpoint == "main.login":
-            return (
-                render_template("login.html", rate_limited=True),
-                429,
-            )
-        if request.endpoint == "main.first_run":
-            return render_template("welcome.html", rate_limited=True), 429
-        return e, 429
+        return jsonify(error="Too many tries. Wait a minute, then try again."), 429
 
     # Register SocketIO handlers
     register_socketio_handlers(socketio)
 
-    # Setup redirect middleware - redirect to setup wizard if not configured
     @app.before_request
     def check_setup():
-        """Redirect to setup wizard if not configured."""
-        from flask import redirect, request, url_for
+        """Reprise's own API has nothing to say before the first Plex server is connected."""
+        from flask import jsonify, request
 
-        from .auth import is_authenticated
         from .settings_manager import get_settings_manager
 
-        # Skip for static files, API, login, setup, and logout
-        exempt_endpoints = [
-            "static",
-            "main.login",
-            "main.first_run",
-            "main.logout",
-            "main.setup_wizard",
-            # Home sends a new install to the setup guide first, and to the wizard when the guide is skipped.
-            "main.index",
-            # The setup guide is where a new install is sent first, before any server is connected.
-            "main.setup_guide_page",
-            "reprise_api.setup_guide",
-            # The sidebar's Plex-safety chip asks this on every page, the guide included.
-            "reprise_api.settings",
-            # Auth endpoints (the tour's state is saved the same way before and after the setup wizard)
-            "api.auth_status",
-            "api.api_login",
-            "api.api_logout",
-            "api.get_onboarding",
-            "api.set_onboarding",
-            "api.health_check",
-            # Setup wizard endpoints
-            "api.get_setup_status",
-            "api.get_setup_state",
-            "api.save_setup_state",
-            "api.complete_setup",
-            "api.validate_paths",
-            # Skip-setup is the wizard's escape hatch — has to work for
-            # both unauthed (typical fresh install) AND authed users
-            # (e.g. multi-vendor pivot from a half-completed wizard).
-            # Without this exemption an authed user POST'ing /api/setup/skip
-            # gets 302'd back to /setup before the route runs, so setup
-            # never gets marked complete and the user appears stuck.
-            "api.skip_setup",
-            # Plex OAuth + server discovery (needed during setup)
-            "api.create_plex_pin",
-            "api.check_plex_pin",
-            "api.get_plex_servers",
-            "api.get_plex_libraries",
-            "api.test_plex_connection",
-            # Multi-media-server registry endpoints used by the Add Server
-            # wizard before setup is complete. Without these, the
-            # before_request middleware 302s the JS-side fetch back to
-            # /setup, the frontend follows the redirect, gets HTML, fails
-            # to JSON-parse and surfaces a misleading "Authentication
-            # failed (HTTP 200)" / "Connection failed" message instead of
-            # the real backend reason.
-            "api.list_servers",
-            "api.get_server",
-            "api.create_server",
-            "api.test_server_connection",
-            "api.refresh_server_libraries",
-            # Vendor auth-flow helpers (Emby/Jellyfin password exchange,
-            # Jellyfin Quick Connect ceremony) — same exemption rationale.
-            "api.emby_password_auth",
-            "api.jellyfin_password_auth",
-            "api.jellyfin_quick_connect_initiate",
-            "api.jellyfin_quick_connect_poll",
-            "api.jellyfin_quick_connect_exchange",
-            # Settings (read/write during setup)
-            "api.get_settings",
-            "api.save_settings",
-            # System status (GPU detection during setup)
-            "api.get_system_status",
-            # Webhooks work pre-setup (return "disabled" gracefully)
-            "webhooks_bp.radarr_webhook",
-            "webhooks_bp.sonarr_webhook",
-        ]
-
-        # Only exempt specific setup-related API endpoints, not all api.*
-        if request.endpoint and (request.endpoint in exempt_endpoints):
+        if not request.path.startswith(("/api/reprise/", "/api/v1/")):
             return None
-
-        # Skip static files
-        if request.endpoint == "static" or request.path.startswith("/static"):
+        settings = get_settings_manager()
+        if settings.is_setup_complete() or settings.is_configured():
             return None
-
-        # Check if setup is needed
-        try:
-            settings = get_settings_manager()
-            if not settings.is_setup_complete() and not settings.is_configured():
-                if request.path.startswith(("/api/reprise/", "/api/v1/")):
-                    from flask import jsonify
-
-                    return jsonify(error="setup_required"), 503
-                # Not configured and setup not complete - redirect to setup
-                if request.endpoint not in ["main.login", "main.setup_wizard"] and is_authenticated():
-                    return redirect(url_for("main.setup_wizard"))
-        except Exception as e:
-            logger.debug("Setup check error: {}", e)
-
-        return None
+        return jsonify(error="setup_required", message="Reprise is not connected to Plex yet."), 503
 
     @app.after_request
     def set_security_headers(response):

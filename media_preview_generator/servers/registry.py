@@ -62,7 +62,7 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         except Exception as exc:
             logger.warning(
                 "Library configuration is invalid and will be ignored: {}. "
-                "Open Settings → Media Servers and re-add or fix this library entry. "
+                "Open Settings, Servers and sources and re-add or fix this library entry. "
                 "Raw entry: {!r}",
                 exc,
                 raw,
@@ -159,7 +159,7 @@ class ServerRegistry:
             except Exception as exc:
                 logger.warning(
                     "Skipping a media server because its configuration is invalid: {}. "
-                    "Open Settings → Media Servers, remove or fix this entry, then restart.",
+                    "Open Settings, Servers and sources, remove or fix this entry, then restart.",
                     exc,
                 )
                 continue
@@ -170,7 +170,7 @@ class ServerRegistry:
             except Exception as exc:
                 logger.warning(
                     "Skipping media server {!r} (id={}) — could not initialise: {}. "
-                    "Verify the server URL, credentials, and type in Settings → Media Servers.",
+                    "Verify the server URL, credentials, and type in Settings, Servers and sources.",
                     cfg.name or "(no name)",
                     cfg.id,
                     exc,

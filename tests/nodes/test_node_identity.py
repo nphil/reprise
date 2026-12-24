@@ -256,7 +256,7 @@ class TestKeyNotice:
 
         notices = [m for m in warnings_seen if me.key in m]
         assert len(notices) == 1
-        assert "Add node" in notices[0] and "NODE_KEY" in notices[0]
+        assert "Settings, Helper machines, Add a machine" in notices[0] and "NODE_KEY" in notices[0]
 
     def test_no_notice_when_the_key_comes_from_env(self, tmp_path, monkeypatch, warnings_seen):
         monkeypatch.setenv("NODE_KEY", "mine-0123456789abcdef")

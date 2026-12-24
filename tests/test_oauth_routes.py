@@ -62,7 +62,7 @@ class TestSettingsAPIRoutes:
         # - thumbnail_interval default is 10s -- the BIF/Plex community
         #   convention and the value every other site in the codebase
         #   converged on after #238 (settings_manager.py,
-        #   config/__init__.py, settings.html, docs/reference.md)
+        #   config/__init__.py)
         assert data["plex_url"] == ""
         assert data["gpu_threads"] == 0
         assert data["thumbnail_interval"] == 10
@@ -257,19 +257,8 @@ class TestPlexServerRoutes:
         assert body["libraries"] == []
         assert "Plex" in body["error"]
 
-    def test_check_pin_returns_auth_token(self, client, auth_headers, monkeypatch):
-        """check_plex_pin must return the auth_token to the client.
-
-        Regression test: the multi-server "Add Plex Server" wizard captures
-        the token from this response to populate the per-server entry's
-        auth.token field on save. Without it, the saved Plex server has
-        ``auth.token=null`` and fails to authenticate on every subsequent
-        connection attempt.
-
-        The legacy single-Plex setup.html flow also benefits — it ignores
-        the token client-side but the saved settings.plex_token is still
-        set server-side, so back-compat is preserved.
-        """
+    def test_check_pin_keeps_the_token_on_the_server(self, client, auth_headers, monkeypatch):
+        """The page is told that the sign-in worked, never the token: nothing in the browser needs it."""
         from unittest.mock import MagicMock
 
         # Stub the upstream plex.tv /api/v2/pins/<id> call.
@@ -291,10 +280,13 @@ class TestPlexServerRoutes:
         assert response.status_code == 200
         data = json.loads(response.data)
         assert data["authenticated"] is True
-        assert data["auth_token"] == "secret-plex-token-from-plextv"
+        assert "secret-plex-token-from-plextv" not in response.get_data(as_text=True)
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-    def test_check_pin_pending_returns_null_auth_token(self, client, auth_headers, monkeypatch):
-        """When plex.tv hasn't authenticated the PIN yet, auth_token is None."""
+        assert get_settings_manager().plex_token == "secret-plex-token-from-plextv"
+
+    def test_check_pin_pending_is_not_signed_in(self, client, auth_headers, monkeypatch):
+        """plex.tv hasn't seen the owner yet."""
         from unittest.mock import MagicMock
 
         mock_response = MagicMock()
@@ -315,7 +307,6 @@ class TestPlexServerRoutes:
         assert response.status_code == 200
         data = json.loads(response.data)
         assert data["authenticated"] is False
-        assert data["auth_token"] is None
 
 
 class TestAuthRequired:

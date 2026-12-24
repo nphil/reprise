@@ -263,30 +263,6 @@ paths:
         '410': {description: "Expired or already used; body {ok: false, message}"}
         '429': {description: Too many requests (30 per minute)}
         '503': {description: Automatic mode is not running}
-  /api/reprise/setup-guide:
-    get:
-      summary: Read the setup guide's seven steps and what is done (no Plex call, nothing written)
-      security: [{owner: []}]
-      responses:
-        '200':
-          description: "The owner's choice, whether the home page should open the guide, and the seven steps in order"
-          content: {application/json: {schema: {$ref: '#/components/schemas/SetupGuide'}}}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
-    post:
-      summary: Save that the owner skipped the setup guide (dismissed) or finished it (completed)
-      security: [{owner: []}]
-      requestBody:
-        required: true
-        content: {application/json: {schema: {type: object, additionalProperties: false, required: [state], properties: {state: {type: string, enum: [dismissed, completed]}}}}}
-      responses:
-        '200':
-          description: The saved state
-          content: {application/json: {schema: {type: object, required: [state], properties: {state: {type: string, enum: [dismissed, completed]}}}}}
-        '400': {$ref: '#/components/responses/BadRequest'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
-        '500': {description: "The owner account file cannot be written; the body is {error: <plain sentence>}"}
   /api/reprise/jobs:
     get:
       summary: List Reprise jobs

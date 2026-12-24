@@ -192,7 +192,9 @@ def _no_address(record: dict) -> tuple[Any, int] | None:
     """A 400 for a node saved with no address (written by hand), which can't be asked anything; None when it has one."""
     if record.get("url"):
         return None
-    return jsonify({"error": f"{record.get('name') or 'This node'} has no address. Enter it on the Nodes page."}), 400
+    return jsonify(
+        {"error": f"{record.get('name') or 'This node'} has no address. Enter it in Settings, Helper machines."}
+    ), 400
 
 
 def _same_address(url: str, record: dict) -> bool:
@@ -503,7 +505,11 @@ def _already_added(twin: dict) -> tuple[Any, int]:
 @api_token_required
 def create_node():
     """Add a node. 409 when the node answering at that address is already added."""
-    data = _json_body()
+    return add_node(_json_body())
+
+
+def add_node(data):
+    """Check and save one new node; the answer and its status."""
     sm = get_settings_manager()
     record, err = validate_node({**data, "node_uid": None}, existing=None, others=sm.nodes)
     if record is None:

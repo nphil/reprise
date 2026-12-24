@@ -87,7 +87,7 @@ def test_a_file_that_changed_after_the_decision_is_not_written(lab):  # noqa: F8
         lab.publisher.apply(prepared["id"], "owner")
     with pytest.raises(PublicationConflict):
         lab.publisher.prepare(ep.vid, lab.revision(ep), ep.identity, "owner")
-    with pytest.raises(ValueError, match="unavailable or stale"):
+    with pytest.raises(ValueError, match="This file has changed since Reprise last read it"):
         give(lab, ep, lab.revision(ep), start_ms=7_000, end_ms=30_000)
     assert lab.rows() == before
 

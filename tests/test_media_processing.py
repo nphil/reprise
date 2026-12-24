@@ -2082,9 +2082,7 @@ class TestProactiveDVSkip:
                 "set NVIDIA_DRIVER_CAPABILITIES",
                 id="node-caps-all",
             ),
-            pytest.param(
-                False, "all", "See the dashboard notification centre", "NVIDIA_DRIVER_CAPABILITIES", id="app-caps-all"
-            ),
+            pytest.param(False, "all", "See Settings, Expert, Log", "NVIDIA_DRIVER_CAPABILITIES", id="app-caps-all"),
         ],
     )
     @patch("media_preview_generator.processing.generator.MediaInfo")

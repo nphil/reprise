@@ -143,7 +143,7 @@ def _disabled_response(target: dict, *, include_readiness_envelope: bool = False
     frontend's pre-gate still gets a non-blank panel.
     """
     name = str(target.get("name") or "").strip() or "This server"
-    msg = f"{name} is disabled. Re-enable it on the Servers page to run checks."
+    msg = f"{name} is disabled. Re-enable it on Settings, Servers and sources to run checks."
     body: dict[str, Any] = {
         "ok": False,
         "disabled": True,
@@ -207,7 +207,7 @@ def _probe_for_identity(entry: dict) -> str | None:
         logger.info(
             "Could not auto-discover the server identity for {} — connection probe failed ({}: {}). "
             "Webhooks for this server will rely on the vendor-type fallback. "
-            "Verify the URL + credentials in Settings → Media Servers if this matters for your setup.",
+            "Verify the URL + credentials in Settings, Servers and sources if this matters for your setup.",
             cfg.name or cfg.id,
             type(exc).__name__,
             exc,
@@ -534,7 +534,9 @@ def _validate_server_payload(
         else:
             loudness_block = default_server_loudness()
 
-    err = _validate_path_mappings(path_mappings or [])
+    # Like the Plex folder below: a saved folder that is away for a moment must not refuse every other change.
+    unchanged = is_update and path_mappings == base.get("path_mappings", [])
+    err = "" if unchanged else _validate_path_mappings(path_mappings or [])
     if err:
         return None, err
     err = _validate_exclude_paths(exclude_paths or [])
@@ -602,7 +604,7 @@ def list_servers() -> Any:
 
     Returns the persisted ``media_servers`` array verbatim except that
     auth credentials are masked. The UI uses this to render the per-server
-    cards on the Servers page; the legacy Settings page still reads the
+    cards on Settings, Servers and sources; the legacy Settings page still reads the
     flat ``plex_*`` keys derived from ``media_servers[0]`` for back-compat.
     """
     settings = get_settings_manager()
@@ -611,7 +613,7 @@ def list_servers() -> Any:
         logger.warning(
             "The 'media_servers' entry in settings.json isn't in the expected format "
             "(should be a list of servers, found a single value of type {!r}). "
-            "Treating it as empty — your previously-added servers will not appear on the Servers page "
+            "Treating it as empty — your previously-added servers will not appear on Settings, Servers and sources "
             "until the setting is fixed. Easiest fix: re-add the servers via the UI; "
             "advanced fix: edit settings.json so 'media_servers' is a JSON array and restart the app.",
             type(raw_servers).__name__,
@@ -628,7 +630,7 @@ def list_servers() -> Any:
             logger.warning(
                 "Hiding one configured media server because its type isn't recognised ({}). "
                 "Other configured servers still appear normally. "
-                "Open Settings → Media Servers and either correct the type "
+                "Open Settings, Servers and sources and either correct the type "
                 "(must be one of: plex, emby, jellyfin) or delete the entry.",
                 exc,
             )
@@ -747,7 +749,7 @@ def refresh_server_libraries(server_id: str):
         logger.warning(
             "Refresh Libraries: could not build a client for media server {!r} ({}: {}). "
             "Other servers still refresh normally. "
-            "Verify the URL, type, and credentials in Settings → Media Servers; "
+            "Verify the URL, type, and credentials in Settings, Servers and sources; "
             "use 'Test Connection' there to confirm the server is reachable.",
             target_cfg.name or server_id,
             type(exc).__name__,
@@ -763,9 +765,9 @@ def refresh_server_libraries(server_id: str):
         logger.warning(
             "Refresh Libraries: media server {!r} returned an error when asked for its library list "
             "({}: {}). The cached library list isn't being updated this time — the existing list "
-            "stays in place, so jobs and the Servers page keep working. "
+            "stays in place, so jobs and Settings, Servers and sources keep working. "
             "Verify the server is reachable and credentials haven't expired; "
-            "use 'Test Connection' under Settings → Media Servers to confirm.",
+            "use 'Test Connection' under Settings, Servers and sources to confirm.",
             target_cfg.name or server_id,
             type(exc).__name__,
             exc,
@@ -824,6 +826,41 @@ def refresh_server_libraries(server_id: str):
 # ---------------------------------------------------------------------------
 
 
+def add_server(payload: dict) -> tuple[dict | None, str, int]:
+    """Check and save one new server entry: ``(entry, "", 201)``, or ``(None, why not, status)``."""
+    entry, error = _validate_server_payload(payload, is_update=False)
+    if entry is None:
+        return None, error, 400
+
+    # Generate id when the client didn't supply one (typical), or keep
+    # the supplied id (useful for migrations / scripted deploys) provided
+    # it doesn't collide.
+    if not entry["id"]:
+        entry["id"] = uuid.uuid4().hex
+    if _find_server(entry["id"]) is not None:
+        return None, f"server id {entry['id']!r} already exists", 409
+
+    # Best-effort: probe the new server so the webhook router can match
+    # inbound vendor payloads by identity. Skipped silently when the
+    # client supplied an explicit identity or the probe fails.
+    if not entry.get("server_identity"):
+        identity = _probe_for_identity(entry)
+        if identity:
+            entry["server_identity"] = identity
+
+    with get_settings_manager().locked():
+        servers = _get_media_servers()
+        if any(isinstance(s, dict) and s.get("id") == entry["id"] for s in servers):
+            return None, f"server id {entry['id']!r} already exists", 409
+        error = chosen_node_error(entry.get("markers"), None)
+        if error:
+            return None, error, 400
+        servers.append(entry)
+        _save_media_servers(servers)
+    logger.info("Added media server {!r} (id={})", entry["name"], entry["id"])
+    return entry, "", 201
+
+
 @api.route("/servers", methods=["POST"])
 @setup_or_auth_required
 def create_server():
@@ -840,38 +877,9 @@ def create_server():
     the wizard typically calls first. Saving an unreachable server is
     deliberately allowed so users can prepare config offline.
     """
-    payload = request.get_json(silent=True) or {}
-    entry, error = _validate_server_payload(payload, is_update=False)
+    entry, error, status = add_server(request.get_json(silent=True) or {})
     if entry is None:
-        return jsonify({"error": error}), 400
-
-    # Generate id when the client didn't supply one (typical), or keep
-    # the supplied id (useful for migrations / scripted deploys) provided
-    # it doesn't collide.
-    if not entry["id"]:
-        entry["id"] = uuid.uuid4().hex
-    if _find_server(entry["id"]) is not None:
-        return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
-
-    # Best-effort: probe the new server so the webhook router can match
-    # inbound vendor payloads by identity. Skipped silently when the
-    # client supplied an explicit identity or the probe fails.
-    if not entry.get("server_identity"):
-        identity = _probe_for_identity(entry)
-        if identity:
-            entry["server_identity"] = identity
-
-    with get_settings_manager().locked():
-        servers = _get_media_servers()
-        if any(isinstance(s, dict) and s.get("id") == entry["id"] for s in servers):
-            return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
-        error = chosen_node_error(entry.get("markers"), None)
-        if error:
-            return jsonify({"error": error}), 400
-        servers.append(entry)
-        _save_media_servers(servers)
-    logger.info("Added media server {!r} (id={})", entry["name"], entry["id"])
-
+        return jsonify({"error": error}), status
     return (
         jsonify(
             {
@@ -884,25 +892,20 @@ def create_server():
     )
 
 
-@api.route("/servers/<server_id>", methods=["PUT", "PATCH"])
-@setup_or_auth_required
-def update_server(server_id: str):
-    """Update fields on an existing server.
+def change_server(server_id: str, payload) -> tuple[dict | None, str, int]:
+    """Change what ``payload`` names on one saved server: ``(entry, "", 200)``, or ``(None, why not, status)``.
 
-    Both PUT and PATCH accept a partial body — fields the client
-    omits keep their current value. Auth fields are merged: any
-    secret coming back as ``"***REDACTED***"`` is treated as
-    "leave alone" so the UI can safely send back the form payload
-    after a redacted GET.
+    ``payload`` is that change, or a function that makes it from the saved entry without altering it: for one item of a
+    list or block (one library, one switch of the output), so it is made again from the newest entry under the settings
+    lock and two changes made at once both stick.
     """
-    payload = request.get_json(silent=True) or {}
-
+    build = payload if callable(payload) else lambda _saved: payload
     entry = _find_server(server_id)
     if entry is None:
-        return jsonify({"error": f"server {server_id!r} not found"}), 404
-    updated, error = _validate_server_payload(payload, is_update=True, existing=entry)
+        return None, f"server {server_id!r} not found", 404
+    updated, error = _validate_server_payload(build(entry), is_update=True, existing=entry)
     if updated is None:
-        return jsonify({"error": error}), 400
+        return None, error, 400
     updated["id"] = server_id  # never let id be changed via update
 
     # Re-probe identity when URL or auth changed; otherwise keep the existing identity so we don't lose it if the
@@ -916,21 +919,38 @@ def update_server(server_id: str):
         servers = _get_media_servers()
         index = next((i for i, s in enumerate(servers) if isinstance(s, dict) and s.get("id") == server_id), None)
         if index is None:
-            return jsonify({"error": f"server {server_id!r} not found"}), 404
+            return None, f"server {server_id!r} not found", 404
         if servers[index] != entry:
             # Edited while we were probing: apply this payload on top of the current entry instead.
-            updated, error = _validate_server_payload(payload, is_update=True, existing=servers[index])
+            updated, error = _validate_server_payload(build(servers[index]), is_update=True, existing=servers[index])
             if updated is None:
-                return jsonify({"error": error}), 400
+                return None, error, 400
             updated["id"] = server_id
         error = chosen_node_error(updated.get("markers"), servers[index].get("markers"))
         if error:
-            return jsonify({"error": error}), 400
+            return None, error, 400
         if fresh_identity:
             updated["server_identity"] = fresh_identity
         servers[index] = updated
         _save_media_servers(servers)
     logger.info("Updated media server {!r} (id={})", updated["name"], server_id)
+    return updated, "", 200
+
+
+@api.route("/servers/<server_id>", methods=["PUT", "PATCH"])
+@setup_or_auth_required
+def update_server(server_id: str):
+    """Update fields on an existing server.
+
+    Both PUT and PATCH accept a partial body — fields the client
+    omits keep their current value. Auth fields are merged: any
+    secret coming back as ``"***REDACTED***"`` is treated as
+    "leave alone" so the UI can safely send back the form payload
+    after a redacted GET.
+    """
+    updated, error, status = change_server(server_id, request.get_json(silent=True) or {})
+    if updated is None:
+        return jsonify({"error": error}), status
     return jsonify(
         {
             **server_config_to_dict(server_config_from_dict(updated)),

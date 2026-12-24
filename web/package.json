@@ -1,0 +1,19 @@
+{
+  "name": "reprise-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "build": "vite build",
+    "layout": "node check/layout.mjs",
+    "mock": "node mock/server.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "@types/node": "22.20.1",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "typescript": "5.9.3",
+    "vite": "8.4.5"
+  }
+}

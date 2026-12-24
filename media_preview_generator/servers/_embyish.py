@@ -613,7 +613,7 @@ class EmbyApiClient(MediaServer):
             logger.warning(
                 "Could not fetch the library list from {} server {!r}: {}. "
                 "Verify the server is running and your access token / API key in "
-                "Settings → Media Servers is still valid.",
+                "Settings, Servers and sources is still valid.",
                 self.vendor_name,
                 self.name,
                 exc,

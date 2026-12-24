@@ -176,14 +176,15 @@ class TestLoggingConfig:
         assert mock_logger.add.call_count == 1
 
     @pytest.mark.parametrize(
-        ("mode", "where"), [("", "the live web log viewer"), ("node", "this node's Log tab on the app's Nodes page")]
+        ("mode", "where"),
+        [("", "the live web log viewer"), ("node", "this node's Log tab under Helper machines in the app")],
     )
     @patch("media_preview_generator.logging_config.os.makedirs", side_effect=PermissionError)
     @patch("media_preview_generator.logging_config.logger")
     def test_a_log_folder_it_cant_make_names_the_log_still_shown(
         self, mock_logger, mock_makedirs, monkeypatch, mode, where
     ):
-        # A node has no web log viewer: its lines are read on the app's Nodes page.
+        # A node has no web log viewer: its lines are read under Helper machines in the app.
         monkeypatch.setenv("MODE", mode)
 
         setup_logging()

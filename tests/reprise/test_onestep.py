@@ -2,6 +2,7 @@
 
 # ruff: noqa: F811 - the fixtures are imported from the approvals tests
 
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -250,6 +251,216 @@ def test_an_answer_that_changed_since_it_was_read_is_refused(client, lab, held):
     assert times(lab) == [(5_000, 20_000)]
 
 
+def test_a_change_is_made_on_top_of_the_answer_it_names_or_not_at_all(client, lab, held):
+    ep = lab.episode(1)
+
+    def shown(kind):
+        return onestep.seen(lab.service, ep.vid, kind)
+
+    empty = shown("intro")
+    first = intro(client, ep, seen=empty).get_json()
+    assert first["seen"] == shown("intro") != empty
+
+    assert intro(client, ep, 5_000, 20_500, seen=empty).status_code == 409  # half a second is another answer too
+    assert post(client, ep, none=True, seen=empty).status_code == 409
+    assert times(lab) == [(5_000, 20_000)]
+
+    # the credits are an answer of their own
+    assert post(client, ep, "credits", start_ms=70_000, end_ms=DURATION, seen=shown("credits")).status_code == 200
+    again = intro(client, ep, 5_000, 20_500, seen=first["seen"])
+    assert again.status_code == 200 and times(lab) == [(5_000, 20_500)]
+    back = take_back(client, again).get_json()
+    assert back["seen"] == first["seen"] == shown("intro")
+
+
+def test_of_changes_at_the_same_moment_one_counts_and_the_others_are_told(client, lab, held):
+    first = analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, HIGH))
+    copies = [first.vid, lab.copy_of(first).vid]
+    shown = {v: onestep.seen(lab.service, v, "intro") for v in copies}
+
+    def answer(n):
+        version_id = copies[n % 2]
+        try:
+            if n % 3 == 0:
+                onestep.remove_skip(lab.service, version_id, "intro", on_top_of=shown[version_id])
+            else:
+                onestep.set_skip(lab.service, version_id, "intro", 1_000 * n, 30_000, on_top_of=shown[version_id])
+        except onestep.Refused as refused:
+            return refused.code
+        return n
+
+    with ThreadPoolExecutor(8) as pool:
+        answers = list(pool.map(answer, range(8)))
+
+    (kept,) = [a for a in answers if a != "changed"]
+    spans = [] if kept % 3 == 0 else [(1_000 * kept, 30_000)]
+    for version_id in copies:
+        stored = lab.store.get_result(version_id)
+        assert [(r.start_ms, r.end_ms) for r in stored.ranges if r.review_status == "approved"] == spans
+        assert ("intro" in lab.store.no_skip([version_id]).get(version_id, {})) == (not spans)
+
+
+def test_a_send_that_fails_leaves_the_answer_given_meanwhile_alone(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    intro(client, ep)
+    send = onestep._send_one
+
+    def refused(*_args, **_kwargs):
+        monkeypatch.setattr(onestep, "_send_one", send)
+        onestep.set_skip(lab.service, ep.vid, "intro", 7_000, 23_000)  # on another page, while this one is sent
+        return "failed", "Plex no longer has this file."
+
+    monkeypatch.setattr(onestep, "_send_one", refused)
+    older = intro(client, ep, 6_000, 22_000)
+
+    assert (older.status_code, older.get_json()["error"]) == (409, "changed")
+    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, ep)] == [(7_000, 23_000)]
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(7_000, 23_000)]
+
+
+def test_a_send_refused_only_because_the_other_skip_was_set_meanwhile_is_made_again(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    prepare = lab.publisher.prepare
+
+    def overtaken(*args, **kwargs):
+        change = prepare(*args, **kwargs)
+        monkeypatch.setattr(lab.publisher, "prepare", prepare)
+        onestep.set_skip(lab.service, ep.vid, "credits", 70_000, DURATION)
+        return change
+
+    monkeypatch.setattr(lab.publisher, "prepare", overtaken)
+
+    assert intro(client, ep).get_json()["state"] == "in_plex"
+    assert times(lab) == [(5_000, 20_000)] and len(times(lab, "credits")) == 1
+    assert onestep.pending(lab.service) == []
+
+
+def test_an_older_no_intro_does_not_take_out_the_skip_set_after_it(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    push = onestep._push
+
+    def late(*args):
+        monkeypatch.setattr(onestep, "_push", push)
+        intro_now = onestep.set_skip(lab.service, ep.vid, "intro", 6_000, 21_000)
+        assert intro_now["state"] == "in_plex"
+        return push(*args)
+
+    monkeypatch.setattr(onestep, "_push", late)
+
+    assert post(client, ep, none=True).status_code == 409
+    assert times(lab) == [(6_000, 21_000)] and lab.store.no_skip([ep.vid]) == {}
+
+
+def test_a_no_intro_overtaken_at_the_last_moment_leaves_plex_alone(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    intro(client, ep)
+    send = onestep._send_one
+
+    def overtaken(*args, **kwargs):
+        monkeypatch.setattr(onestep, "_send_one", send)
+        onestep.set_skip(lab.service, ep.vid, "intro", 6_000, 21_000)
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(onestep, "_send_one", overtaken)
+
+    assert post(client, ep, none=True).status_code == 409
+    assert times(lab) == [(5_000, 20_000)] and lab.store.no_skip([ep.vid]) == {}
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(6_000, 21_000)]
+
+
+def test_every_copy_takes_an_answer_or_none_does(client, lab, held):
+    long = lab.episode(1)
+    short = lab.copy_of(long, duration=DURATION - 5_000)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    assert (
+        post(client, long, "credits", start_ms=60_000, end_ms=DURATION - 5_000, scene_follows=True).status_code == 200
+    )
+    before = onestep.seen(lab.service, long.vid, "credits")
+
+    refused = post(client, long, "credits", start_ms=70_000, end_ms=DURATION)
+
+    assert refused.status_code == 422 and "another version" in refused.get_json()["message"]
+    assert onestep.seen(lab.service, short.vid, "credits") == before
+    for copy in (long, short):
+        assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, copy)] == [(60_000, DURATION - 5_000)]
+
+
+def test_what_he_said_about_another_copy_is_shown_and_not_replaced_unseen(client, lab, held):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    intro(client, ep)
+    later = lab.copy_of(ep)  # added to Plex after he answered
+    shown = screens.episode(lab.service, later.vid)
+    (skip,) = [s for s in shown["skips"] if s["kind"] == "intro"]
+    assert (skip["start_ms"], skip["end_ms"], skip["state"]) == (5_000, 20_000, "waiting")
+
+    intro(client, ep, 6_000, 21_000)
+
+    assert intro(client, later, 7_000, 22_000, seen=shown["seen"]["intro"]).status_code == 409
+
+
+def test_a_page_never_reads_a_change_half_made(client, lab, held, monkeypatch):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    post(client, ep, none=True)  # still to be taken out of Plex when he sets one after all
+    record, reads = onestep._record, []
+    with ThreadPoolExecutor(1) as another:
+
+        def between(*args, **kwargs):
+            reads.append(another.submit(screens.episode, lab.service, ep.vid))
+            with pytest.raises(TimeoutError):
+                reads[0].result(timeout=0.3)
+            return record(*args, **kwargs)
+
+        monkeypatch.setattr(onestep, "_record", between)
+        intro(client, ep)
+        page = reads[0].result()
+
+    assert [(s["start_ms"], s["end_ms"]) for s in page["skips"] if s["kind"] == "intro"] == [(5_000, 20_000)]
+    assert page["seen"]["intro"] == onestep.seen(lab.service, ep.vid, "intro")
+
+
+def test_what_plex_said_while_the_episode_was_changed_is_not_shown(client, lab, held, monkeypatch):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+    intro(client, ep)
+    asked = []
+
+    def plex(_service, _asked):
+        asked.append(1)
+        start = 5_000
+        if len(asked) == 1:  # on another page, both while this one waits for Plex
+            take_back(client, intro(client, ep, 8_000, 23_000))
+            start = 8_000
+        return {ep.vid: [{"kind": "intro", "start_ms": start, "end_ms": start + 15_000}]}, {}, set()
+
+    monkeypatch.setattr(approvals, "_plex_view", plex)
+
+    page = screens.episode(lab.service, ep.vid)
+
+    assert [(s["start_ms"], s["end_ms"]) for s in page["skips"] if s["kind"] == "intro"] == [(5_000, 20_000)]
+    assert len(asked) == 2 and page["seen"]["intro"] == onestep.seen(lab.service, ep.vid, "intro")
+
+
+def test_a_removal_settled_late_does_not_say_none_over_a_newer_skip(client, lab, held):
+    ep = lab.episode(1)
+    intro(client, ep)
+    post(client, ep, none=True)
+    removal = lab.store.no_skip([ep.vid])[ep.vid]["intro"]["change_id"]
+    intro(client, ep, 6_000, 21_000)
+
+    lab.publisher.sync_no_skip(removal)
+
+    assert lab.store.no_skip([ep.vid]) == {}
+
+
 @pytest.mark.parametrize(
     ("body", "status"),
     [
@@ -285,7 +496,7 @@ def test_a_change_a_restart_cut_off_while_writing_is_sent_again(client, lab, hel
     ep = lab.episode(1)
     execute = lab.publisher._execute
 
-    def killed(change_id, actor, *, undo):
+    def killed(change_id, actor, **_):
         lab.publisher._intent(change_id, "prepared", "applying", actor)
         raise SystemExit
 

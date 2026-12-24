@@ -1042,7 +1042,7 @@ def media_search() -> Any:
         except Exception as exc:
             logger.warning(
                 "Media search on server {!r} failed ({}: {}). Other servers still return results; "
-                "verify this server's URL/credentials under Settings → Media Servers.",
+                "verify this server's URL/credentials under Settings, Servers and sources.",
                 cfg.name,
                 type(exc).__name__,
                 exc,
@@ -1275,7 +1275,7 @@ def fire_webhook_now(job_id):
 
     Per-job equivalent of the legacy
     ``/api/webhooks/pending/<debounce_key>/fire-now`` endpoint. The row
-    on the dashboard knows the ``job_id`` but not the in-memory
+    in Activity knows the ``job_id`` but not the in-memory
     ``debounce_key`` (which is a server+source composite), so this
     route does the lookup and delegates to the shared helper. Keeps
     the older debounce-key route working for any external callers.

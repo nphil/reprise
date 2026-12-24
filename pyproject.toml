@@ -70,15 +70,7 @@ test = [
     "pytest-xdist>=3.0.0",
     "pytest-timeout>=2.3.0",
     "pytest-playwright>=0.4.0",
-    # Shard the e2e suite across multiple GH Actions jobs. Each
-    # shard runs an independent ubuntu-latest runner = fresh
-    # Chromium, fresh memory budget, so no cross-test state
-    # accumulation can trigger the known Playwright-on-small-CI
-    # Chromium crash pattern (playwright#34075). 4-shard split
-    # gives ~100-107 tests/shard (411 ÷ 4, measured 103/107/100/101);
-    # the suite has outgrown the empirical ~30-test threshold the
-    # split was sized for, so the fresh runner per shard — not the
-    # shard size — is what bounds memory accumulation now.
+    # Splits the unit suite over three CI jobs.
     "pytest-shard>=0.1.2",
     "playwright>=1.40.0",
     # vcrpy + pytest-recording for vendor-API contract cassettes.
@@ -91,9 +83,7 @@ test = [
     "vcrpy>=6.0.0",
     # tests/markers/credits/rapidocr_reference.py: the verbatim rapidocr post-processing uses shapely.
     "shapely==2.1.2",
-    # tests/test_docs_site.py builds the Jekyll site (docs/) through tests/docs_toolchain.py and
-    # shares one build across xdist workers with a file lock; the llms-full generator reads YAML.
-    "filelock>=3.12",
+    # tests/test_install_templates.py reads the Unraid and Compose templates.
     "pyyaml>=6.0",
 ]
 dev = [

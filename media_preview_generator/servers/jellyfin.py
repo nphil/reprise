@@ -1841,7 +1841,7 @@ class JellyfinServer(EmbyApiClient):
         plugin_ok = plugin_installed or not plugin_required
         if plugin_installed:
             # With Intro & Credits on the plugin is required either way, so the passing row is a passing
-            # REQUIRED row rather than an info row servers.js would drop from the card entirely.
+            # REQUIRED row rather than an info row a card would leave out.
             plugin_severity = "critical" if markers_on else "info"
             plugin_reason = plugin.get("error") or ""
             plugin_current = plugin.get("version") or "installed"

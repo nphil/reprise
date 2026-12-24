@@ -26,7 +26,6 @@ _API_TIMEOUT = 60
 class TestPauseResumeScan:
     def test_pause_endpoint_flips_state_endpoint_returns_paused_true(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """POST /api/processing/pause -> GET /api/processing/state shows paused.
@@ -70,7 +69,6 @@ class TestPauseResumeScan:
 
     def test_resume_endpoint_clears_paused_state(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """Pause then Resume: state must end at paused=False."""
@@ -102,7 +100,6 @@ class TestPauseResumeScan:
 
     def test_paused_state_blocks_new_jobs_from_starting(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """When paused, a newly-POSTed job should NOT immediately go to RUNNING.

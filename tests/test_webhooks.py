@@ -14,7 +14,7 @@ import pytest
 
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
-from tests.auth_helpers import ensure_owner_account, sign_in
+from tests.auth_helpers import sign_in
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -1209,21 +1209,6 @@ def test_plex_library_new_schedules_all_paths_regardless_of_return_value(
 # ---------------------------------------------------------------------------
 # Page Route Test
 # ---------------------------------------------------------------------------
-
-
-def test_webhooks_page_requires_login(client):
-    """GET /webhooks without session → redirect to login."""
-    ensure_owner_account()
-    resp = client.get("/webhooks")
-    assert resp.status_code == 302
-    assert "/login" in resp.headers.get("Location", "")
-
-
-def test_webhooks_page_redirects_to_automation(authed_client):
-    """GET /webhooks with session → 302 redirect to /automation#webhooks."""
-    resp = authed_client.get("/webhooks", follow_redirects=False)
-    assert resp.status_code == 302
-    assert resp.headers["Location"].endswith("/automation#webhooks")
 
 
 # ---------------------------------------------------------------------------

@@ -312,7 +312,7 @@ def _warn_stop_paused_jobs_left_behind(schedule_id: str, name: str, config: dict
             continue
         logger.warning(
             "Schedule {!r} ({}) no longer runs the kind of job its stop time paused: job {} ({}) stays paused, and no "
-            "later start tick of this schedule will resume it. Resume or cancel it on the dashboard.",
+            "later start tick of this schedule will resume it. Resume or cancel it in Activity.",
             name,
             schedule_id,
             job.id[:8],
@@ -340,7 +340,7 @@ def _warn_paused_jobs_of_deleted_schedule(schedule_id: str, name: str) -> None:
         if job.parent_schedule_id == schedule_id and job.paused and job.status is JobStatus.RUNNING:
             logger.warning(
                 "Schedule {!r} ({}) was deleted while its job {} ({}) is paused; no later start tick of this schedule "
-                "will resume it. Resume or cancel it on the dashboard.",
+                "will resume it. Resume or cancel it in Activity.",
                 name,
                 schedule_id,
                 job.id[:8],

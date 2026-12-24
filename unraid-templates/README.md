@@ -18,7 +18,7 @@ Review only is the default. Your media is shared read-only and no Plex folder is
 2. Open the **Docker** tab, click **Add Container**, and choose **Reprise** in the **Template** box (under **User templates**).
 3. Set **Media** to the folder that holds your videos. Leave everything else as it is.
 4. Click **Apply**. Unraid downloads the pinned image from GitHub Container Registry, creates the container with your settings and starts it.
-5. Click the Reprise icon and choose **WebUI**, or open `http://<your Unraid IP>:8080`. On the first start, create your account, then follow the Setup guide.
+5. Click the Reprise icon and choose **WebUI**, or open `http://<your Unraid IP>:8080`. On the first start, create your account, connect Plex and pick the libraries.
 
 The main README has the full walkthrough: [Install and set up](../README.md#install-and-set-up), [Every setting explained](../README.md#every-setting-explained) and [Share your media folders with Reprise](../README.md#share-your-media-folders-with-reprise).
 

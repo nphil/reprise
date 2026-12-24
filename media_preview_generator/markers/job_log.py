@@ -60,7 +60,7 @@ from .sources.online import is_budget_exhausted
 from .sources.ratelimit import RESET_TIME_LABEL
 from .store import EvidenceRow
 
-# The names the job summary's "Decided by" counts use (web/static/js/app.js MARKER_SOURCE_NAMES), and how a decision
+# The names the job summary's "Decided by" counts use in the saved job, and how a decision
 # names its sources.
 SOURCE_LABELS: dict[Source, str] = {
     Source.CHAPTERS: "chapters",
@@ -138,7 +138,7 @@ _SEPARATOR_RUN_RE = re.compile(r"\s*-(?:\s*-)+\s*")
 _YEAR_RE = re.compile(r"\(((?:19|20)\d\d)\)")
 # A worker's display name without its device ("GPU Worker 2 (Intel UHD 770)" → "GPU Worker 2").
 _DEVICE_RE = re.compile(r"\s*\(([^()]*)\)$")
-# A marker carried over from a replaced file names no source (``carry_over.CARRIED_OVER``; web/static/js/app.js too).
+# A marker carried over from a replaced file names no source (``carry_over.CARRIED_OVER``).
 CARRIED_OVER_LABEL = "the file it replaced"
 
 

@@ -1,21 +1,7 @@
-"""Playwright E2E test configuration and fixtures.
+"""The e2e tests' apps: each a real Reprise in a process of its own, with FFmpeg shimmed and no network it needs.
 
-Two app subprocesses are exposed:
-
-* ``app_url`` — session-scoped, used by every test that needs the app
-  in its "setup complete" state (dashboard, settings, servers, etc.).
-  An autouse fixture for those tests POSTs ``/api/setup/complete`` once.
-  Wizard tests do NOT use this fixture.
-* ``app_url_wizard`` — session-scoped, separate CONFIG_DIR, never
-  marked complete. Used exclusively by ``tests/e2e/test_wizard_*``.
-  Stays at first-run state because every writeable endpoint the
-  wizard hits is mocked client-side via ``page.route()`` — the
-  Python-side ``setup_complete`` flag never flips.
-
-Auth bypass: both subprocesses run with ``WEB_AUTH_TOKEN=e2e-test-token``, which the app carries over as its webhook
-secret on first start, so ``X-Auth-Token: e2e-test-token`` authenticates API calls; each session also makes the owner
-account through the real first-run form and captures the Flask session cookie, replayed into Playwright contexts by the
-``session_cookie`` / ``session_cookie_wizard`` fixtures.
+``WEB_AUTH_TOKEN=e2e-test-token`` becomes the app's webhook secret on first start, so ``X-Auth-Token: e2e-test-token``
+answers for API calls. The page is what ``npm run build`` left in ``web/dist``.
 """
 
 from __future__ import annotations
@@ -28,18 +14,11 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.parse
 import urllib.request
 from collections.abc import Generator
 from pathlib import Path
-from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import BrowserContext, Page, expect
-
-# ---------------------------------------------------------------------------
-# Subprocess plumbing
-# ---------------------------------------------------------------------------
 
 
 def wait_for_port(port: int, timeout: float = 10.0, proc: subprocess.Popen | None = None) -> bool:
@@ -102,13 +81,6 @@ def _start_app(config_dir: str, port: int, extra_env: dict | None = None) -> sub
         "WEB_PORT": str(port),
         "CONFIG_DIR": config_dir,
         "WEB_AUTH_TOKEN": "e2e-test-token",
-        # Activates the ``/api/__test/reset`` endpoint inside the Flask
-        # subprocess. The endpoint is the load-bearing piece that lets
-        # the session-scoped wizard fixture (below) reset all in-memory
-        # + on-disk state between tests without spawning a fresh
-        # Flask subprocess each time. Production builds never set this
-        # env var, so the endpoint module is never imported.
-        "MPG_TEST_RESET": "1",
     }
     if extra_env:
         env.update(extra_env)
@@ -128,12 +100,7 @@ def _start_app(config_dir: str, port: int, extra_env: dict | None = None) -> sub
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
-    # 60s: under -n auto with 24 workers, the OS scheduler can't give
-    # every concurrent Flask boot enough CPU to finish in 30s. Each
-    # boot involves GPU detection + JobManager DB load + APScheduler
-    # SQLite jobstore + SocketIO + module imports — ~2-3s wall idle,
-    # but contention serialises chunks. 60s is enough headroom for
-    # 32 workers concurrently while still failing fast on real bugs.
+    # A boot takes 2-3 s alone; many at once on a busy machine take far longer.
     if not wait_for_port(port, timeout=60, proc=proc):
         proc.kill()
         proc.wait(timeout=5)
@@ -141,303 +108,26 @@ def _start_app(config_dir: str, port: int, extra_env: dict | None = None) -> sub
     return proc
 
 
-@pytest.fixture(scope="session")
-def app_url(tmp_path_factory) -> Generator[str, None, None]:
-    """Main app (used by non-wizard tests)."""
-    config_dir = tmp_path_factory.mktemp("config_main")
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port)
-    try:
-        yield f"http://localhost:{port}"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-
-@pytest.fixture(scope="session")
-def app_url_wizard(tmp_path_factory, worker_id) -> Generator[str, None, None]:
-    """Session-scoped Flask subprocess for wizard tests, per xdist worker.
-
-    Standard pytest-xdist pattern: each worker gets ONE long-lived
-    Flask subprocess that all the worker's wizard tests share.
-    Without xdist, ``worker_id`` is "master"; under xdist it's
-    "gw0", "gw1", ... so concurrent workers don't share state.
-
-    State isolation between tests on the same worker comes from the
-    ``_reset_wizard_state`` autouse fixture below, which POSTs to
-    ``/api/__test/reset`` before each wizard test. That endpoint
-    (registered only when ``MPG_TEST_RESET=1`` — see ``_start_app``)
-    stops the scheduler, cancels timers, nukes all four global
-    singletons, and deletes on-disk state files. Net effect: each
-    test starts against a clean Flask, but with zero subprocess
-    boot cost.
-
-    Pre-fix: function-scoped — ~120 wizard tests × ~2s boot = 4min
-    of pure overhead, plus subprocess churn that destabilised
-    ``-n auto`` on beefy local boxes (73+ ERRORs from ``wait_for_port``
-    contention).
-    """
-    config_dir = tmp_path_factory.mktemp(f"config_wizard_{worker_id}")
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port)
-    try:
-        yield f"http://localhost:{port}"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-
-@pytest.fixture(autouse=True)
-def _reset_wizard_state(request) -> Generator[None, None, None]:
-    """POST to ``/api/__test/reset`` before each wizard test.
-
-    Calls the test-only endpoint registered when ``MPG_TEST_RESET=1``
-    (see ``api_test.py``). The endpoint nukes all global singletons
-    (JobManager, ScheduleManager, SettingsManager, JobGate) and
-    deletes on-disk state files (jobs.db, settings.json,
-    setup_state.json, etc.). Next request on Flask side re-initialises
-    everything from defaults — equivalent to a fresh subprocess but
-    without the 2s boot.
-
-    No-op for tests that don't use ``app_url_wizard``. The autouse
-    is fine because:
-      * The fixturenames check makes this a zero-cost no-op for
-        non-wizard tests.
-      * For wizard tests it's a single ~50ms HTTP POST.
-    """
-    if "app_url_wizard" not in request.fixturenames:
-        yield
-        return
-    url = request.getfixturevalue("app_url_wizard")
-    try:
-        req = urllib.request.Request(
-            f"{url}/api/__test/reset",
-            method="POST",
-            headers={"X-Auth-Token": "e2e-test-token"},
-        )
-        # 10s timeout — the reset is usually <100ms but allow slack
-        # under heavy parallelism. If it ever blocks longer than 10s
-        # the next test will fail loudly rather than silently sharing
-        # state.
-        urllib.request.urlopen(req, timeout=10).close()  # noqa: S310
-    except Exception as exc:
-        pytest.fail(f"wizard state reset failed ({url}/api/__test/reset): {exc}")
-    yield
-
-
-# ---------------------------------------------------------------------------
-# Auth bypass (real /login form POST → captured Flask session cookie)
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def auth_token() -> str:
-    return "e2e-test-token"
-
-
 E2E_USERNAME = "e2e-owner"
 E2E_PASSWORD = "e2e-owner-password"
 
 
-def _form_page(opener: urllib.request.OpenerDirector, url: str) -> tuple[str, str]:
-    """GET ``url`` through ``opener`` (which keeps the session cookie); return where it landed and the form's CSRF token."""
-    with opener.open(url, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        landed_on = urlparse(resp.geturl()).path
-        html = resp.read().decode()
-    match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    if not match:
-        raise RuntimeError(f"{url} has no csrf_token field")
-    return landed_on, match.group(1)
-
-
-def _dismiss_first_run_offers(opener: urllib.request.OpenerDirector, target_url: str) -> None:
-    """Skip the tour and the setup guide for the new account, as a person would with their Skip buttons.
-
-    A new account is offered the first-run tour as a modal <dialog> that opens by itself and makes the page behind it
-    inert, so every click an e2e test makes would wait for it; and its home page is the setup guide until a required
-    step is done. The tests that cover them open the tour from any ``[data-tour-open]`` button and the guide from
-    ``/setup-guide``.
-    """
-    with opener.open(f"{target_url}/", timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        page_token = re.search(r'<meta name="csrf-token" content="([^"]+)"', resp.read().decode())
-    if not page_token:
-        raise RuntimeError("The signed-in page has no csrf-token meta tag")
-    for path in ("/api/account/onboarding", "/api/reprise/setup-guide"):
-        req = urllib.request.Request(
-            f"{target_url}{path}",
-            data=json.dumps({"state": "dismissed"}).encode(),
-            method="POST",
-            headers={"Content-Type": "application/json", "X-CSRFToken": page_token.group(1)},
-        )
-        opener.open(req, timeout=10)  # noqa: S310 (test-only localhost)
-
-
 def _capture_session_cookie(target_url: str) -> dict:
-    """Sign in through the real forms and return the Flask session cookie as a Playwright dict.
-
-    A fresh app has no account, so /welcome is the first-run form and this makes the owner there; an app that already
-    has one sends /welcome on to /login, and this signs in with the same credentials.
-    """
-    cookie_jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
-    landed_on, csrf_token = _form_page(opener, f"{target_url}/welcome")
-    if landed_on == "/welcome":
-        action = "/welcome"
-        fields = {"username": E2E_USERNAME, "password": E2E_PASSWORD, "confirm_password": E2E_PASSWORD}
-    else:
-        action = "/login"
-        fields = {"username": E2E_USERNAME, "password": E2E_PASSWORD, "remember": "1"}
-    data = urllib.parse.urlencode({**fields, "csrf_token": csrf_token}).encode()
-    parsed = urlparse(target_url)
-    req = urllib.request.Request(
-        f"{target_url}{action}",
-        data=data,
-        method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    """Make the owner's account, or sign in to it, as the page does; the session cookie's name and value."""
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    with opener.open(f"{target_url}/", timeout=10) as resp:  # noqa: S310 (test-only localhost)
+        token = re.search(r'<meta name="csrf-token" content="([^"]+)"', resp.read().decode())
+    assert token, "the page has no csrf-token"
+    with opener.open(f"{target_url}/api/app/me", timeout=10) as resp:  # noqa: S310
+        path = "/api/app/account" if json.load(resp)["needs_account"] else "/api/auth/login"
+    request = urllib.request.Request(
+        f"{target_url}{path}",
+        data=json.dumps({"username": E2E_USERNAME, "password": E2E_PASSWORD}).encode(),
+        headers={"Content-Type": "application/json", "X-CSRFToken": token.group(1)},
     )
-    opener.open(req, timeout=10)  # noqa: S310 (test-only localhost)
-    _dismiss_first_run_offers(opener, target_url)
-    for c in cookie_jar:
-        if c.name == "reprise_session":
-            return {
-                "name": "reprise_session",
-                "value": c.value,
-                "domain": parsed.hostname or "localhost",
-                "path": "/",
-                "httpOnly": True,
-                "secure": False,
-                "sameSite": "Lax",
-            }
-    raise RuntimeError(f"POST {action} returned no session cookie: did the sign-in fail?")
-
-
-@pytest.fixture(scope="session")
-def session_cookie(app_url: str) -> dict:
-    return _capture_session_cookie(app_url)
-
-
-@pytest.fixture(scope="session")
-def session_cookie_wizard(app_url_wizard: str) -> dict:
-    """Session-scoped — matches ``app_url_wizard``'s scope.
-
-    Function-scoped here would POST /login per test, and Flask-Limiter's
-    rate limit on /login fires after ~5 logins in a short window
-    (HTTP 429). The Flask session cookie is signed with the secret key
-    (which doesn't change across resets) so a single capture remains
-    valid for the whole session.
-    """
-    return _capture_session_cookie(app_url_wizard)
-
-
-@pytest.fixture(scope="session")
-def complete_setup(app_url: str) -> None:
-    """Mark setup complete on the main app. Use in non-wizard tests via
-    ``@pytest.fixture(autouse=True)`` at module level, or as a direct
-    fixture dep.
-    """
-    req = urllib.request.Request(
-        f"{app_url}/api/setup/complete",
-        method="POST",
-        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
-        data=b"{}",
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        assert resp.status == 200
-
-
-@pytest.fixture
-def authed_page(page: Page, context: BrowserContext, app_url: str, session_cookie: dict) -> Page:
-    """Page on the main app with the session cookie injected. Caller `page.goto(...)` to navigate."""
-    context.add_cookies([session_cookie])
-    return page
-
-
-@pytest.fixture
-def wizard_page(page: Page, context: BrowserContext, app_url_wizard: str, session_cookie_wizard: dict) -> Page:
-    """Page on the wizard app with session cookie injected.
-
-    Auto-mocks GET+POST /api/setup/state so a previous test's walk
-    (which actually persists `current_step` to setup_state.json) doesn't
-    auto-resume mid-wizard in the next test. Caller `page.goto(app_url_wizard + '/setup')`.
-    """
-    from ._mocks import mock_setup_state
-
-    context.add_cookies([session_cookie_wizard])
-    mock_setup_state(page, current_step=1)
-    return page
-
-
-# ---------------------------------------------------------------------------
-# UI helpers
-# ---------------------------------------------------------------------------
-
-
-def expand_settings_folds(page: Page) -> None:
-    """Open every collapsed group on Settings → Advanced (Processing options keeps its expert groups folded).
-
-    A control inside a closed ``<details>`` is not visible to the browser, so a test that fills or clicks one opens
-    its group first. Tests of the folding itself do not call this.
-    """
-    page.evaluate(
-        "() => document.querySelectorAll('.settings-page details.fold').forEach((fold) => { fold.open = true; })"
-    )
-
-
-def accept_app_confirm(page: Page, timeout: int = 3000) -> None:
-    """Click the in-app ``appConfirm`` Bootstrap modal's OK button.
-
-    The app uses a custom modal (``#appConfirmModal``) instead of the
-    native ``window.confirm()`` dialog, so ``page.on('dialog', ...)`` is
-    a no-op for those flows. Tests that trigger a confirm-required
-    action must call this helper after the click that opens the modal.
-    """
-    btn = page.locator("#appConfirmModalOkBtn")
-    btn.wait_for(state="visible", timeout=timeout)
-    btn.click()
-
-
-def watch_modal_shown(page: Page, modal_id: str) -> None:
-    """Start listening for a Bootstrap modal's ``shown.bs.modal`` before the click that opens it.
-
-    Bootstrap ignores a close (its ✕, a ``data-bs-dismiss`` button, Escape, ``hide()``) while a dialog is still opening
-    (until its ``.modal-dialog`` has slid in, after the fade), and Playwright's "visible" is true from the fade's first
-    frame, so a test that closes a dialog it just opened pairs this with :func:`expect_modal_shown`. The listener is on
-    the document (Bootstrap's events bubble), so it also catches a dialog the click creates (the folder picker).
-    """
-    page.evaluate(
-        "(id) => { const el = document.getElementById(id); if (el) delete el.dataset.e2eShown;"
-        " const mark = (event) => { if (event.target.id !== id) return; event.target.dataset.e2eShown = '1';"
-        " document.removeEventListener('shown.bs.modal', mark); };"
-        " document.addEventListener('shown.bs.modal', mark); }",
-        modal_id,
-    )
-
-
-def expect_modal_shown(page: Page, modal_id: str, timeout: int = 5000) -> None:
-    """Wait until the modal :func:`watch_modal_shown` armed has finished opening."""
-    expect(page.locator(f'#{modal_id}[data-e2e-shown="1"]')).to_be_attached(timeout=timeout)
-
-
-def touch_edit_form(page: Page) -> None:
-    """Mark the open Edit Server dialog as edited without changing a value.
-
-    Save stays disabled until the form is edited, so a test that saves exactly what was loaded first re-enters one
-    field the way a user retyping it would (an ``input`` event on the display name). Works from any tab.
-    """
-    page.evaluate(
-        "() => document.getElementById('editServerDisplayName').dispatchEvent(new Event('input', { bubbles: true }))"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Browser config
-# ---------------------------------------------------------------------------
+    opener.open(request, timeout=10).close()  # noqa: S310
+    return next({"name": c.name, "value": c.value} for c in jar if c.name == "reprise_session")
 
 
 @pytest.fixture(scope="session")
@@ -449,29 +139,8 @@ def browser_context_args(browser_context_args):
     }
 
 
-# ---------------------------------------------------------------------------
-# Backend-real fixtures
-# ---------------------------------------------------------------------------
-#
-# Unlike ``app_url`` (which is paired with ``page.route()`` mocks at the
-# HTTP boundary), these fixtures stand up a Flask subprocess where:
-#
-#   * GET /api/* responses come from the real Flask routes
-#   * SocketIO events are emitted by the real JobManager
-#   * Real APScheduler is running in-process
-#   * Real WorkerPool runs jobs (FFmpeg shimmed via PATH override)
-#
-# Tests should NOT register ``page.route()`` mocks against API endpoints
-# they care about — the whole point is to drive the real backend.
-
-
 def _seed_settings_complete(config_dir: str, settings_overrides: dict | None = None) -> None:
-    """Pre-write a settings.json that marks setup complete.
-    Saves the subprocess from having to walk the wizard before each test.
-    """
-    import json
-    from pathlib import Path
-
+    """Pre-write a settings.json that marks setup complete."""
     settings = {
         "setup_complete": True,
         "cpu_threads": 0,
@@ -504,8 +173,6 @@ def _build_fake_ffmpeg_path(tmp_dir: str) -> str:
     FFmpeg progress parser doesn't choke. Tests that hit code paths
     actually invoking FFmpeg should override the script per-test.
     """
-    from pathlib import Path
-
     bin_dir = Path(tmp_dir) / "fake_bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     for name in ("ffmpeg", "ffprobe"):
@@ -517,38 +184,15 @@ def _build_fake_ffmpeg_path(tmp_dir: str) -> str:
 
 @pytest.fixture
 def backend_real_app(tmp_path_factory, request) -> Generator[tuple[str, str], None, None]:
-    """Function-scoped Flask subprocess with NO ``page.route()`` defaults.
+    """``(app_url, config_dir)`` of an app of the test's own: its scheduler, job manager and timers can't be shared.
 
-    Yields ``(app_url, config_dir)``. The subprocess runs against a
-    pre-seeded settings.json so the dashboard loads in setup-complete
-    mode without any wizard walk. PATH is rewritten to point at a fake
-    FFmpeg/ffprobe shim — the real subprocess.run calls succeed
-    instantly without doing any video work.
-
-    Function-scoped because these tests exercise REAL backend wiring
-    (scheduler, JobManager, webhook debounce timers). The reset
-    endpoint used by the wizard fixture doesn't fully restore these
-    (in-flight Timer threads, APScheduler state, etc.), so sharing
-    subprocesses introduced flaky failures. Boot cost is ~3s; for
-    the ~30 backend-real tests that's ~90s total — acceptable.
-
-    Tests can pass ``request.param`` as a dict of settings overrides
-    via parametrize; default seeds an empty media_servers list. A
-    reserved ``_extra_env`` key (popped before seeding) is merged into
-    the subprocess environment — used by tests that need to spoof env
-    vars the app reads at boot (e.g. ``DOCKER_IMAGE_NAME``).
+    ``request.param`` is a dict of settings to start with; its ``_extra_env`` key goes to the app's environment.
     """
     config_dir = tmp_path_factory.mktemp("backend_real_config")
-    raw_overrides = dict(getattr(request, "param", None) or {})
-    extra_env_overrides = raw_overrides.pop("_extra_env", {}) or {}
-    _seed_settings_complete(str(config_dir), raw_overrides)
-
-    fake_bin = _build_fake_ffmpeg_path(str(config_dir))
-    extra_env = {
-        "PATH": fake_bin + os.pathsep + os.environ.get("PATH", ""),
-        "CORS_ORIGINS": "*",
-        **extra_env_overrides,
-    }
+    settings = dict(getattr(request, "param", None) or {})
+    extra_env = {"CORS_ORIGINS": "*", **(settings.pop("_extra_env", {}) or {})}
+    _seed_settings_complete(str(config_dir), settings)
+    extra_env["PATH"] = _build_fake_ffmpeg_path(str(config_dir)) + os.pathsep + os.environ.get("PATH", "")
     port = get_free_port()
     proc = _start_app(str(config_dir), port, extra_env=extra_env)
     try:
@@ -559,21 +203,3 @@ def backend_real_app(tmp_path_factory, request) -> Generator[tuple[str, str], No
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-
-
-@pytest.fixture
-def backend_real_session_cookie(backend_real_app: tuple[str, str]) -> dict:
-    """Captured Flask session cookie for the backend-real app subprocess."""
-    return _capture_session_cookie(backend_real_app[0])
-
-
-@pytest.fixture
-def backend_real_page(
-    page: Page,
-    context: BrowserContext,
-    backend_real_app: tuple[str, str],
-    backend_real_session_cookie: dict,
-) -> Page:
-    """Authenticated page for the backend-real app, no API mocks installed."""
-    context.add_cookies([backend_real_session_cookie])
-    return page

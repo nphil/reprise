@@ -95,7 +95,6 @@ def _list_schedules(app_url: str) -> list[dict]:
 class TestScheduleLifecycle:
     def test_create_then_edit_changes_persist(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """Create -> PUT (edit name + cron) -> assert GET reflects new values."""
@@ -213,7 +212,6 @@ class TestScheduleLifecycle:
 
     def test_disable_then_enable_toggle_round_trips(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """Disable -> GET shows enabled=false -> Enable -> GET shows enabled=true."""
@@ -247,7 +245,6 @@ class TestScheduleLifecycle:
 
     def test_delete_removes_schedule_from_list(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """DELETE -> next GET no longer returns the schedule."""

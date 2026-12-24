@@ -107,7 +107,7 @@ def _v14_record_failure(sm) -> None:
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
     24: (
-        "Your Plex helper is now a Plex database node, on the new Nodes page, which holds its address and key. "
+        "Your Plex helper is now a Plex database node, in Settings, Helper machines, which holds its address and key. "
         "It works as before."
     ),
     23: "The Max concurrent jobs setting is gone — jobs now run as soon as a worker that handles them is free.",
@@ -115,20 +115,20 @@ _USER_FACING_NOTES: dict[int, str] = {
     21: "Your worker counts are now worker groups. Existing availability and pauses are preserved.",
     7: (
         "Your Plex configuration was upgraded to the new multi-server format. "
-        "You can now add Jellyfin or Emby alongside Plex from Settings → Servers — "
+        "You can now add Jellyfin or Emby alongside Plex from Settings, Servers and sources — "
         "your existing Plex setup is unchanged."
     ),
     11: (
         "Frame-reuse caching is now on by default. When the same frame shows up "
         "across multiple files, it's reused instead of re-encoded — saves time on "
-        "large libraries. Tunable under Settings → Performance."
+        "large libraries. Tunable under settings.json."
     ),
     12: (
         "Your Plex server's internal id was renamed so it matches the shape used by "
         "Jellyfin and Emby. Existing Plex Direct webhooks keep working as-is — "
         "routing matches on Plex's own machine identifier, not on the renamed id. "
         "If you'd like the URL on plex.tv to use the new cleaner form, open "
-        "Settings → Connections → your Plex server → Webhook & Scanner and click Re-register. Optional, not required."
+        "Settings, Servers and sources and click Re-register. Optional, not required."
     ),
     14: (
         "Your Recently Added schedules now follow the new Incoming job priority "
@@ -136,7 +136,7 @@ _USER_FACING_NOTES: dict[int, str] = {
         "a running full-library scan. Schedules set to Normal were changed — the "
         "old dialog wrote Normal automatically and had no way to say 'use the "
         "default', so it couldn't be told apart from a deliberate choice. If you "
-        "did mean Normal, re-pin it under Automation → Schedules. Anything you set "
+        "did mean Normal, re-pin it in schedules. Anything you set "
         "to High or Low was left alone."
     ),
     16: (
@@ -503,7 +503,7 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
                ``output.webhook_secret`` keys.
         v11 -- Seeds the ``frame_reuse`` block (enabled, ttl_minutes,
                max_cache_disk_mb) so cross-server webhook reuse is on
-               by default. Tunable under Settings → Performance.
+               by default. Tunable under settings.json.
         v12 -- Renames the legacy ``plex-default`` server id to a generated UUID, in the settings and the files that
                name it.
         v13 -- Aligns per-server ``output.frame_interval`` with the global
@@ -713,7 +713,7 @@ def _migrate_to_v2(sm) -> list:
             logger.warning(
                 "Old GPU settings (gpu_threads={!r}, ffmpeg_threads={!r}) aren't valid numbers — "
                 "they can't be migrated to the new per-GPU layout. Defaulting to 0 GPU workers + 2 ffmpeg threads. "
-                "Open Settings → Advanced → GPU device tuning and configure your devices manually.",
+                "Open Settings, When it works, Speed and configure your devices manually.",
                 old_threads_val,
                 sm.get("ffmpeg_threads"),
             )
@@ -909,7 +909,7 @@ def _migrate_to_v4(sm) -> list:
             logger.warning(
                 "Could not migrate your old 'Recently Added' scanner settings into the new schedules system: {}. "
                 "Your other settings are intact and the app will start normally; you'll just need to recreate the "
-                "scanner manually under Settings → Schedules (Add → Recently Added Scanner).",
+                "scanner through POST /api/schedules.",
                 exc,
             )
 
@@ -1150,7 +1150,7 @@ def _migrate_to_v8(sm) -> list:
         notes.append(
             f"v8: {len(media_servers)} servers configured — global path_mappings ({len(global_path_mappings)}) "
             f"and exclude_paths ({len(global_exclude_paths)}) kept at top level. "
-            "Open Settings → Media Servers and assign each rule explicitly to its target server."
+            "Open Settings, Servers and sources and assign each rule explicitly to its target server."
         )
         if legacy_pre_v6_present:
             sm.apply_changes(deletes=["plex_videos_path_mapping", "plex_local_videos_path_mapping"])
@@ -1379,9 +1379,7 @@ def _migrate_to_v11(sm) -> list:
             }
         }
     )
-    return [
-        "v11: seeded frame_reuse defaults (enabled, ttl=60min, max_disk=2GB) — tunable under Settings → Performance"
-    ]
+    return ["v11: seeded frame_reuse defaults (enabled, ttl=60min, max_disk=2GB) — tunable under settings.json"]
 
 
 def _migrate_to_v12(sm) -> list:
@@ -2093,7 +2091,7 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
         logger.warning(
             "The legacy GPU_THREADS ({!r}) or FFMPEG_THREADS ({!r}) environment variable wasn't a valid number. "
             "Falling back to defaults (1 GPU worker, 2 ffmpeg threads). "
-            "Open Settings → Advanced → GPU device tuning after startup and configure the values you actually want.",
+            "Open Settings, When it works, Speed after startup and configure the values you actually want.",
             gpu_threads_str,
             ffmpeg_threads_str,
         )

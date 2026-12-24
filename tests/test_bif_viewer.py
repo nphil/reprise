@@ -15,7 +15,7 @@ from media_preview_generator.bif_reader import (
 )
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
-from tests.auth_helpers import ensure_owner_account, sign_in
+from tests.auth_helpers import sign_in
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -277,28 +277,6 @@ def sample_bif(tmp_path):
 # ---------------------------------------------------------------------------
 # BIF viewer page route tests
 # ---------------------------------------------------------------------------
-
-
-class TestBifViewerPage:
-    def test_requires_auth(self, client):
-        ensure_owner_account()
-        # @login_required uses Flask's redirect() which is 302 by default —
-        # pinning the status code catches a regression that flips to a 308
-        # (permanent route move) where bookmarks would behave differently.
-        resp = client.get("/bif-viewer", follow_redirects=False)
-        assert resp.status_code == 302
-        assert "/login" in resp.headers.get("Location", "")
-
-    def test_old_address_redirects_to_the_inspector_when_authenticated(self, authed_client):
-        # The Preview Inspector and its Intro & Credits tab are one Inspector page now.
-        resp = authed_client.get("/bif-viewer?bif=/plex/x.bif", follow_redirects=False)
-        assert resp.status_code == 302
-        assert resp.headers["Location"].endswith("/inspector?bif=%2Fplex%2Fx.bif")
-
-    def test_inspector_renders_when_authenticated(self, authed_client):
-        resp = authed_client.get("/inspector")
-        assert resp.status_code == 200
-        assert b'id="inspQuery"' in resp.data
 
 
 # ---------------------------------------------------------------------------

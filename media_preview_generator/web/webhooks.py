@@ -51,34 +51,8 @@ _WEBHOOK_BATCH_MAX_WAIT_SECONDS = 600
 
 
 def reset_webhook_debounce() -> None:
-    """Test-only: cancel pending debounce Timers + wipe debounce state.
-
-    Called by ``/api/__test/reset`` so a session-scoped Flask subprocess
-    can be reused across e2e tests without one test's in-flight webhook
-    state contaminating the next. Three pieces of module-level state
-    must go together:
-
-    * ``_pending_timers`` — ``threading.Timer`` instances scheduled by
-      ``_schedule_webhook_job``. If left running, a Timer scheduled by
-      Test A's webhook will fire 60 s later inside Test B's
-      JobManager — producing the *"webhook debounce never fired"*
-      symptom documented in commit ``3179358``.
-    * ``_pending_batches`` — the payload-aggregation dict keyed by
-      debounce source. Even if the Timer is cancelled, a surviving
-      batch entry makes the next ``_schedule_webhook_job`` call for
-      the same source ATTACH to the orphan batch instead of starting
-      a fresh one — and that batch has no live Timer to fire it.
-      Verified via ``/api/webhooks/pending`` probe (2026-05-12): the
-      dict entry survives reset even after the Timer thread is gone.
-    * ``_recent_dispatches`` — the 600 s TTL dedup table. Without
-      clearing, Test B's first webhook for ``/data/foo.mkv`` is seen
-      as a "duplicate of a recent dispatch" from Test A and silently
-      dropped, producing the *"schedules-list assertions saw stale
-      rows"* symptom from the same commit.
-
-    All three live under ``_pending_lock``; cancel + clear atomically.
-    Caller must already hold ``MPG_TEST_RESET=1`` gate.
-    """
+    """Test-only: cancel the waiting webhook batches and forget them, with the record of what was sent lately, so one
+    test's webhooks can't fire in the next. All of it goes together: a batch without its timer would never fire."""
     with _pending_lock:
         for timer in _pending_timers.values():
             try:
@@ -153,7 +127,7 @@ def _authenticate_webhook(f):
     """Check X-Auth-Token, Authorization Bearer, Basic auth, or ``?token=`` query param.
 
     Collects candidate tokens from all sources and tries each against the
-    webhook secret (Settings > Connections).  ``X-Auth-Token`` is checked first
+    webhook secret (Settings, Servers and sources).  ``X-Auth-Token`` is checked first
     because it is the dedicated webhook header; ``Authorization`` (Bearer /
     Basic) is a fallback.  This prevents browser-injected JWTs (e.g. from
     Tdarr's session) from shadowing the explicit webhook token.
@@ -214,7 +188,7 @@ def _authenticate_webhook(f):
         logger.warning(
             "Webhook from {} rejected: token did not match (URL={}, supplied via {}). "
             "Other webhooks with the correct secret are still being accepted. "
-            "Check the webhook secret under Settings > Connections matches what your sender is sending; "
+            "Check the webhook secret under Settings, Servers and sources matches what your sender is sending; "
             "regenerate it there if you need to rotate it.",
             request.remote_addr,
             request.path,
@@ -2086,7 +2060,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
         logger.warning(
             "Plex webhook routing: ``?server_id={!r}`` doesn't match any enabled Plex server "
             "(it may be disabled, a different vendor, or a typo). Falling back to payload-uuid "
-            "matching. Check the URL registered with this Plex on the Servers page.",
+            "matching. Check the URL registered with this Plex on Settings, Servers and sources.",
             pin_id,
         )
 

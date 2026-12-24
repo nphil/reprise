@@ -2,8 +2,10 @@
 
 from dataclasses import replace
 
-from .models import ORIGIN_PLEX, NothingToPublish, PublicationRefused, is_owner_span, scene_follows
+from .models import ORIGIN_PLEX, READS_AGAIN, NothingToPublish, PublicationRefused, is_owner_span, scene_follows
 from .policy import blocked_sentence, clock, end_in_file, final_credits_end, owner_blockers, span_limit
+
+NO_CURRENT_ANALYSIS = f"This episode's analysis isn't finished or is out of date. {READS_AGAIN}"
 
 
 def reject_legacy_publication() -> None:
@@ -49,7 +51,7 @@ def plex_projection(result, identity, eligible, plex_now=None, marks=(), *, span
     only ``eligible``, the skips a person set, can be written; the saved ranges still say what is protected.
     """
     if not spans_only and (result.analysis_status != "complete" or result.freshness != "current"):
-        raise ValueError("This episode's analysis isn't finished or is out of date. Analyze it again.")
+        raise ValueError(NO_CURRENT_ANALYSIS)
     ranges = tuple(eligible) if spans_only else result.ranges
     spans = [r for r in ranges if is_owner_span(r) and r.review_status == "approved"]
     for span in spans:

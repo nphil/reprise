@@ -129,7 +129,7 @@ def _retry_after(key: str) -> timedelta:
 
 
 def _sources_ready() -> dict[Source, Any]:
-    """The clients of the databases the owner has turned on (Settings → Intro & Credits), none when the switch is off.
+    """The clients of the databases the owner has turned on (Settings, Servers and sources, Sources), none when the switch is off.
     TheIntroDB is asked only with a key."""
     if not switch_on():
         return {}

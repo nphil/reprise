@@ -23,14 +23,14 @@ paths:
 Environment variables:
 ```python
 def test_config(monkeypatch):
-    monkeypatch.setenv('PLEX_URL', 'http://test:32400')
+    monkeypatch.setenv("PLEX_URL", "http://test:32400")
 ```
 
 Subprocess (FFmpeg):
 ```python
-@patch('media_preview_generator.media_processing.subprocess.run')
+@patch("media_preview_generator.media_processing.subprocess.run")
 def test_ffmpeg(mock_run, mock_config):
-    mock_run.return_value = MagicMock(returncode=0, stderr=b'')
+    mock_run.return_value = MagicMock(returncode=0, stderr=b"")
 ```
 
 File system:
@@ -38,12 +38,12 @@ File system:
 def test_bif(tmp_path, mock_config):
     images_dir = tmp_path / "images"
     images_dir.mkdir()
-    (images_dir / "00001.jpg").write_bytes(b'\xff\xd8\xff')
+    (images_dir / "00001.jpg").write_bytes(b"\xff\xd8\xff")
 ```
 
 Plex API:
 ```python
-@patch('media_preview_generator.plex_client.PlexServer')
+@patch("media_preview_generator.plex_client.PlexServer")
 def test_plex(mock_plex_class, mock_config):
     mock_server = MagicMock()
     mock_plex_class.return_value = mock_server

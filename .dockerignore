@@ -17,6 +17,11 @@ coverage.xml
 
 # Build artifacts
 dist/
+**/node_modules/
+web/dist/
+web/shots/
+web/check/
+web/mock/
 build/
 *.egg-info/
 *.egg

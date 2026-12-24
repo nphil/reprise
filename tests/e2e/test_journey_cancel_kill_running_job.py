@@ -62,7 +62,6 @@ class TestCancelKillRunningJob:
 
     def test_cancel_endpoint_returns_200_and_job_reaches_terminal(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """Cancel endpoint must accept the request + the job must reach terminal.
@@ -77,10 +76,6 @@ class TestCancelKillRunningJob:
         actual work in flight; covered by the running-card test below.
         """
         app_url, _ = backend_real_app
-
-        backend_real_page.goto(f"{app_url}/dashboard")
-        backend_real_page.wait_for_load_state("domcontentloaded")
-        backend_real_page.wait_for_function("() => typeof io === 'function'", timeout=5000)
 
         job_id = _post_manual_job(app_url, "/tmp/cancel_target.mkv")
 
@@ -110,7 +105,6 @@ class TestCancelKillRunningJob:
 
     def test_cancel_logs_include_user_cancellation_marker(
         self,
-        backend_real_page,
         backend_real_app: tuple[str, str],
     ) -> None:
         """The cancel endpoint must record a 'Cancellation requested by user' log line.
@@ -120,9 +114,6 @@ class TestCancelKillRunningJob:
         looks identical to one that completed normally.
         """
         app_url, _ = backend_real_app
-
-        backend_real_page.goto(f"{app_url}/dashboard")
-        backend_real_page.wait_for_load_state("domcontentloaded")
 
         job_id = _post_manual_job(app_url, "/tmp/cancel_log_target.mkv")
 
@@ -151,46 +142,3 @@ class TestCancelKillRunningJob:
         assert "Cancellation requested by user" in joined, (
             f"Cancel endpoint did not record the 'Cancellation requested by user' log line. Logs were: {joined[:500]}"
         )
-
-    def test_cancel_via_dashboard_button_removes_active_card(
-        self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
-    ) -> None:
-        """Clicking the dashboard cancel button on an active card removes it.
-
-        The dashboard's `cancelJob()` POSTs to /api/jobs/<id>/cancel then
-        calls loadJobs() — which filters out non-running jobs from the
-        active panel. This test exercises the full chain by hitting the
-        cancel endpoint and asserting the card disappears.
-        """
-        from playwright.sync_api import expect
-
-        app_url, _ = backend_real_app
-
-        backend_real_page.goto(f"{app_url}/dashboard")
-        backend_real_page.wait_for_load_state("domcontentloaded")
-        backend_real_page.wait_for_function("() => typeof io === 'function'", timeout=5000)
-
-        job_id = _post_manual_job(app_url, "/tmp/cancel_button_target.mkv")
-
-        cancel_resp = requests.post(
-            f"{app_url}/api/jobs/{job_id}/cancel",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert cancel_resp.status_code in (200, 201)
-
-        # Trigger a refresh — the dashboard's loadJobs() polls every 5s but
-        # we can call it directly to avoid the wait. The page is already on /.
-        backend_real_page.evaluate("if (typeof loadJobs === 'function') loadJobs();")
-
-        # Active panel must NOT keep showing this job ID after cancel.
-        # The card id is `active-job-<jid>` per app.js line 1927.
-        try:
-            expect(backend_real_page.locator(f"#active-job-{job_id}")).to_have_count(0, timeout=10000)
-        except AssertionError:
-            html = backend_real_page.locator("#activeJobsContainer").inner_html()
-            raise AssertionError(
-                f"Dashboard #activeJobsContainer still renders cancelled job {job_id}. Container HTML: {html[:500]}"
-            ) from None

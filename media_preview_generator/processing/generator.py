@@ -2232,9 +2232,12 @@ def generate_images(
                 elif vk_is_software or vk_device is None:
                     # A node has no dashboard: the fix is for its own container, so it is said here.
                     how_to_fix = (
-                        (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
+                        (
+                            dv5_no_vulkan_fix()
+                            or "Settings, Helper machines says why this machine's GPU can't use Vulkan."
+                        )
                         if is_node_mode()
-                        else "See the dashboard notification centre for steps to enable Vulkan."
+                        else "See Settings, Expert, Log."
                     )
                     logger.warning(
                         "Dolby Vision Profile 5 file {} (hdr_format={!r}, transfer={!r}) needs a real GPU "

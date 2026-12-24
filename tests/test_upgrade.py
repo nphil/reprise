@@ -3558,7 +3558,7 @@ class TestMigrateToV24:
         assert _agent_of(settings_manager, 0) == {"enabled": True, "node_id": node["id"]}
         assert settings_manager.nodes_revision == 1
         assert notes and notes[0].startswith("v24:")
-        assert "Nodes page" in _USER_FACING_NOTES[24]
+        assert "Helper machines" in _USER_FACING_NOTES[24]
 
     def test_a_disabled_helper_with_an_address_keeps_its_node_switched_off(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v24
@@ -3627,7 +3627,7 @@ class TestMigrateToV24:
 
     def test_a_switched_on_helper_stays_on_whatever_intro_and_credits_says(self, settings_manager):
         """Chapter thumbnails went through a switched-on helper with Intro & Credits off (5.1.0's own docs), so
-        its node stays on: off, chapters would be refused "turned off on the Nodes page" after the upgrade."""
+        its node stays on: off, chapters would be refused "turned off in Settings, Helper machines" after the upgrade."""
         from media_preview_generator.upgrade import _migrate_to_v24
 
         entry = _plex_entry("p1", "Home", self.HELPER)

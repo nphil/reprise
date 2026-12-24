@@ -55,9 +55,7 @@ DV5_NO_VULKAN_EFFECT = (
 
 
 # Where the steps for a host whose NVIDIA graphics files don't reach the container live (issue #419).
-NVIDIA_GRAPHICS_FILES_DOCS = (
-    "https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-graphics-files-missing-from-the-container"
-)
+NVIDIA_GRAPHICS_FILES_DOCS = "https://github.com/nphil/reprise/blob/main/docs/previews-and-loudness.md#nvidia-graphics-files-missing-from-the-container"
 
 # What tells dv5_no_vulkan_fix which GPUs the container has.
 _RENDER_NODES_GLOB = "/dev/dri/renderD*"
@@ -117,13 +115,12 @@ def _sentences(*parts: str) -> str:
 
 # A node has no dashboard and its diagnostic bundle isn't shown anywhere; its console has the loader's lines at DEBUG.
 _NODE_VULKAN_HELP = (
-    "The dashboard's Nodes page says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
+    "Settings, Helper machines says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
     "this node's docker logs taken at LOG_LEVEL=DEBUG."
 )
 
 _DASHBOARD_VULKAN_HELP = (
-    "Settings → Advanced → GPU device tuning in the dashboard says why "
-    "each GPU can't use Vulkan and has a 'Copy diagnostic bundle' button ({size} bytes captured) for a GitHub issue."
+    "Settings, Expert, Log says why each GPU can't use Vulkan at LOG_LEVEL=DEBUG ({size} bytes captured)."
 )
 
 # Candidate paths the Vulkan loader searches for the NVIDIA ICD JSON. The
@@ -843,7 +840,7 @@ def get_vulkan_debug_buffer() -> str:
     the default probe and the ``VK_DRIVER_FILES`` retry failed. Empty
     string when no diagnostic capture was needed. Consumed by the
     ``GET /api/system/vulkan/debug`` endpoint and the "Copy diagnostic
-    bundle" button on the dashboard/settings warning banner.
+    bundle" button in Activity/settings warning banner.
 
     Same auto-trigger behaviour as :func:`get_vulkan_env_overrides`:
     if the probe has not yet run, it runs synchronously first so the

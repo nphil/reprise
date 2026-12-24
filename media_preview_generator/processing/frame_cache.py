@@ -493,7 +493,7 @@ def get_frame_cache(
     """Return the process-wide :class:`FrameCache` (lazily constructed).
 
     The TTL and disk-cap are re-read from the user's ``frame_reuse``
-    settings block on *every* call so toggling Settings → Performance →
+    settings block on *every* call so toggling settings.json →
     Frame Reuse takes effect immediately, with no restart. Explicit
     ``ttl_seconds`` / ``max_disk_mb`` arguments override the setting
     (used by tests that need a known value).

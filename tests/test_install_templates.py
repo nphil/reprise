@@ -157,9 +157,17 @@ def test_plex_config_folder_variable_is_optional_and_empty() -> None:
     assert _is_empty(config)
 
 
+def test_the_template_icon_is_a_file_of_this_repository() -> None:
+    prefix = "https://raw.githubusercontent.com/nphil/reprise/main/"
+    icon = ET.parse(TEMPLATE).getroot().findtext("Icon", "")
+
+    assert icon.startswith(prefix)
+    assert (REPO_ROOT / icon.removeprefix(prefix)).is_file(), "Unraid would show no icon"
+
+
 def test_overview_says_what_to_do_on_the_first_start() -> None:
     overview = ET.parse(TEMPLATE).getroot().findtext("Overview", "").lower()
-    for phrase in ("create your account", "setup guide", "review only"):
+    for phrase in ("create your account", "connect plex", "review only"):
         assert phrase in overview, f"the template's Overview no longer says {phrase!r}"
 
 

@@ -319,8 +319,7 @@ def incoming_job_priority() -> int:
     defaults to :data:`PRIORITY_HIGH` (issue #285) so a freshly imported
     episode overtakes a running full-library regeneration instead of
     queueing behind its remaining ~100k items. Users who prefer the old
-    behaviour set it to Normal under Settings → Advanced →
-    Job Execution → Incoming job priority.
+    behaviour set ``incoming_job_priority`` to 2.
 
     Returns:
         The configured priority as an int (1=high, 2=normal, 3=low).
@@ -1067,7 +1066,7 @@ class JobManager:
             if job.status == JobStatus.RUNNING:
                 logger.warning(
                     "Job {} was still running when the app last shut down — marking it as failed. "
-                    "If auto-requeue-on-restart is enabled (Settings → Jobs), it will be revived shortly; "
+                    "If auto-requeue-on-restart is enabled (auto_requeue_on_restart in settings.json), it will be revived shortly; "
                     "otherwise re-run it from the Jobs page when you're ready.",
                     job.id,
                 )

@@ -404,7 +404,7 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
         f"<ul class='mb-1'>{rows}</ul>"
         "<p class='mb-0 small text-muted'>This usually means the volume isn’t mounted (stale "
         "bind-mount / unmounted network share). Recreate the container after the share is mounted, "
-        "or use slave bind-mount propagation, then re-check Settings → Media Servers.</p>"
+        "or use slave bind-mount propagation, then re-check Settings, Servers and sources.</p>"
     )
     return {
         "id": MEDIA_MOUNT_UNHEALTHY_ID,
@@ -483,9 +483,9 @@ def _build_gpu_keeps_failing_notifications() -> list[dict[str, Any]]:
     for state in get_gpu_fallback_tracker().flagged():
         node_id = _gpu_streak_node_id(state.key)
         if node_id is None:
-            todo = "Check the GPU driver, and the GPU in Settings → Advanced → GPU device tuning."
+            todo = "Check the GPU driver, and the GPU in Settings, When it works, Speed."
         else:
-            todo = f"Check the GPU driver on {_node_name(node_id)}, then Rescan GPUs on its Nodes page."
+            todo = f"Check the GPU driver on {_node_name(node_id)}, then Rescan GPUs in Settings, Helper machines."
         body = (
             f"<p class='mb-0'>{escape(state.name)} couldn't process the last {GPU_FALLBACK_STREAK} files, so they "
             f"ran on the CPU (slower). Last reason: {escape(state.last_reason or 'GPU processing failed')}. "
@@ -650,7 +650,7 @@ _NODE_CARD_TEXT = {
     ),
     "key_refused": (
         "{name} refused the key",
-        "Copy the node's key into its settings on the Nodes page.",
+        "Copy the node's key into its settings in Settings, Helper machines.",
         "Fix key",
         "settings",
     ),

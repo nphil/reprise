@@ -8,12 +8,9 @@ from flask import jsonify, request, session
 from loguru import logger
 
 from ..auth import (
-    ONBOARDING_COMPLETED,
-    ONBOARDING_DISMISSED,
     AccountError,
     change_password,
     get_auth_method,
-    get_onboarding_state,
     get_webhook_secret,
     is_auth_external,
     is_authenticated,
@@ -21,7 +18,6 @@ from ..auth import (
     login_required,
     mask_secret,
     regenerate_webhook_secret,
-    set_onboarding_state,
     start_signed_in_session,
     verify_login,
 )
@@ -63,7 +59,7 @@ def api_login():
         start_signed_in_session(remember=bool(data.get("remember", True)))
         return jsonify({"success": True})
 
-    return jsonify({"success": False, "error": "Wrong username or password"}), 401
+    return jsonify({"success": False, "error": "That username or password isn't right."}), 401
 
 
 @api.route("/auth/logout", methods=["POST"])
@@ -102,28 +98,6 @@ def change_account_password():
         )
     session["epoch"] = epoch
     return jsonify({"success": True})
-
-
-@api.route("/account/onboarding", methods=["GET"])
-@login_required
-def get_onboarding():
-    """Whether the tour opens by itself: ``pending`` (yes), ``dismissed`` or ``completed`` (no)."""
-    return jsonify({"state": get_onboarding_state()})
-
-
-@api.route("/account/onboarding", methods=["POST"])
-@login_required
-def set_onboarding():
-    """Remember that the tour was skipped (``{"state": "dismissed"}``) or finished (``{"state": "completed"}``)."""
-    state = _json_object().get("state")
-    if state not in (ONBOARDING_DISMISSED, ONBOARDING_COMPLETED):
-        return jsonify({"error": "state must be 'dismissed' or 'completed'."}), 400
-    try:
-        set_onboarding_state(state)
-    except OSError:
-        logger.exception("Could not save the tour's state")
-        return jsonify({"error": "Reprise couldn't save this. Check that its config folder is writable."}), 500
-    return jsonify({"state": state})
 
 
 @api.route("/webhook-secret/reveal", methods=["POST"])

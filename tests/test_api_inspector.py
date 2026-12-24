@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -14,7 +13,7 @@ from media_preview_generator.markers.models import FileIdentity, Marker, MarkerT
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.routes._helpers import limiter
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-from tests.auth_helpers import ensure_owner_account, sign_in
+from tests.auth_helpers import sign_in
 from tests.conftest import write_bif as _write_bif
 
 TOKEN = "test-token-12345678"
@@ -628,59 +627,6 @@ def test_frames_ffmpeg_failure_is_502_with_its_message(authed_client, servers, f
 
     assert resp.status_code == 502
     assert resp.get_json() == {"error": "ffmpeg couldn't read frames there"}
-
-
-# --------------------------------------------------------------------------- pages
-
-
-def test_inspector_page_renders(authed_client):
-    resp = authed_client.get("/inspector")
-
-    assert resp.status_code == 200
-    assert 'id="inspQuery"' in resp.get_data(as_text=True)
-
-
-def test_inspector_page_needs_a_login(client):
-    ensure_owner_account()
-    resp = client.get("/inspector")
-
-    assert resp.status_code == 302
-    assert resp.headers["Location"].endswith("/login")
-
-
-def test_old_bif_viewer_address_redirects_to_the_inspector_without_tab(authed_client):
-    resp = authed_client.get("/bif-viewer", query_string={"file": "/x", "tab": "markers"})
-
-    assert resp.status_code == 302
-    location = urlsplit(resp.headers["Location"])
-    assert location.path == "/inspector"
-    assert parse_qs(location.query) == {"file": ["/x"]}
-
-
-def test_old_bif_viewer_address_keeps_the_bif_link(authed_client):
-    resp = authed_client.get("/bif-viewer", query_string={"bif": "/plex/index-sd.bif"})
-
-    assert resp.status_code == 302
-    location = urlsplit(resp.headers["Location"])
-    assert location.path == "/inspector"
-    assert parse_qs(location.query) == {"bif": ["/plex/index-sd.bif"]}
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        {"endpoint": "x", "file": "/y"},
-        {"_external": "1", "_scheme": "javascript", "file": "/y"},
-        {"_method": "POST", "file": "/y"},
-    ],
-)
-def test_old_bif_viewer_query_keys_never_steer_the_redirect(authed_client, query):
-    resp = authed_client.get("/bif-viewer", query_string=query)
-
-    assert resp.status_code == 302
-    location = urlsplit(resp.headers["Location"])
-    assert (location.scheme, location.path) == ("", "/inspector")
-    assert parse_qs(location.query) == {k: [v] for k, v in query.items()}
 
 
 def test_frames_start_past_two_days_is_400(authed_client, servers, film, exact):

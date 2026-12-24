@@ -272,7 +272,7 @@ def _library_file(path: object, registry: Any) -> str | None:
 
 
 def _server_off_response(cfg: Any) -> tuple[Any, int]:
-    message = f"{cfg.name or 'This server'} is disabled. Re-enable it on the Servers page first."
+    message = f"{cfg.name or 'This server'} is disabled. Re-enable it on Settings, Servers and sources first."
     return jsonify({"ok": False, "error": message}), 409
 
 
@@ -286,7 +286,7 @@ def marker_server_status(server_id: str):
 
     Returns:
         200 with ``markers.inspect.server_status_payload`` (capability checked as if Intro & Credits were on, state
-        ``unknown`` when the check failed; a server turned off on the Servers page isn't contacted), 404 for an unknown
+        ``unknown`` when the check failed; a server turned off on Settings, Servers and sources isn't contacted), 404 for an unknown
         server, 500 with a JSON error when the status can't be built.
     """
     from ...markers import inspect

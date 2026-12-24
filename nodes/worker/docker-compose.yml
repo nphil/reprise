@@ -1,21 +1,21 @@
-# A worker node: another machine that lends the app its GPU (or CPU) for previews, loudness and Intro & Credits.
+# A worker: another machine that lends Reprise its GPU (or CPU) for preview pictures and loudness.
 #
-# It is the app's own image started with MODE=node. It only reads your media and sends results back; the app does
-# every write. Mount the media read-only. If you mount it at the same path as in the app's container, the mappings
-# Add node fills in are right as they are. At any other path, set them on the node's Media tab (Settings -> Nodes).
+# It is the Reprise image started with MODE=node. It only reads your media and sends results back; Reprise does every
+# write. Mount the media read-only. At the same path as in Reprise's container the folders it fills in are right as they
+# are; at any other path, set them under Settings, Helper machines, the machine, More, Folders.
 #
-# Start: docker compose up -d. Then add the node in the app (Settings -> Nodes -> Add node) with
-# http://THIS_MACHINE:9494 and the key the node prints once in `docker logs` on first start (or your own NODE_KEY).
+# Start: put IMAGE=<the image your Reprise runs> in a .env file beside this one, then docker compose up -d. Add it in
+# Reprise (Settings, Helper machines, Add a machine) with http://THIS_MACHINE:9494 and the key it prints once in
+# `docker logs` on first start (or your own NODE_KEY).
 #
-# Update: whenever you update the app, set the same tag below and run docker compose pull && docker compose up -d.
-# Until then the node says "Update needed" and gets no work. /config stays, so its id and key do too. Watchtower can
-# update it like the app.
+# Update: whenever you update Reprise, set the same IMAGE and run docker compose pull && docker compose up -d. Until then
+# it says it needs an update and gets no work. /config stays, so its id and key do too.
 
 services:
-  media-preview-node:
-    # Use the same tag as your app: a worker node must run the app's exact version.
-    image: stevezzau/media_preview_generator:latest
-    container_name: media-preview-node
+  reprise-node:
+    # A worker must run exactly the image your Reprise runs, for example ghcr.io/nphil/reprise@sha256:<digest>.
+    image: ${IMAGE:?set IMAGE in .env to the image your Reprise runs}
+    container_name: reprise-node
     restart: unless-stopped
     ports:
       - "9494:9494"

@@ -9,7 +9,7 @@ from . import api
 from ._helpers import _param_to_bool, resolve_plex_credentials
 
 PLEX_HEADERS = {
-    "X-Plex-Product": "Plex Preview Generator",
+    "X-Plex-Product": "Reprise",
     "X-Plex-Version": "1.0.0",
     "X-Plex-Platform": "Web",
     "Accept": "application/json",
@@ -42,7 +42,7 @@ def create_plex_pin():
         response.raise_for_status()
         pin_data = response.json()
 
-        auth_url = f"https://app.plex.tv/auth#?clientID={client_id}&code={pin_data['code']}&context%5Bdevice%5D%5Bproduct%5D=Plex%20Preview%20Generator"
+        auth_url = f"https://app.plex.tv/auth#?clientID={client_id}&code={pin_data['code']}&context%5Bdevice%5D%5Bproduct%5D=Reprise"
 
         return jsonify(
             {
@@ -54,7 +54,7 @@ def create_plex_pin():
     except requests.RequestException as e:
         logger.error(
             "Plex sign-in: could not create a Plex PIN ({}: {}). "
-            "The Setup Wizard's 'Sign in with Plex' button won't work until this is resolved. "
+            "'Sign in at Plex' won't work until this is resolved. "
             "Check this app can reach https://plex.tv (no firewall blocking outbound HTTPS), "
             "and try again.",
             type(e).__name__,
@@ -94,18 +94,7 @@ def check_plex_pin(pin_id: int):
             settings.plex_token = auth_token
             logger.info("Plex authentication successful, token saved")
 
-        # Return auth_token alongside the boolean so the multi-server "Add
-        # Plex Server" wizard can populate the per-server entry's auth.token
-        # field. Without it, the wizard's addSelectedPlexServers fan-out
-        # creates servers with auth.token=null and they fail to authenticate.
-        # The endpoint requires setup_or_auth_required so the token never
-        # leaves an authenticated session.
-        return jsonify(
-            {
-                "authenticated": bool(auth_token),
-                "auth_token": auth_token if auth_token else None,
-            }
-        )
+        return jsonify({"authenticated": bool(auth_token)})
     except requests.RequestException as e:
         logger.error(
             "Plex sign-in: could not check the PIN status with plex.tv ({}: {}). "
@@ -117,6 +106,56 @@ def check_plex_pin(pin_id: int):
         return jsonify({"error": "Failed to check PIN"}), 500
 
 
+def account_servers(settings, token):
+    """The Plex servers this account can reach, as plex.tv lists them. Raises ``requests.RequestException``."""
+    import requests
+
+    response = requests.get(
+        "https://plex.tv/api/v2/resources",
+        headers={**PLEX_HEADERS, "X-Plex-Client-Identifier": settings.get_client_identifier(), "X-Plex-Token": token},
+        params={"includeHttps": "1", "includeRelay": "1"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    servers = []
+    for resource in response.json():
+        if resource.get("provides") != "server":
+            continue
+        # Every address a server publishes (at home, outside, relay), so a caller can offer or try more than one.
+        connections = []
+        for c in resource.get("connections") or []:
+            uri, host, port = c.get("uri") or "", c.get("address") or "", c.get("port", 32400)
+            protocol = c.get("protocol") or ("https" if str(uri).startswith("https") else "http")
+            connections.append(
+                {
+                    "uri": uri or (f"{protocol}://{host}:{port}" if host else ""),
+                    "address": host,
+                    "port": port,
+                    "protocol": protocol,
+                    "ssl": protocol == "https",
+                    "local": bool(c.get("local")),
+                    "relay": bool(c.get("relay")),
+                }
+            )
+        if not connections:
+            continue
+        best = next((c for c in connections if c["local"]), connections[0])
+        servers.append(
+            {
+                "name": resource.get("name"),
+                "machine_id": resource.get("clientIdentifier"),
+                "host": best["address"],
+                "port": best["port"],
+                "ssl": best["ssl"],
+                "uri": best["uri"],
+                "owned": bool(resource.get("owned", False)),
+                "local": best["local"],
+                "connections": connections,
+            }
+        )
+    return servers
+
+
 @api.route("/plex/servers")
 @setup_or_auth_required
 def get_plex_servers():
@@ -126,81 +165,15 @@ def get_plex_servers():
     from ..settings_manager import get_settings_manager
 
     settings = get_settings_manager()
-    client_id = settings.get_client_identifier()
-
     token = request.headers.get("X-Plex-Token") or settings.plex_token
     if not token:
         return jsonify({"error": "No Plex token available", "servers": []}), 401
-
-    headers = {
-        **PLEX_HEADERS,
-        "X-Plex-Client-Identifier": client_id,
-        "X-Plex-Token": token,
-    }
-
     try:
-        response = requests.get(
-            "https://plex.tv/api/v2/resources",
-            headers=headers,
-            params={"includeHttps": "1", "includeRelay": "1"},
-            timeout=15,
-        )
-        response.raise_for_status()
-        resources = response.json()
-
-        servers = []
-        for resource in resources:
-            if resource.get("provides") != "server":
-                continue
-            connections = resource.get("connections", []) or []
-            local_conn = next((c for c in connections if c.get("local")), None)
-            any_conn = connections[0] if connections else None
-            best_conn = local_conn or any_conn
-            if not best_conn:
-                continue
-
-            # Full list of usable connections so the Settings page can
-            # render a picker when a server publishes more than one
-            # connection (local IP + public URI + relay, etc.).
-            connection_list = []
-            for c in connections:
-                uri = c.get("uri") or ""
-                host = c.get("address") or ""
-                port = c.get("port", 32400)
-                protocol = c.get("protocol") or ("https" if str(uri).startswith("https") else "http")
-                if not uri and host:
-                    uri = f"{protocol}://{host}:{port}"
-                connection_list.append(
-                    {
-                        "uri": uri,
-                        "address": host,
-                        "port": port,
-                        "protocol": protocol,
-                        "ssl": protocol == "https",
-                        "local": bool(c.get("local")),
-                        "relay": bool(c.get("relay")),
-                    }
-                )
-
-            servers.append(
-                {
-                    "name": resource.get("name"),
-                    "machine_id": resource.get("clientIdentifier"),
-                    "host": best_conn.get("address"),
-                    "port": best_conn.get("port", 32400),
-                    "ssl": best_conn.get("protocol") == "https",
-                    "uri": best_conn.get("uri"),
-                    "owned": bool(resource.get("owned", False)),
-                    "local": bool(best_conn.get("local")),
-                    "connections": connection_list,
-                }
-            )
-
-        return jsonify({"servers": servers})
+        return jsonify({"servers": account_servers(settings, token)})
     except requests.RequestException as e:
         logger.error(
             "Plex server list: plex.tv request failed ({}: {}). "
-            "The Setup Wizard's server picker will be empty until this is resolved. "
+            "The first run can't offer a server until this is resolved. "
             "Check this app can reach https://plex.tv (outbound HTTPS) and that your Plex token is valid.",
             type(e).__name__,
             e,
@@ -359,7 +332,7 @@ def test_plex_connection():
         logger.error(
             "Plex connection test: SSL certificate verification failed for {} ({}: {}). "
             "If you're using a self-signed certificate or an internal CA, uncheck 'Verify SSL' "
-            "in Settings → Plex; otherwise check that Plex's certificate is valid and trusted.",
+            "in Settings, Servers and sources; otherwise check that Plex's certificate is valid and trusted.",
             plex_url,
             type(e).__name__,
             e,

@@ -256,7 +256,7 @@ def test_nobody_signed_out_can_read_the_switches_or_send_a_test_alert(env, monke
     assert service.autopilot.test_alerts == 0
 
 
-def test_the_real_app_starts_automatic_mode_and_its_sharing_page_holds_the_panel(tmp_path, monkeypatch):
+def test_the_real_app_starts_automatic_mode(tmp_path, monkeypatch):
     from media_preview_generator.web import auth, settings_manager
     from media_preview_generator.web.app import create_app
     from media_preview_generator.web.routes import clear_gpu_cache, limiter
@@ -274,9 +274,6 @@ def test_the_real_app_starts_automatic_mode_and_its_sharing_page_holds_the_panel
     monkeypatch.setattr(limiter, "enabled", False)
     try:
         client = sign_in(app.test_client())
-        response = client.get("/reprise/sharing")
-        assert response.status_code == 200
-        html = response.get_data(as_text=True)
         shown = client.get("/api/reprise/settings").json["autopilot"]
         changed = client.patch("/api/reprise/settings", json={"auto_send": False, "alerts": False}).json["autopilot"]
         stored = settings_manager.get_settings_manager(str(tmp_path))
@@ -298,8 +295,3 @@ def test_the_real_app_starts_automatic_mode_and_its_sharing_page_holds_the_panel
     assert (changed["auto_send"], changed["backfill"], changed["alerts"]) == (False, True, False)
     assert changed["status"]["auto_send_blocked"] is None  # nothing to report while the switch is off
     assert (stored.get("reprise_auto_send"), stored.get("reprise_alerts_enabled")) == (False, False)
-    for landmark in ("rpAutoSend", "rpBackfill", "rpAlerts", "rpTestAlert", "rpAlertResult", "rpAutoStatus"):
-        assert f'id="{landmark}"' in html, landmark
-    # The panel follows the Plex switch and stays hidden until the settings say there is an autopilot.
-    assert html.index('id="rpWritesEnabled"') < html.index('id="rpAutoPanel"') < html.index('id="rpClientForm"')
-    assert '<section class="rp-panel rp-auto" id="rpAutoPanel" aria-labelledby="rpAutoTitle" hidden>' in html

@@ -45,7 +45,7 @@ class TestGpuKeepsFailingNotification:
             "title": "GPU keeps failing: files are running on the CPU",
             "body_html": (
                 "<p class='mb-0'>Intel UHD Graphics 770 couldn't process the last 5 files, so they ran on the CPU "
-                "(slower). Last reason: hevc not supported. Check the GPU driver, and the GPU in Settings → Advanced → GPU device tuning.</p>"
+                "(slower). Last reason: hevc not supported. Check the GPU driver, and the GPU in Settings, When it works, Speed.</p>"
             ),
             "dismissable": True,
             "permanent_dismissable": False,
@@ -124,7 +124,7 @@ class TestGpuKeepsFailingNotification:
         assert card["body_html"] == (
             "<p class='mb-0'>Storage &lt;box&gt; Intel Arc A380 couldn't process the last 5 files, so they ran on the "
             "CPU (slower). Last reason: hevc not supported. Check the GPU driver on Storage &lt;box&gt;, then Rescan "
-            "GPUs on its Nodes page.</p>"
+            "GPUs in Settings, Helper machines.</p>"
         )
         assert "Settings → GPU" not in card["body_html"]
         assert card["action"] == {"href": "/nodes#node-n1", "label": "Open node"}
@@ -139,7 +139,7 @@ class TestGpuKeepsFailingNotification:
         monkeypatch.setattr(reg, "_registry", _Registry())
         _flag(f"node:n1:{KEY}", name="NAS Intel Arc A380")
         (card,) = _build_gpu_keeps_failing_notifications()
-        assert "Check the GPU driver on the node, then Rescan GPUs on its Nodes page." in card["body_html"]
+        assert "Check the GPU driver on the node, then Rescan GPUs in Settings, Helper machines." in card["body_html"]
         assert card["action"] == {"href": "/nodes#node-n1", "label": "Open node"}
 
     def test_a_local_gpu_card_has_no_node_link(self):

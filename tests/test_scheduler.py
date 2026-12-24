@@ -2161,7 +2161,7 @@ class TestPausedJobsAfterAScheduleChanges:
         expected = [
             f"Schedule 'nightly' ({schedule['id']}) no longer runs the kind of job its stop time paused: job "
             f"{job.id[:8]} ({job.library_name}) stays paused, and no later start tick of this schedule will resume it. "
-            "Resume or cancel it on the dashboard."
+            "Resume or cancel it in Activity."
         ]
         assert [w.strip() for w in warnings] == (expected if warned else [])
         assert jm.get_job(job.id).paused
@@ -2187,7 +2187,7 @@ class TestPausedJobsAfterAScheduleChanges:
         assert [w.strip() for w in warnings] == [
             f"Schedule 'nightly' ({schedule['id']}) was deleted while its job {check.id[:8]} "
             "(Plex loudness: All) is paused; no later start tick of this schedule will resume it. Resume "
-            "or cancel it on the dashboard."
+            "or cancel it in Activity."
         ]
         assert jm.get_job(check.id).paused and jm.get_job(check.id).status.value == "running"
 

@@ -203,6 +203,16 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_story_under (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, story INTEGER NOT NULL, basis TEXT NOT NULL, from_ms INTEGER, seen INTEGER NOT NULL, checked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_no_skip (version_id TEXT NOT NULL, kind TEXT NOT NULL, change_id TEXT NOT NULL, spans TEXT NOT NULL, accepted TEXT NOT NULL, removed_at REAL NOT NULL, PRIMARY KEY (version_id, kind))",
                 "CREATE TABLE IF NOT EXISTS reprise_owner_changes (id TEXT PRIMARY KEY, episode TEXT NOT NULL, kind TEXT NOT NULL, version_id TEXT NOT NULL, at REAL NOT NULL, pending TEXT, superseded INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', data TEXT NOT NULL)",
+                # A number that goes up whenever what the library holds changes, so pages can keep the list they worked
+                # out from it (see ``catalogue_stamp``). The database counts it itself, whoever writes the bindings.
+                "CREATE TABLE IF NOT EXISTS reprise_catalogue_stamp (id INTEGER PRIMARY KEY CHECK (id=1), value INTEGER NOT NULL)",
+                "INSERT OR IGNORE INTO reprise_catalogue_stamp VALUES (1,0)",
+                "CREATE TRIGGER IF NOT EXISTS reprise_binding_added AFTER INSERT ON reprise_bindings BEGIN UPDATE reprise_catalogue_stamp SET value=value+1; END",
+                "CREATE TRIGGER IF NOT EXISTS reprise_binding_removed AFTER DELETE ON reprise_bindings BEGIN UPDATE reprise_catalogue_stamp SET value=value+1; END",
+                "CREATE TRIGGER IF NOT EXISTS reprise_binding_changed AFTER UPDATE ON reprise_bindings "
+                "WHEN old.version_id<>new.version_id OR old.server_id<>new.server_id OR old.metadata<>new.metadata "
+                "OR old.active<>new.active OR old.rating_key<>new.rating_key "
+                "BEGIN UPDATE reprise_catalogue_stamp SET value=value+1; END",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -345,6 +355,11 @@ class RepriseStore:
 
     def transaction(self):
         return self.marker_store._tx()
+
+    def locked(self):
+        """``with store.locked():`` nobody else writes while the block looks at what is stored and changes it in several
+        steps; the pages go on reading. Never talk to Plex inside it."""
+        return self.marker_store._lock
 
     @staticmethod
     def _invalidate_binding_change(c, version_id):
@@ -536,14 +551,22 @@ class RepriseStore:
         """The ids of the other files Plex lists under the same episode as this one (a second copy of it, a 1080p next
         to a 4K), in order; empty when this is the episode's only file. Plex keeps one set of skip markers for the
         episode whichever copy plays, so a skip for one copy is a skip for all of them."""
+        return self.copies_of([media_version_id]).get(media_version_id, [])
+
+    def copies_of(self, media_version_ids):
+        """``{version_id: other_copies}`` for those of these files whose episode has more than one, in one statement."""
         with self.marker_store._reading() as c:
             rows = c.execute(
-                "SELECT DISTINCT o.version_id FROM reprise_bindings b JOIN reprise_bindings o "
+                "SELECT DISTINCT b.version_id AS one, o.version_id AS other FROM reprise_bindings b "
+                "JOIN reprise_bindings o "
                 "ON o.machine=b.machine AND o.rating_key=b.rating_key AND o.version_id<>b.version_id AND o.active=1 "
-                "WHERE b.version_id=? AND b.active=1 ORDER BY o.version_id",
-                (media_version_id,),
+                "WHERE b.version_id IN (SELECT value FROM json_each(?)) AND b.active=1 ORDER BY o.version_id",
+                (json.dumps(list(media_version_ids)),),
             ).fetchall()
-        return [row["version_id"] for row in rows]
+        found = {}
+        for row in rows:
+            found.setdefault(row["one"], []).append(row["other"])
+        return found
 
     def resolve_binding(self, identity: PlaybackIdentity):
         with self.marker_store._reading() as c:
@@ -580,6 +603,11 @@ class RepriseStore:
             {"version_id": version_id, "server_id": server, "metadata": json.loads(metadata)}
             for _, version_id, server, metadata in sorted(json.loads(packed), key=lambda row: row[0])
         ]
+
+    def catalogue_stamp(self):
+        """Goes up whenever anything ``catalogue`` answers from changes."""
+        with self.marker_store._reading() as c:
+            return c.execute("SELECT value FROM reprise_catalogue_stamp WHERE id=1").fetchone()[0]
 
     def skips_generation(self):
         """A number that moves whenever the library's files, their skips or the owner's answers change (counted since
@@ -873,6 +901,34 @@ class RepriseStore:
             )
         return media, bindings
 
+    def places(self, media_version_ids):
+        """``{version_id: (server_id, identity, metadata, duration_ms)}`` for the files a server still has."""
+        ids = list(media_version_ids)
+        with self.marker_store._reading(snapshot=True) as c:
+            media, bindings = self._media_and_bindings(c, ids)
+        found = {}
+        for i in ids:
+            remember(("bindings", i), bindings.get(i, []))
+            if i in media and i in bindings:
+                identity, server_id, metadata = bindings[i][0]
+                found[i] = (server_id, identity, metadata, json.loads(media[i])["duration_ms"])
+        return found
+
+    def has_media(self):
+        """Whether a library was read yet."""
+        with self.marker_store._reading() as c:
+            return c.execute("SELECT 1 FROM reprise_bindings WHERE active=1 LIMIT 1").fetchone() is not None
+
+    def files_of(self, server_id, rating_keys):
+        """``{rating_key: version_id}`` for the items of one server Reprise knows (the first file of each)."""
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT rating_key,min(version_id) AS version_id FROM reprise_bindings "
+                "WHERE active=1 AND server_id=? AND rating_key IN (SELECT value FROM json_each(?)) GROUP BY rating_key",
+                (server_id, json.dumps([str(key) for key in rating_keys])),
+            ).fetchall()
+        return {row["rating_key"]: row["version_id"] for row in rows}
+
     @staticmethod
     def _override_ids(c, media_version_id):
         return {
@@ -1088,9 +1144,23 @@ class RepriseStore:
         return [(kind, start, end) for row in rows if row[0] for kind, start, end in json.loads(row[0])]
 
     def written_spans_by_episode(self, version_ids):
-        """``{version_id: [(kind, start_ms, end_ms)]}`` of what is in force in Plex (applied, not undone) for each of these
+        """``{version_id: [(kind, start_ms, end_ms)]}`` of everything written to Plex and not undone for each of these
         files' episodes, a send for any copy of an episode counting for all of them (see ``written_spans``)."""
         found = {}
+        for version_id, spans in self._projections(version_ids):
+            found.setdefault(version_id, []).extend(spans)
+        return found
+
+    def last_written(self, version_ids):
+        """``{version_id: {kind: [(start_ms, end_ms)]}}``: what the latest of these writes put there of each kind."""
+        found = {}
+        for version_id, spans in self._projections(version_ids):
+            for kind in {span[0] for span in spans}:
+                found.setdefault(version_id, {})[kind] = [(start, end) for k, start, end in spans if k == kind]
+        return found
+
+    def _projections(self, version_ids):
+        """``(version_id, [(kind, start_ms, end_ms)])`` of each write in force for these files' episodes, oldest first."""
         ids = list(version_ids)
         for at in range(0, len(ids), 400):
             chunk = ids[at : at + 400]
@@ -1102,17 +1172,14 @@ class RepriseStore:
                         "FROM reprise_bindings b JOIN reprise_bindings o "
                         "ON o.machine=b.machine AND o.rating_key=b.rating_key AND o.active=1 "
                         "JOIN reprise_publication_changes c ON c.media_version_id=o.version_id AND c.state='applied' "
-                        f"WHERE b.active=1 AND b.version_id IN ({marks})",
+                        f"WHERE b.active=1 AND b.version_id IN ({marks}) ORDER BY c.rowid",
                         chunk,
                     ).fetchall()
                 except sqlite3.OperationalError:  # nothing has ever been sent: the journal does not exist yet
-                    return {}
+                    return
             for row in rows:
                 if row["projection"]:
-                    found.setdefault(row["version_id"], []).extend(
-                        (kind, start, end) for kind, start, end in json.loads(row["projection"])
-                    )
-        return found
+                    yield row["version_id"], [tuple(span) for span in json.loads(row["projection"])]
 
     def episode_keys(self, version_ids):
         """``{version_id: key}`` where files Plex lists under one episode (copies of it) share the key."""
@@ -1355,14 +1422,18 @@ class RepriseStore:
             found.setdefault(row["version_id"], []).append(row)
         return found
 
-    def correction(self, media_version_id, kind, status="open", approved=None):
-        """The latest correction of this kind in this state (and, when given, against this approved ``(start, end)``),
-        or None."""
+    def correction(self, media_version_id, kind, status="open", *, approved=None, proposed=None):
+        """The latest correction of this kind in this state, or None. ``approved``: only one against this approved
+        ``(start, end)``; ``proposed``: only the one that proposes exactly this ``(start, end)``."""
+        sql, args = "version_id=? AND kind=? AND status=?", [media_version_id, kind, status]
+        if approved is not None:
+            sql, args = sql + " AND approved_start=? AND approved_end=?", [*args, *approved]
+        if proposed is not None:
+            sql, args = sql + " AND start_ms=? AND end_ms=?", [*args, *proposed]
         with self.marker_store._reading() as c:
             row = c.execute(
-                "SELECT * FROM reprise_corrections WHERE version_id=? AND kind=? AND status=? "
-                "AND (? IS NULL OR (approved_start=? AND approved_end=?)) ORDER BY COALESCE(decided_at,created_at) DESC LIMIT 1",
-                (media_version_id, kind, status, *((None, None, None) if approved is None else (1, *approved))),
+                f"SELECT * FROM reprise_corrections WHERE {sql} ORDER BY COALESCE(decided_at,created_at) DESC LIMIT 1",
+                args,
             ).fetchone()
         return dict(row) if row else None
 

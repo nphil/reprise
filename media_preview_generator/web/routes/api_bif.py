@@ -845,7 +845,7 @@ def bif_servers_search(server_id: str):
         logger.warning(
             "BIF Viewer: search on media server {!r} failed ({}: {}). "
             "Searches against other configured servers still work. "
-            "Verify the server's URL, credentials, and reachability under Settings → Media Servers; "
+            "Verify the server's URL, credentials, and reachability under Settings, Servers and sources; "
             "use 'Test Connection' to confirm it's healthy.",
             server_id,
             type(exc).__name__,

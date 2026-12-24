@@ -1109,7 +1109,7 @@ class TestWhichDatabaseHalfAServerGets:
         publisher = publisher_for(MagicMock(), config)
         reset_settings_manager()
         assert isinstance(publisher._db, RemotePlexDb)
-        # Its messages call it by its name on the Nodes page.
+        # Its messages call it by its name in Settings, Helper machines.
         assert (publisher._db.agent_details()["url"], publisher._db.agent_details()["name"]) == (URL, "Plex box")
 
     def test_the_factory_gives_a_plex_server_without_one_the_local_half(self):

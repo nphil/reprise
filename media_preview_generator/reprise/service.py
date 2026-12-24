@@ -24,8 +24,10 @@ from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
 from . import artwork, boundary, chapters, consensus, jump_preview, memory, patterns, recovery, reviewrules, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
+from .folders import plex_database_findings, sending_refusal
 from .identity import currency, media_version, one_look, realpath
 from .models import (
+    READS_AGAIN,
     SUGGESTION_ORIGINS,
     AnalysisDraft,
     AnalysisRefused,
@@ -34,7 +36,6 @@ from .models import (
     is_owner_span,
 )
 from .policy import eligible_ranges, owner_blockers
-from .setup_guide import plex_database_findings, sending_refusal
 from .verification_profile import PROFILE_FINGERPRINT, is_accepted_policy, is_current_profile
 
 _SERVICE = None
@@ -1138,11 +1139,15 @@ class RepriseService:
         bindings = self._bindings(media_version_id)
         if not version or not bindings or not any(self._valid_binding(version, *b) for b in bindings):
             raise FileNotFoundError("Media is unavailable or no longer current")
+        return self.frames(), version
+
+    def frames(self):
+        """The one maker of pictures, with its cache folder."""
         if self._frames is None:
             from .frames import Frames
 
             self._frames = Frames(ffmpeg_binary(), os.path.join(self.job_manager.config_dir, "reprise-frames"))
-        return self._frames, version
+        return self._frames
 
     def open_stream(self, media_version_id):
         version = self.store.get_media(media_version_id)
@@ -1246,8 +1251,8 @@ class RepriseService:
         and nothing else. The file must be as Reprise read it either way."""
         with one_look():
             version = self.store.get_media(media_version_id)
-            if not version or not any(self._valid_binding(version, *b) for b in self._bindings(media_version_id)):
-                raise ValueError("Media is unavailable or stale")
+            if gone := self._unavailable_code(version, self._bindings(media_version_id)):
+                raise ValueError(f"{STALE_REASONS[gone][1]} {READS_AGAIN}")
             result = self.store.get_result(media_version_id)
             usable = bool(result) and result.freshness == "current" and self._references_current(result)
             if not usable and not own_times:
