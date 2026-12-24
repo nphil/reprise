@@ -159,7 +159,7 @@ def test_a_changed_payload_or_signature_or_another_secret_is_refused():
 
     for bad in (
         f"{version}.{forged_body}.{signature}",  # another action's payload under this signature
-        f"{version}.{body}.{signature[:-2]}AA",
+        f"{version}.{body}.{signature[:-2]}{'AA' if signature[-2:] != 'AA' else 'BA'}",
         f"{version}.{body[:-1]}{'A' if body[-1] != 'A' else 'B'}.{signature}",
     ):
         with pytest.raises(TokenError) as refused:
