@@ -627,13 +627,14 @@ history; they do not pass pending sibling requests into new jobs. Every job that
 jobs, then starts a background cleanup once it has given back its slot (at most one running, and at most one start an
 hour). It checks up to 2,000 fingerprinted files on disk for at most 60 s, those checked longest ago first, and clears
 the cached fingerprints (and the matches made with them) of files gone from a folder that still exists, or marked missing for 30 days. The app log
-line, not the job's, is `Cleared the cached audio fingerprints of N file(s) no longer on disk`. A webhook's file joins a
-webhook job that hasn't read its files yet (renamed "Intro & Credits · N files") while it stays within 500 files,
-instead of queuing another: one from the same sender with the same pin, or one already covering its season folder.
+line, not the job's, is `Cleared the cached audio fingerprints of N file(s) no longer on disk`. Only a job started
+by hand (`source` `manual`, `inspector` or `inspector_season`) runs. Nothing creates one for a webhook, a scan, a
+schedule or a finished preview job, and one queued with any other `source` ends at once with `Not run: Reprise finds
+intros and credits itself`; Reprise analyzes new files itself.
 
 **Check servers** (`reconcile: true`, `source: "reconcile"`, named "Intro & Credits · Check servers") is created by
-`POST /api/markers/reconcile`, and by an internal job that runs it every day at 04:30 while Intro & Credits is on
-anywhere (during quiet hours or Pause All the queued job waits for processing to resume). It is not a user schedule. LOW priority unless the request sets one.
+`POST /api/markers/reconcile`. Nothing runs it daily, and as it was not started by hand in the sense above it
+now ends without running. It is not a user schedule. LOW priority unless the request sets one.
 While it runs, its config also carries `check_servers_listing` (the files it listed), so a run revived after a restart checks those same files; the key is dropped when the job ends.
 Only one is queued or running at a time: asking again (a **Re-run** of a finished one included) returns that job. It
 reads back every item this app published (`item_publish_state` with status `written`) on each enabled server with

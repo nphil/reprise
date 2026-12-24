@@ -56,6 +56,35 @@ Differences of 1 second or less are not flagged. Plex flags are only raised for 
 
 Each row also has `published_automatically`: true when `published` is true and the latest applied change was made by Reprise's own automatic sending (see [Automatic mode](#automatic-mode)), otherwise false.
 
+## One skip in one step
+
+For a player or a screen that sets one episode's skip while it is in front of you: the answer is saved, the same answer is given to every other copy of the episode, and it is sent to Plex in the same call, through the ordinary publication (backup first, journalled, read back, undoable). Owner only, with the same sign-in and token rules as `approvals/decide`.
+
+`POST /api/reprise/skips` takes one of
+
+```json
+{"media_version_id": "<id>", "kind": "credits", "start_ms": 1290000, "end_ms": 1308000, "scene_follows": true, "expected_revision": 3}
+{"media_version_id": "<id>", "kind": "intro", "none": true}
+```
+
+The first sets your own skip (`kind` is `intro` or `credits`), with or without an analysis of the episode, replacing whatever skip of that kind it had. `none` says the episode has no skip of that kind: every skip of it is taken out on every copy, Plex's own marker included, and Reprise never sends one there again. `expected_revision` is optional (`0` for an episode with no result yet); when the episode's skips changed since, nothing is done (`409`, `"error": "changed"`).
+
+Credits that end less than 30 seconds before the file does (and are not run to its end), with no chapter naming story after them, are refused with `422` and `"ask": "scene_follows"`: send them again with `"scene_follows": true` when a scene comes after them. That word is stored with the skip, so it is never run on to the end of the file, later checks and re-sends accept it, and no correction moves it further into the scene. Without chapters, `approvals/decide` and a Library review still accept such an end as before.
+
+It answers
+
+```json
+{"state": "in_plex", "message": "Saved and in Plex.", "skip": {"kind": "credits", "start_ms": 1290000, "end_ms": 1308000}, "revision": 4, "undo": "<token>"}
+```
+
+`skip` is what the episode now holds for that kind, `null` when none. `state` is `in_plex` (written and read back), `waiting` (kept: someone is watching, Plex is busy or another change is being written; `message` says why, and Reprise sends it by itself) or `saved` (sending to Plex is switched off in Settings; it is sent once it is on). A change that could not be sent survives a restart and goes with the next automatic pass (every minute) before anything Reprise sends by itself, whether or not automatic sending is on. Only the last change of a kind of an episode is sent. When Plex will not take a change at all, nothing is saved and the answer is `422` with the reason.
+
+Errors are `400` (`invalid`), `404` (`not_found`), `409` (`changed`) and `422` (`near_end`, `refused`), each `{"error": "<code>", "message": "<one sentence>"}`.
+
+`POST /api/reprise/skips/undo` `{"undo": "<token>"}` puts the episode's answer and Plex back to how they were before that change, with the same answer shape (its own `undo` does the change again). `409` when something newer was set for that kind since.
+
+`GET /api/reprise/skips?media_version_id=<id>` answers `{"episode": {"title", "show", "season", "episode", "duration_ms"}, "revision", "skips": [{"kind", "start_ms", "end_ms", "set_by", "state"}]}`. `set_by` is `you`, `reprise` or `plex` (Plex's own marker); `state` is `in_plex`, `waiting` or `saved` as above. It reads one episode from Plex.
+
 ## Setting a skip exactly
 
 The owner can set the exact intro or credits skip for one episode, where Reprise found nothing, found it somewhere else or could not confirm it. It is one review edit, saved like any other (`PATCH /api/reprise/media/<media_id>/review` with the result's `expected_revision`), that names no existing range:
@@ -159,7 +188,7 @@ The owner’s Library list (`GET /api/reprise/media`) includes an optional relat
 
 Example, clearing the whole list from a script: `curl -X POST -H "Authorization: Bearer $WEBHOOK_SECRET" -H 'Content-Type: application/json' -d '{"action":"dismiss","all":true}' https://<host>/api/reprise/approvals/automatic/notices`.
 
-`POST /api/reprise/approvals/decide` takes `{"media_version_id", "expected_revision", "kind", "decision"}` and, optionally, `start_ms` and `end_ms` (a moved time), `span_id` and `range_ids`. A `skip` with both times needs no analysis (see [Setting a skip exactly](#setting-a-skip-exactly); `expected_revision` is `0` for an episode that has no result). `decision` is `skip`, `keep` or `restore`. A card is one per episode and kind (`copies` lists the other files of the episode, and an answer applies to all of them; the `undo` carries `copies` for each file it took and a `restore` takes them back). Each card has `rule` (`story`, `different`, `correction` or `blocked`) and `human`, one plain sentence why it needs the owner. `expected_revision` is the revision the page last read: a stale one is `409` (`{"error": "Conflict; refresh and try again"}`) and nothing is written. `keep` on an episode with such a story item leaves Plex's skip as it is, remembers the answer (the analysis is not edited, so `revision` is unchanged) and its `undo` asks again. Every answer carries `revision` and an `undo` body that, sent back with `decision: "restore"`, takes the answer back. The `undo` of a `skip` also carries what that skip replaced, and puts it back: your earlier times (`start_ms`, `end_ms`), or your "no skip here" (the `change_id` of that removal). 
+`POST /api/reprise/approvals/decide` takes `{"media_version_id", "expected_revision", "kind", "decision"}` and, optionally, `start_ms` and `end_ms` (a moved time), `span_id`, `range_ids` and `scene_follows` (see [One skip in one step](#one-skip-in-one-step); an `undo` carries it when the skip it restores has it). A `skip` with both times needs no analysis (see [Setting a skip exactly](#setting-a-skip-exactly); `expected_revision` is `0` for an episode that has no result). `decision` is `skip`, `keep` or `restore`. A card is one per episode and kind (`copies` lists the other files of the episode, and an answer applies to all of them; the `undo` carries `copies` for each file it took and a `restore` takes them back). Each card has `rule` (`story`, `different`, `correction` or `blocked`) and `human`, one plain sentence why it needs the owner. `expected_revision` is the revision the page last read: a stale one is `409` (`{"error": "Conflict; refresh and try again"}`) and nothing is written. `keep` on an episode with such a story item leaves Plex's skip as it is, remembers the answer (the analysis is not edited, so `revision` is unchanged) and its `undo` asks again. Every answer carries `revision` and an `undo` body that, sent back with `decision: "restore"`, takes the answer back. The `undo` of a `skip` also carries what that skip replaced, and puts it back: your earlier times (`start_ms`, `end_ms`), or your "no skip here" (the `change_id` of that removal). 
 
 **Removing Plex's own skip (owner only).** `decision: "remove"` takes every Plex marker of `kind` (`intro` or `credits`) out of the episode, through the same owner publish path as an approval: today's Plex database backup first (refused, nothing written, if it cannot be made), journalled in the publication journal, read back from Plex after writing, and undoable. It is refused, in plain words and with nothing written, when sending to Plex is off, when Plex holds no skip of that kind, when the owner approved a skip of that kind for the episode (undo that first), or when `expected_revision` is stale (`409`). Every copy (media version) of the episode is handled the way a send handles them. The answer is `{"revision", "change_id", "removed": [{"start_ms", "end_ms"}], "backup", "undo"}`; `undo` is `{"decision": "restore_plex_skip", "kind", "change_id"}`, which puts Plex back exactly as it was (`/approvals/undo` with that `change_id` does the same). A season card's `plex_markers` (`[{"start_ms", "end_ms"}]`) lists what Plex serves now for its kind, so a client offers the action only where it is not empty.
 

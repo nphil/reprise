@@ -52,6 +52,7 @@ from .verification_profile import ACCEPTED_POLICY_VERSIONS
 KINDS = ("intro", "credits")
 LOOKS_PER_PASS = 40  # most episodes looked at in one pass
 SENDS_PER_PASS = 3  # most episodes sent in one pass
+CUT_OFF_S = 120  # how long a write may sit unfinished before it counts as cut off
 RECHECK_S = 30 * 60  # how long before an analysis that was not ready is looked at again
 FAILED_RETRY_S = 6 * 3600  # how long before a send that failed is tried again
 FAILED_TRIES = 3  # after this many failures an episode is left for the owner
@@ -1234,16 +1235,17 @@ WAITING_ALERT_AFTER_S = 3600  # the owner is told when an approval has waited th
 
 
 class QueuedSender(AutoSender):
-    """Sends the owner's own approvals again that could not reach Plex when the owner sent them.
+    """Sends what the owner changed or approved that could not reach Plex at the time, before anything Reprise sends by
+    itself.
 
-    A send that Plex's database stopped (it was busy or unreachable, or its layout is one this Reprise does not know
-    yet) leaves the approval in place and puts the episode in ``reprise_send_queue``. This sender tries each queued
-    episode again when it is due, through the very same prepare, backup and apply a manual send goes through, so
-    nothing is checked less. It shares the pause, the hold while someone is watching and the backup rules of the
-    sender of sure matches, but not its switch: the owner approved these, and only the Settings switch for sending to
-    Plex at all (``writes_enabled``) stands in the way."""
+    A one-step change (``onestep``) that could not be sent stays ``pending`` in its own record, and a season send that
+    Plex's database stopped puts the episode in ``reprise_send_queue``. This sender tries each again when it is due,
+    through the very same prepare, backup and apply a manual send goes through, so nothing is checked less. It shares
+    the pause, the hold while someone is watching and the backup rules of the sender of sure matches, but not its
+    switch: the owner approved these, and only the Settings switch for sending to Plex at all (``writes_enabled``)
+    stands in the way."""
 
-    TABLE = _ATTEMPTS_TABLE  # unused: what this sender decides is kept in the publisher's queue
+    TABLE = _ATTEMPTS_TABLE  # it decides nothing of its own; this is where cut-off automatic sends are finished
 
     def __init__(self, service, concerns, state, *, config_dir, clock=time.time, backup=None, hold=None):
         super().__init__(
@@ -1258,14 +1260,16 @@ class QueuedSender(AutoSender):
         )
 
     def sweep(self, now=None):
-        """Send the queued approvals that are due. Returns how many reached Plex."""
+        """Send the owner's changes and queued approvals that are due. Returns how many reached Plex."""
         now = self._clock() if now is None else now
         publisher = self.service.publisher
         if publisher is None:
             return 0
+        self._finish_interrupted(now)  # a write that was cut off would hold everything below back
+        self._finish_cut_off()
+        sent, reachable = self._owner_changes(now)
         queued = publisher.queued_sends()
-        sent = 0
-        if queued and not self.blocked(now):
+        if queued and reachable and not self.blocked(now):
             due = [row for row in queued if row["retry_after"] <= now]
             for row in due[:SENDS_PER_PASS]:
                 if is_shutting_down() or self.blocked(now):
@@ -1284,6 +1288,63 @@ class QueuedSender(AutoSender):
                     break
         self._tell(publisher.queued_sends(), now)
         return sent
+
+    def _finish_cut_off(self):
+        """The same for a change of the owner's that a restart cut off mid-write: Plex is only read, and what did not
+        arrive is sent again by ``_owner_changes``."""
+        from . import onestep
+        from .approvals import OWNER
+
+        publisher = self.service.publisher
+        if not publisher.unfinished_writes():
+            return
+        for change in onestep.pending(self.service):
+            for row in publisher.list_changes(change["version_id"]):
+                # a write takes seconds; one this old is not running any more
+                if row["actor"] != OWNER or row["state"] != "applying" or time.time() - row["updated_at"] < CUT_OFF_S:
+                    continue
+                try:
+                    publisher.recover(row["id"], OWNER)
+                except Exception:
+                    logger.opt(exception=True).warning("Reprise could not check a change that was cut off")
+
+    def _owner_changes(self, now):
+        """Send every one-step change that is due (the owner asked for each, so there is no limit per pass):
+        ``(how many reached Plex, whether Plex could be reached)``."""
+        from . import onestep
+
+        sent = 0
+        for change in onestep.pending(self.service):
+            if change["retry_after"] > now:
+                continue
+            if is_shutting_down() or self.blocked(now):
+                break
+            try:
+                state, _why = onestep.send_pending(self.service, change, now)
+            except Exception:
+                logger.opt(exception=True).warning("Reprise could not send a change you made. It will try again")
+                continue
+            if state == "in_plex":
+                sent += 1
+                logger.info("Reprise sent a change you made to Plex by itself")
+            elif state == "uncertain":
+                self._unsure(change["version_id"], now)
+                break
+            elif state == "unreachable":
+                return sent, False
+        return sent, True
+
+    def _unsure(self, version_id, now):
+        """Stop sending for a while and tell the owner which episode to look at."""
+        self._pause(now, UNCERTAIN_PAUSE_S, "Paused for a while because Reprise can't tell whether Plex took a change.")
+        bindings = self.service._bindings(version_id)
+        label = label_of(bindings[0][2]) if bindings else "an episode"
+        self.concerns.raise_problem(
+            f"{UNCERTAIN_KEY}:{version_id}",
+            "Check a change in Plex",
+            f"Reprise can't tell whether Plex took the skips you approved for {label}. It paused "
+            "automatic sending for 6 hours and won't send them again. Check the episode in Reprise.",
+        )
 
     def _one(self, version_id, now):
         """Try one queued episode: ``sent``, ``gone`` (nothing left to send), ``later`` or ``stop`` (Plex can't be
@@ -1308,15 +1369,7 @@ class QueuedSender(AutoSender):
             return "sent" if status == "sent" else "gone"
         if status == "uncertain":
             publisher.unqueue_send(version_id)
-            self._pause(
-                now, UNCERTAIN_PAUSE_S, "Paused for a while because Reprise can't tell whether Plex took a change."
-            )
-            self.concerns.raise_problem(
-                f"{UNCERTAIN_KEY}:{version_id}",
-                "Check a change in Plex",
-                f"Reprise can't tell whether Plex took the skips you approved for {label_of(bindings[0][2])}. It paused "
-                "automatic sending for 6 hours and won't send them again. Check the episode in Reprise.",
-            )
+            self._unsure(version_id, now)
             return "stop"
         if status == "failed":  # only the owner can fix this one: it waits in To approve with its reason
             publisher.unqueue_send(version_id)
@@ -1326,6 +1379,12 @@ class QueuedSender(AutoSender):
 
     def _tell(self, queued, now):
         """Tell the owner once when approved skips have waited a long time, and again when they are all sent."""
+        from . import onestep
+
+        queued = queued + [
+            {"queued_at": c["at"], "reason": c["reason"] or "Sending them has not worked yet."}
+            for c in onestep.pending(self.service)
+        ]
         old = [row for row in queued if now - row["queued_at"] >= WAITING_ALERT_AFTER_S]
         if old:
             self.concerns.raise_problem(

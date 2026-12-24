@@ -44,8 +44,8 @@ Verification compares all selected native audio channels without downmixing. Bef
 
 ## When it runs
 
-- **On import.** When Sonarr or Radarr imports a file, the app makes the previews first, then detects the intro and credits.
-- **Across a library.** Start an Intro & Credits job for the libraries you choose, or put one on a schedule.
+- **On import.** When Sonarr or Radarr imports a file, Reprise analyzes it for its intro and credits.
+- **By hand.** You can still start an Intro & Credits job for the libraries you choose; nothing starts one by itself.
 - **On your worker groups.** It runs on any [worker group](guides.md#worker-groups-and-availability) that allows Intro & Credits, in the same job queue and with the same priorities as previews.
 - **Only where you [turn it on](guides.md#turning-it-on).** Each server has its own **Send intro & credits markers to this server** switch, off by default, and an **Intro & Credits** column on its Libraries tab.
 

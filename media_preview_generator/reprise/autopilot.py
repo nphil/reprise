@@ -471,10 +471,11 @@ class Autopilot:
             self._step("checking whether anyone is watching Plex", self._check_playback, now)
             self._step("looking for new files", self._reconcile_if_due, now)
             self._step("planning the backfill", self._backfill_if_due, now)
+            # what the owner changed or approved goes first, before anything Reprise sends by itself
+            self._step("sending your changes that could not be sent before", self.queued_sender.sweep, now)
             self._step("sending sure matches to Plex", self.sender.sweep, now)
             self._step("sending the local model's high-confidence skips to Plex", self.local_sender.sweep, now)
             self._step("making Plex's own skips exact where sources agree", self.refine_sender.sweep, now)
-            self._step("sending the skips you approved that could not be sent before", self.queued_sender.sweep, now)
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)
             self._step("writing down how many skips wait in Review", self.queue_watch.run, now)

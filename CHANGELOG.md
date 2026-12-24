@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The old intro and credits finder no longer starts by itself.** Every new episode or film also started the older finder, whose results can no longer be sent to Plex, so it only used up the server. New files, scans and schedules no longer start it, jobs of it still waiting end at once with "Not run", and its daily "Check servers" run is gone. Reprise analyzes new files exactly as before. You can still start it by hand.
+- **Change a skip and it is in Plex, in one step.** A new way for the screens to set one episode's intro or credits, or say it has none, and send it in the same go, with one-tap undo.
+- **A change that cannot be sent right away is no longer forgotten.** If someone is watching or Plex is busy, Reprise keeps it and sends it by itself, before anything else it sends, even when automatic sending is off.
+- **A short scene after the ending can be kept whole.** Credits may now stop just before the end when you say a scene follows.
+- **"No intro" and "no credits" work on episodes Reprise has not analyzed yet.**
+- **Much faster: setting and sending a skip while episodes are being analyzed.** Most of the wait went into reading every file in the library to send one episode, and into looking at the same file over and over. Reprise now reads only that episode's entries and looks at each file once.
 - **Fixed: a missing ending found while its check was on was never taken up.** It was marked as already done the moment it was found, so an episode Reprise had not analyzed yet was never analyzed and got no skip.
 - **The two exact-opening checks can now do it by themselves.** Once one has 30 checked openings over 7 days with nothing wrong and you turn it on, a new episode gets the exact opening without you approving anything: it takes the place of Plex's, or fills the gap, and goes out in the same send as the credits. Your own answers and "no skip here" always win, a Plex skip that changed is left alone, and every send can be undone. While they only watch, nothing changes.
 - **Fixed: false "lookup failed" lines in the log.** Looking back at an episode asks no online database on purpose, yet each such look logged a failed lookup, about 150 lines an hour. It now says nothing; a database that really fails still shows.

@@ -1,6 +1,6 @@
-"""A webhook queues its Intro & Credits and loudness jobs when it arrives, with its pin, item ids and delay.
+"""A webhook queues its loudness job when it arrives, with its pin and delay, and tells Reprise.
 
-The jobs are queued beside the preview job, not by it: none waits for another, and Previews being off for the file's
+The job is queued beside the preview job, not by it: neither waits for the other, and Previews being off for the file's
 library never holds them up. The end-to-end journeys (each sender route, restart during the delay, vendor pins,
 Previews off) are in tests/journeys/test_journey_webhook_jobs_per_feature.py.
 """
@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.markers import triggers
-from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web import webhooks as wh
 
 SONARR_PATH = "/data/TV Shows/Show (2023)/Season 02/Show - S02E04.mkv"
@@ -88,9 +87,9 @@ def _schedule(source, path, **kwargs):
 def test_a_sender_webhook_queues_its_jobs_on_arrival_with_the_preview_pin(source, server_id, pin):
     with patch(SUBMIT_JOBS, return_value=["ic-1"]) as submit:
         assert _schedule(source, SONARR_PATH, **({"server_id": server_id} if server_id else {})) is True
-    submit.assert_called_once_with(paths=[SONARR_PATH], source=source, pin=pin, item_id_hints=None, delay_s=60)
+    submit.assert_called_once_with(paths=[SONARR_PATH], source=source, pin=pin, delay_s=60)
     (batch,) = wh._pending_batches.values()
-    assert batch["server_id_pin"] == pin  # the preview job publishes where its Intro & Credits job does
+    assert batch["server_id_pin"] == pin  # the preview job publishes where its loudness job does
 
 
 def _reprise_service(monkeypatch, autopilot):
@@ -160,17 +159,8 @@ def test_a_duplicate_sender_webhook_queues_nothing():
     submit.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("hints", "server_id_filter", "expected_hints", "pin"),
-    [
-        ({"jf-1": "abc"}, None, {"/data/Movies/Foo.mkv": {"jf-1": "abc"}}, None),
-        ({"plex-1": "9"}, None, {"/data/Movies/Foo.mkv": {"plex-1": "9"}}, None),
-        (None, None, None, None),
-        ({"jf-1": ""}, None, None, None),  # empty ids are dropped before they reach the jobs
-        ({"jf-1": "abc"}, "jf-1", {"/data/Movies/Foo.mkv": {"jf-1": "abc"}}, "jf-1"),  # /api/webhooks/server/<id>
-    ],
-)
-def test_a_vendor_webhook_hands_its_item_ids_and_pin_to_its_jobs(hints, server_id_filter, expected_hints, pin):
+@pytest.mark.parametrize("pin", [None, "jf-1"])  # "jf-1": /api/webhooks/server/<id>
+def test_a_vendor_webhook_hands_its_pin_to_its_jobs(pin):
     with (
         patch.object(wh, "_check_and_record_dedup", return_value=None),
         patch(SUBMIT_JOBS, return_value=[]) as submit,
@@ -179,13 +169,11 @@ def test_a_vendor_webhook_hands_its_item_ids_and_pin_to_its_jobs(hints, server_i
             source="jellyfin",
             title="Foo",
             canonical_path="/data/Movies/Foo.mkv",
-            item_id_by_server=hints,
-            server_id_filter=server_id_filter,
+            item_id_by_server={"jf-1": "abc"},
+            server_id_filter=pin,
         )
     assert job_id is not None
-    submit.assert_called_once_with(
-        paths=["/data/Movies/Foo.mkv"], source="jellyfin", pin=pin, item_id_hints=expected_hints, delay_s=60
-    )
+    submit.assert_called_once_with(paths=["/data/Movies/Foo.mkv"], source="jellyfin", pin=pin, delay_s=60)
 
 
 def test_the_vendor_jobs_use_the_sanitised_source():
@@ -206,37 +194,12 @@ def test_a_duplicate_vendor_webhook_creates_no_job():
     submit.assert_not_called()
 
 
-class TestSubmitWebhookJobs:
-    def test_items_carry_the_sender_of_each_file_and_every_job_gets_the_delay(self):
-        hints = {"/a.mkv": {"jf-1": "abc"}}
-        with (
-            patch("media_preview_generator.markers.triggers.submit_follow_ups", return_value=["ic-1"]) as follow_ups,
-            patch(
-                "media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]
-            ) as loudness,
-        ):
-            queued = triggers.submit_webhook_jobs(
-                paths=["/a.mkv", "/b.mkv"], source="sonarr", pin="plex-1", item_id_hints=hints, delay_s=45
-            )
-        assert queued == ["ic-1", "ld-1"]
-        follow_ups.assert_called_once_with(
-            preview_job_id=None,
-            items=[
-                ProcessableItem(canonical_path="/a.mkv", server_id="jf-1", item_id_by_server={"jf-1": "abc"}),
-                ProcessableItem(canonical_path="/b.mkv", server_id="", item_id_by_server={}),
-            ],
-            source="sonarr",
-            pin="plex-1",
-            delay_s=45,
-        )
-        loudness.assert_called_once_with(None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
-
-    def test_an_intro_credits_failure_still_queues_loudness(self):
-        with (
-            patch("media_preview_generator.markers.triggers.submit_follow_ups", side_effect=RuntimeError("boom")),
-            patch("media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]),
-        ):
-            assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin=None) == ["ld-1"]
+def test_a_webhook_queues_only_the_loudness_job():
+    with patch(
+        "media_preview_generator.markers.triggers._submit_loudness_follow_up", return_value=["ld-1"]
+    ) as loudness:
+        assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin="plex-1", delay_s=45) == ["ld-1"]
+    loudness.assert_called_once_with(None, ["/a.mkv"], "sonarr", "plex-1", delay_s=45)
 
 
 def _library_server(sid, *, previews, remote="/data/tv", output=None):
@@ -306,7 +269,7 @@ class TestWhyNoJob:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().set("media_servers", [_library_server("a", previews=False)])
-        assert wh._why_no_job(self.PATH, None) == "Previews, Intro & Credits and loudness are all off for its library"
+        assert wh._why_no_job(self.PATH, None) == "Previews and loudness are both off for its library"
 
     def test_a_server_with_preview_thumbnails_off_says_so(self):
         from media_preview_generator.web.settings_manager import get_settings_manager

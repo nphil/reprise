@@ -389,8 +389,8 @@ def _why_no_job(path: str, pin: str | None) -> str:
             for cfg in servers
             for candidate in candidates
         ):
-            return "Preview thumbnails are off for its server, and Intro & Credits and loudness are off for its library"
-        return "Previews, Intro & Credits and loudness are all off for its library"
+            return "Preview thumbnails are off for its server, and loudness is off for its library"
+        return "Previews and loudness are both off for its library"
     hint = _build_path_mapping_mismatch_hints([path], servers).get(path)
     return f"no library on your servers holds {path}" + (f". {hint}" if hint else "")
 
@@ -400,9 +400,8 @@ def _queue_webhook_jobs(
     path: str,
     pin: str | None,
     delay: int,
-    item_id_hints: dict[str, dict[str, str]] | None = None,
 ) -> list[str]:
-    """Queue the webhook's Intro & Credits and loudness jobs, each only where that feature is on for the file.
+    """Queue the webhook's loudness job, where that feature is on for the file.
 
     Reprise's own automatic mode is told about the file too, whatever those features are set to: it reads Plex for the
     file itself (and a webhook that comes before Plex has scanned the file is not lost).
@@ -410,7 +409,7 @@ def _queue_webhook_jobs(
     from ..markers.triggers import submit_webhook_jobs
 
     _nudge_reprise(path, delay)
-    return submit_webhook_jobs(paths=[path], source=source, pin=pin, item_id_hints=item_id_hints, delay_s=delay)
+    return submit_webhook_jobs(paths=[path], source=source, pin=pin, delay_s=delay)
 
 
 def _nudge_reprise(path: str, delay: int) -> None:
@@ -584,7 +583,7 @@ def create_vendor_webhook_job(
         # Jellyfin sender alone, else every server.
         previews_pin = server_id_filter or (b_sid if b_stype not in (None, "plex") else None)
         if not _previews_wanted(canonical_path, previews_pin):
-            queued = _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
+            queued = _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay)
             if not queued:
                 logger.info(
                     "Webhook from {}: '{}' ignored — {}",
@@ -651,7 +650,7 @@ def create_vendor_webhook_job(
         with _pending_lock:
             _forget_dispatch(safe_source, server_id, canonical_path)
         raise
-    _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
+    _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay)
     _add_history_entry(
         safe_source,
         "Webhook",

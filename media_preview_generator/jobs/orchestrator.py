@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_REPRISE
+from ..job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_REPRISE
 from ..markers.models import utcnow as _utcnow
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, publisher_needs_retry
@@ -1143,7 +1143,7 @@ def _run_recently_added_multi_server(
     Emby/Jellyfin's ``DateCreated`` sort) so the orchestrator stays
     vendor-agnostic.
 
-    ``follow_up_kinds`` limits the Intro & Credits / loudness jobs queued for the new files (None = both);
+    ``follow_up_kinds`` limits the loudness and Reprise jobs queued for the new files (None = loudness only);
     ``make_previews=False`` only lists the files and queues those follow-ups, with no preview dispatch.
 
     Returns the aggregated ProcessingResult counts. ``warnings_out``
@@ -1212,7 +1212,13 @@ def _run_recently_added_multi_server(
     if job_id and not (cancel_check and cancel_check()):
         listed = [item for _cfg, item in all_items]
         _remember_item_origins(job_id, listed, config, registry)
-        queued_follow_ups = _queue_intro_credits_follow_ups(job_id, listed, server_id_filter, kinds=follow_up_kinds)
+        from ..markers.job_runner import RECENTLY_ADDED_SOURCE
+
+        queued_follow_ups = {}
+        if follow_up_kinds is None or JOB_KIND_LOUDNESS in follow_up_kinds:
+            queued_follow_ups[JOB_KIND_LOUDNESS] = _queue_loudness_follow_up(
+                job_id, listed, server_id_filter, source=RECENTLY_ADDED_SOURCE
+            )
         if follow_up_kinds and JOB_KIND_REPRISE in follow_up_kinds and not enumeration_errors:
             from ..markers.freeze import Freeze
 
@@ -1298,7 +1304,6 @@ def _remember_item_origins(job_id: str, items: list, config, registry) -> None:
 
 
 _FOLLOW_UP_NAMES = (
-    (JOB_KIND_INTRO_CREDITS, "Intro & Credits"),
     (JOB_KIND_LOUDNESS, "Plex loudness"),
     (JOB_KIND_REPRISE, "Reprise"),
 )
@@ -1378,42 +1383,6 @@ def _queue_reprise_follow_ups(job_id, items):
                         "Could not queue Reprise for recently added library {} on {}", library_id, server_id
                     )
             return queued
-
-
-def _queue_intro_credits_follow_ups(
-    job_id: str, items: list, pin: str | None, *, kinds: Collection[str] | None = None
-) -> dict[str, list[str]]:
-    """Queue the Intro & Credits jobs for a Recently Added scan's files, as a webhook's are queued.
-
-    Each names this preview job as its companion and publishes where the file's previews do
-    (``markers.triggers.submit_follow_ups``); none waits for it.
-    Queued before the dispatch, like a webhook's: a job revived after a restart lists its files again, and files a
-    waiting follow-up already lists aren't queued twice. Never raises: a markers problem must not cost the scan its
-    previews.
-
-    Args:
-        job_id: The Recently Added preview job.
-        items: The files it listed, with the server each came from.
-        pin: The scan's server pin (``server_id_filter``); None when unpinned.
-        kinds: Which follow-ups to queue (``JOB_KIND_INTRO_CREDITS`` / ``JOB_KIND_LOUDNESS``); None = both.
-
-    Returns:
-        The ids of the jobs queued or joined, by kind; a kind that queued nothing is absent.
-    """
-    queued: dict[str, list[str]] = {}
-    try:
-        from ..markers.job_runner import RECENTLY_ADDED_SOURCE
-        from ..markers.triggers import submit_follow_ups
-
-        if kinds is None or JOB_KIND_INTRO_CREDITS in kinds:
-            queued[JOB_KIND_INTRO_CREDITS] = submit_follow_ups(
-                preview_job_id=job_id, items=list(items), source=RECENTLY_ADDED_SOURCE, pin=pin
-            )
-        if kinds is None or JOB_KIND_LOUDNESS in kinds:
-            queued[JOB_KIND_LOUDNESS] = _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
-    except Exception:
-        logger.exception("Could not queue the Intro & Credits jobs for the files Recently Added scan {} listed", job_id)
-    return queued
 
 
 def _queue_loudness_follow_up(

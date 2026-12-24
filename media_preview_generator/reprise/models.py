@@ -64,6 +64,9 @@ REASON_ONLINE_SUGGESTION = "online_suggestion"
 # replaces every other skip of its kind. (Origin ``manual`` stays what it was: a scene the owner protects.)
 ORIGIN_OWNER = "owner"
 REASON_OWNER_SPAN = "owner_span"
+# An owner span the owner gave with "a scene follows": its credits end where they said, although that is in the last
+# seconds of the file, so no rule runs them on to the end or refuses them for stopping short of it.
+REASON_SCENE_FOLLOWS = "owner_span_scene_follows"
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,11 @@ class DecisionRange:
 def is_owner_span(r: DecisionRange) -> bool:
     """Whether a range is the exact skip the owner set for its kind (see ``ORIGIN_OWNER``)."""
     return r.action == "skip" and r.origin == ORIGIN_OWNER
+
+
+def scene_follows(r: DecisionRange) -> bool:
+    """Whether the owner said a scene follows this exact skip (see ``REASON_SCENE_FOLLOWS``)."""
+    return is_owner_span(r) and r.reason_code == REASON_SCENE_FOLLOWS
 
 
 @dataclass(frozen=True)

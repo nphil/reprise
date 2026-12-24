@@ -1425,7 +1425,9 @@ class LocalPlexDb(PlexDatabase):
     @staticmethod
     def _check_schema(conn: sqlite3.Connection) -> None:
         for table, required in _REQUIRED_COLUMNS.items():
-            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 - fixed table names
+            # One row for the whole table: every row fetched waits for the interpreter while an analysis runs beside it.
+            packed = conn.execute(f"SELECT group_concat(name, char(10)) FROM pragma_table_info('{table}')")  # noqa: S608 - fixed table names
+            cols = set((packed.fetchone()[0] or "").split("\n"))
             missing = required - cols
             if missing:
                 raise PublishError(

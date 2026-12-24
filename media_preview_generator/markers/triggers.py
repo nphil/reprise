@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from datetime import timedelta
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS
-from ..processing.types import ProcessableItem
 from ..scan_filters import pick_filter_config
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
@@ -31,19 +29,16 @@ from .audio.season import season_group, season_videos
 from .external_ids import ids_from_path, is_season_folder
 from .job_runner import (
     FILES_SEALED,
-    FOLLOW_UP_LOCK,
     MAX_RETRY_FILES,
     WEBHOOK_FILES,
-    sent_by_a_sender,
     server_pin,
     start_intro_credits_job_async,
 )
 from .models import utcnow as _utcnow
-from .ownership import marker_matches
 from .settings import load_server
 
 # Serialises Inspector re-detect's "is this file already queued?" with the job creation, so a double-click queues one
-# job. Webhook follow-ups use job_runner.FOLLOW_UP_LOCK, which their runner also takes to read the files.
+# job.
 _redetect_lock = threading.Lock()
 _REDETECT_SOURCE = "inspector"
 _SEASON_PUBLISH_SOURCE = "inspector_season"
@@ -79,27 +74,6 @@ def _local_candidates(path: str, configs: list[ServerConfig]) -> set[str]:
     return set(webhook_path_candidates(path, configs))
 
 
-def marker_owned_paths(paths: list[str], server_id: str | None = None) -> list[str]:
-    """Paths held by a library that Intro & Credits goes to on an enabled server.
-
-    Runs on webhook threads, so it reads settings only: no disk or network access.
-
-    Args:
-        paths: File paths as the webhook sender reported them.
-        server_id: Only this server counts (the job would be pinned to it); None = any server.
-
-    Returns:
-        The owned paths, in input order.
-    """
-    configs = _server_configs()
-    owners = [cfg for cfg in configs if cfg.id == server_id] if server_id else configs
-    return [
-        path
-        for path in paths
-        if any(marker_matches(candidate, owners) for candidate in _local_candidates(path, configs))
-    ]
-
-
 def create_intro_credits_job(
     *,
     library_name: str,
@@ -121,7 +95,6 @@ def create_intro_credits_job(
     max_retries: int = 0,
     server_id: str | None = None,
     scan_filters: dict | None = None,
-    webhook_files: bool = False,
 ) -> Job:
     """Create and start an Intro & Credits job.
 
@@ -152,8 +125,6 @@ def create_intro_credits_job(
             server with Intro & Credits on.
         scan_filters: Scan-filter keys (``scan_filters.FILTER_CONFIG_KEYS``) limiting which library files are listed;
             other keys are ignored. Not used with ``file_paths``.
-        webhook_files: A webhook's (or a Recently Added scan's) job: episodes of the same season join it until it
-            runs (``job_runner.WEBHOOK_FILES``).
 
     Returns:
         The created job.
@@ -170,8 +141,6 @@ def create_intro_credits_job(
     }
     if verify:
         config["verify"] = True
-    if webhook_files:
-        config[WEBHOOK_FILES] = True
     if reconcile:
         config["reconcile"] = True
     if server_id:
@@ -201,290 +170,23 @@ def create_intro_credits_job(
     return job
 
 
-def _queued_in_waiting_follow_ups(
-    jm,
-    configs: list[ServerConfig] | None = None,
-    server_id: str | None = None,
-    source: str | None = None,
-    *,
-    kind: str = JOB_KIND_INTRO_CREDITS,
-) -> set[str]:
-    """Local paths (every candidate) of the files webhook follow-ups that have never started list.
-
-    A follow-up that has never started reads its files when it runs, so a file already listed there is covered. A
-    revived one (PENDING again, started_at kept) may already have published the file's old version. So is one that
-    publishes to fewer servers than the request: a follow-up pinned to one server covers only a request with the same
-    pin; an unpinned one covers any request. And a Recently Added scan's follow-up doesn't cover a sender's files: it
-    gives them no retry when missing from disk and no later verify (``job_runner.sent_by_a_sender``).
-
-    Args:
-        jm: The job manager.
-        configs: Server configs; read from settings only when a waiting follow-up needs them.
-        server_id: The request's pin (``job_runner.server_pin``); None = every server with Intro & Credits on.
-        source: The request's source; None = any waiting follow-up covers it.
-        kind: The feature's job kind; jobs of other kinds cannot cover this request.
-
-    Returns:
-        The covered local paths.
-    """
-    queued: set[str] = set()
-    for job in jm.get_pending_jobs():
-        cfg = job.config or {}
-        if job.kind != kind or job.started_at is not None:
-            continue
-        if not cfg.get(WEBHOOK_FILES) or cfg.get("force"):
-            continue
-        if server_pin(cfg) not in (None, server_id):
-            continue
-        if source is not None and sent_by_a_sender(source) and not sent_by_a_sender(cfg.get("source")):
-            continue
-        if configs is None:
-            configs = _server_configs()
-        for path in cfg.get("file_paths") or []:
-            queued |= _local_candidates(str(path), configs)
-    return queued
-
-
-def _season_folders(paths: Iterable[str], configs: list[ServerConfig]) -> set[str]:
-    """Season folders of the episode files among ``paths`` (every local candidate of each sender path)."""
-    return {
-        os.path.dirname(candidate)
-        for path in paths
-        for candidate in _local_candidates(str(path), configs)
-        if ids_from_path(candidate).is_episode
-    }
-
-
-def _joinable_follow_ups(jm, configs: list[ServerConfig]) -> list[tuple[Job, set[str]]]:
-    """Webhook jobs whose runner hasn't read its files yet, with the season folders they already cover (maybe none).
-
-    Call under ``FOLLOW_UP_LOCK``. Retries, verify jobs and forced re-detects keep their own file lists.
-    """
-    joinable = []
-    for job in jm.get_pending_jobs():
-        cfg = job.config or {}
-        if job.kind != JOB_KIND_INTRO_CREDITS or not cfg.get(WEBHOOK_FILES):
-            continue
-        if cfg.get(FILES_SEALED) or cfg.get("force") or cfg.get("retry_attempt") or cfg.get("verify"):
-            continue
-        joinable.append((job, _season_folders(cfg.get("file_paths") or [], configs)))
-    return joinable
-
-
-def _join(jm, job: Job, paths: list[str], hints: dict[str, dict[str, str]] | None) -> bool:
-    """Add episodes (and their item id hints) to a waiting follow-up's config.
-
-    Returns:
-        False when the job is no longer pending (cancelled since it was listed, even between this read and the
-        write), and nothing was added.
-    """
-    live = jm.get_job(job.id)
-    if live is None:
-        return False
-    cfg = dict(live.config or {})
-    cfg["file_paths"] = list(dict.fromkeys([*(cfg.get("file_paths") or []), *paths]))
-    joined_hints = dict(cfg.get("webhook_item_id_hints") or {})
-    joined_hints.update({p: h for p, h in (hints or {}).items() if p in paths})
-    cfg["webhook_item_id_hints"] = joined_hints
-    if not jm.update_job_config_if_pending(job.id, cfg):
-        return False
-    jm.update_job_library_name(job.id, f"Intro & Credits · {len(cfg['file_paths'])} files")
-    return True
-
-
-def submit_webhook_follow_up(
-    *,
-    preview_job_id: str | None,
-    paths: list[str],
-    source: str,
-    item_id_hints: dict[str, dict[str, str]] | None = None,
-    server_id: str | None = None,
-    delay_s: int = 0,
-) -> str | None:
-    """Queue the Intro & Credits job for a webhook's or a Recently Added scan's files.
-
-    Only files a server with Intro & Credits on holds are queued (the pinned server, for a pinned job), and not files a
-    waiting job that publishes at least as widely already lists. Vendor webhooks arrive one episode at a time: an
-    episode whose season folder a waiting job with the same pin already covers joins it while that job stays within
-    500 files. A new job runs at NORMAL, or at the preview job's priority when that is lower, and starts ``delay_s``
-    later; it never waits for another job.
-
-    Args:
-        preview_job_id: The Recently Added preview job that listed the files, shown as the job's companion; None for a
-            webhook.
-        paths: The files' paths.
-        source: Webhook source (``sonarr``, ``plex``…).
-        item_id_hints: ``{path: {server_id: item_id}}`` from vendor webhooks.
-        server_id: Publish to this server only (``submit_follow_ups``).
-        delay_s: Seconds a new job waits before it starts: the webhook delay, so the servers can add the files first.
-
-    Returns:
-        The new job's id; the joined job's id when the episodes all joined waiting jobs; None when nothing needed
-        queueing.
-    """
-    if not paths or not markers_enabled_anywhere():
-        return None
-    origin = f"preview job {preview_job_id}" if preview_job_id else f"{source} webhook"
-    owned = marker_owned_paths(list(paths), server_id)
-    if not owned:
-        logger.debug(
-            "No server with Intro & Credits on{} holds the files of {}",
-            f" that the job is pinned to ({server_id})" if server_id else "",
-            origin,
-        )
-        return None
-    configs = _server_configs()
-    jm = get_job_manager()
-    with FOLLOW_UP_LOCK:
-        queued = _queued_in_waiting_follow_ups(jm, configs, server_id, source)
-        fresh = [p for p in owned if not (_local_candidates(p, configs) & queued)]
-        if not fresh:
-            logger.info("Intro & Credits for {}: its files are already queued", origin)
-            return None
-        rest = list(fresh)
-        joined_id: str | None = None
-        for waiting, folders in _joinable_follow_ups(jm, configs):
-            # Only a job that publishes where this one would, and whose files get the same retries and verify.
-            if server_pin(waiting.config) != server_id:
-                continue
-            if sent_by_a_sender(waiting.config.get("source")) != sent_by_a_sender(source):
-                continue
-            # A webhook's files join its sender's waiting job, as they'd share a batch; others join by season.
-            same_batch = preview_job_id is None and waiting.config.get("source") == source
-            mine = list(rest) if same_batch else [p for p in rest if _season_folders([p], configs) & folders]
-            if not mine or len(waiting.config.get("file_paths") or []) + len(mine) > MAX_RETRY_FILES:
-                continue
-            if not _join(jm, waiting, mine, item_id_hints):
-                continue
-            logger.info(
-                "Intro & Credits for {}: {} episode(s) join job {} of the same season",
-                origin,
-                len(mine),
-                waiting.id[:8],
-            )
-            rest = [p for p in rest if p not in mine]
-            joined_id = joined_id or waiting.id
-        if not rest:
-            return joined_id
-        preview = jm.get_job(preview_job_id) if preview_job_id else None
-        if len(rest) == len(paths) and preview is not None and preview.library_name:
-            name = f"Intro & Credits · {preview.library_name}"
-        elif len(rest) == 1:
-            name = f"Intro & Credits · {os.path.basename(rest[0])}"
-        else:
-            name = f"Intro & Credits · {len(rest)} files"
-        hints = {p: h for p, h in (item_id_hints or {}).items() if p in rest}
-        job = create_intro_credits_job(
-            library_name=name,
-            # Never ahead of the preview job it follows: with incoming jobs set to Low, previews still drain first.
-            priority=max(PRIORITY_NORMAL, preview.priority if preview is not None else incoming_job_priority()),
-            source=source,
-            file_paths=rest,
-            follows_job_id=preview_job_id,
-            item_id_hints=hints or None,
-            server_id=server_id,
-            retry_delay_s=delay_s,
-            webhook_files=True,
-        )
-    return job.id
-
-
-class _ServerLookup:
-    """The part of a ``ServerRegistry`` that ``resolve_per_item_pin`` reads, over the saved server configs."""
-
-    def __init__(self, configs: list[ServerConfig]) -> None:
-        self._by_id = {cfg.id: cfg for cfg in configs}
-
-    def get_config(self, server_id: str) -> ServerConfig | None:
-        return self._by_id.get(server_id)
-
-
-def submit_follow_ups(
-    *, preview_job_id: str | None, items: list[ProcessableItem], source: str, pin: str | None, delay_s: int = 0
-) -> list[str]:
-    """Queue the Intro & Credits jobs of a webhook's or a Recently Added scan's files, by the server each publishes to.
-
-    Each file's server comes from the rule the preview workers use (``jobs.worker.resolve_per_item_pin``): the job's pin
-    wins; else a non-Plex server the item came from (an Emby or Jellyfin webhook, or a Recently Added listing) gets it
-    alone; else every server with Intro & Credits on does. One ``submit_webhook_follow_up`` per server.
-
-    Args:
-        preview_job_id: The Recently Added preview job that listed the files; None for a webhook.
-        items: The files, with the server each came from (``ProcessableItem.server_id``) and their item id hints.
-        source: What sent the files (``sonarr``, ``emby``, ``recently_added``…).
-        pin: The webhook's or the scan's server pin; None when it has none.
-        delay_s: Seconds a new job waits before it starts (``submit_webhook_follow_up``).
-
-    Returns:
-        The ids of the jobs queued or joined, one per server group that needed one.
-    """
-    if not items or not markers_enabled_anywhere():
-        return []
-    from ..jobs.worker import resolve_per_item_pin
-
-    lookup = _ServerLookup(_server_configs())
-    job_config = SimpleNamespace(server_id_filter=pin or None)
-    groups: dict[str | None, list[ProcessableItem]] = {}
-    for item in items:
-        # No multi-server picks in this config, so the pin is one server or none, never a set.
-        pin_of_item = cast("str | None", resolve_per_item_pin(job_config, item, lookup))
-        groups.setdefault(pin_of_item, []).append(item)
-    queued = []
-    for server_id, group in groups.items():
-        hints = {item.canonical_path: dict(item.item_id_by_server) for item in group if item.item_id_by_server}
-        job_id = submit_webhook_follow_up(
-            preview_job_id=preview_job_id,
-            paths=[item.canonical_path for item in group],
-            source=source,
-            server_id=server_id,
-            item_id_hints=hints or None,
-            delay_s=delay_s,
-        )
-        if job_id:
-            queued.append(job_id)
-    return queued
-
-
-def submit_webhook_jobs(
-    *,
-    paths: list[str],
-    source: str,
-    pin: str | None,
-    item_id_hints: dict[str, dict[str, str]] | None = None,
-    delay_s: int = 0,
-) -> list[str]:
-    """Queue a webhook's Intro & Credits and Plex loudness jobs, each only where that feature is on for the files.
+def submit_webhook_jobs(*, paths: list[str], source: str, pin: str | None, delay_s: int = 0) -> list[str]:
+    """Queue a webhook's Plex loudness job, where that feature is on for the files.
 
     The webhook calls this when it arrives, beside its preview job (queued only when Previews is on for the files):
-    none of these jobs waits for another. Each starts ``delay_s`` later, so the servers can add the files first.
-    Never raises: a markers or loudness problem must not cost the files their previews.
+    neither waits for the other. It starts ``delay_s`` later, so the servers can add the files first. No Intro & Credits
+    job is queued: Reprise finds intros and credits itself. Never raises.
 
     Args:
         paths: The webhook's file paths.
         source: Webhook source (``sonarr``, ``plex``…).
         pin: The server the webhook is pinned to; None when it isn't.
-        item_id_hints: ``{path: {server_id: item_id}}`` from vendor webhooks.
         delay_s: The webhook delay in seconds.
 
     Returns:
         The ids of the jobs queued or joined.
     """
-    hints = item_id_hints or {}
-    # As the preview orchestrator builds a webhook path's item: the first server with an item id sent it.
-    items = [
-        ProcessableItem(
-            canonical_path=path,
-            server_id=next(iter(hints.get(path) or {}), ""),
-            item_id_by_server=dict(hints.get(path) or {}),
-        )
-        for path in paths
-    ]
-    queued: list[str] = []
-    try:
-        queued += submit_follow_ups(preview_job_id=None, items=items, source=source, pin=pin, delay_s=delay_s)
-    except Exception:
-        logger.exception("Could not queue the Intro & Credits job for a {} webhook", source)
-    return queued + _submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
+    return _submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
 
 
 def _submit_loudness_follow_up(
@@ -495,13 +197,12 @@ def _submit_loudness_follow_up(
     *,
     delay_s: int = 0,
 ) -> list[str]:
-    """Queue Plex loudness for a webhook's files, or for eligible files enumerated by a preview run. Never raises:
-    a failure here must not cost the files their Intro & Credits job.
+    """Queue Plex loudness for a webhook's files, or for eligible files enumerated by a preview run. Never raises.
 
     Returns:
         The id of the loudness job queued, as a list; empty when nothing was queued.
 
-    The job starts as soon as a loudness worker is free; it doesn't wait for the preview or Intro & Credits jobs. A file
+    The job starts as soon as a loudness worker is free; it doesn't wait for the preview job. A file
     Plex hasn't added yet comes back "Not in Plex yet" and is retried.
     """
     try:

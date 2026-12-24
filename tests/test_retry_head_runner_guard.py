@@ -44,7 +44,8 @@ def make_chain(manager, kind="previews"):
         outcome="scheduled",
         originating_job_id=head.id,
     )
-    child = manager.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id})
+    # "manual": only an Intro & Credits job the owner asked for still runs.
+    child = manager.create_job(kind=kind, config={"is_retry": True, "parent_job_id": head.id, "source": "manual"})
     return head, child
 
 

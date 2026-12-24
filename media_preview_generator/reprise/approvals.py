@@ -64,6 +64,7 @@ from .models import (
     NothingToPublish,
     ReviewRefused,
     is_owner_span,
+    scene_follows,
 )
 from .policy import END_MARGIN_MS, OWNER_TAIL_MS, blocked_sentence, end_in_file, owner_blockers, span_limit
 from .publishing import owner_sentence, worth_trying_again
@@ -674,6 +675,8 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True)
     approved = {v for v in store.versions_with_skips("approved") if wanted(v)}
     settled = publisher.settled_states(sorted(approved)) if publisher is not None and approved else {}
     queued = {q["media_version_id"] for q in publisher.queued_sends()} if publisher is not None and approved else set()
+    if approved:  # a one-step change that could not be sent yet goes by itself too
+        queued |= {v for change in store.owner_changes() for v in change["data"]["copies"]}
     corrections = store.open_corrections() if approved else {}
     flags = store.story_under_open(sorted(proposed | approved))
     marks = store.chapters_of(sorted(proposed))
@@ -728,6 +731,7 @@ def _redetected(service, groups, rows, wanted):
     if not removed:
         return
     markers, hidden, errors = groups.plex
+    unsent = {f"owner:{change['id']}" for change in store.owner_changes()}  # Plex still holds these: not "again"
     missing = [(v, rows[v]["metadata"]) for v in sorted(removed) if v not in markers]
     if missing:
         found, kinds, problems = _plex_view(service, missing)
@@ -741,7 +745,7 @@ def _redetected(service, groups, rows, wanted):
         version, result = loaded[version_id]
         meta = rows[version_id]["metadata"]
         for kind, record in removed[version_id].items():
-            if kind in hidden.get(version_id, ()):
+            if kind in hidden.get(version_id, ()) or record["change_id"] in unsent:
                 continue
             again = [
                 m
@@ -1196,9 +1200,11 @@ def decide(
     range_ids=(),
     copies=None,
     change_id=None,
+    scene_follows=False,
 ):
     """Settle one suggestion. ``skip`` sets the owner's own exact skip at ``start_ms``-``end_ms`` (what the owner saw,
-    or moved); ``keep`` rejects the suggestions of this kind; ``restore`` takes either back (the ``undo`` that every
+    or moved; ``scene_follows``: the owner said a scene comes after these credits); ``keep`` rejects the suggestions of
+    this kind; ``restore`` takes either back (the ``undo`` that every
     answer carries). A correction is settled by ``correct`` (replace the approval with the proposal, or with
     ``start_ms``-``end_ms`` when the owner moved it) or ``keep_approval``; see ``_decide_correction``. Returns the new
     revision and the ``undo`` that reverses exactly this decision.
@@ -1210,7 +1216,9 @@ def decide(
     if kind not in KINDS:
         raise ReviewRefused("Only an intro or a credits skip can be decided here.")
     if decision in CORRECTION_DECISIONS:
-        return _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms)
+        return _decide_correction(
+            service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, scene_follows
+        )
     if decision in REMOVAL_DECISIONS:
         return _decide_removal(
             service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, change_id
@@ -1229,12 +1237,12 @@ def decide(
     if decision == "skip":
         if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms:
             raise ReviewRefused("Say where the skip starts and ends.")
-        extra.append(_exact(kind, start_ms, end_ms))
+        extra.append(_exact(kind, start_ms, end_ms, scene_follows))
         # What this answer replaces, which its undo puts back: the skip the owner had set (one Reprise set by itself is
         # no answer of theirs), or their "no skip here".
         before = _approved_span(stored, kind) if stored else None
         if before is not None and before.id in service.store.person_range_ids(media_version_id):
-            undo.update(start_ms=before.start_ms, end_ms=before.end_ms)
+            undo.update(start_ms=before.start_ms, end_ms=before.end_ms, **_said(before))
         removal = service.store.no_skip([media_version_id]).get(media_version_id, {}).get(kind)
         if removal is not None:
             undo["change_id"] = removal["change_id"]
@@ -1259,7 +1267,7 @@ def decide(
                 raise ReviewRefused("That is not a skip you set.")
             edits[span.id]["review_status"] = "rejected"
         if spans and type(start_ms) is int and type(end_ms) is int:  # the skip it had replaced takes its place again
-            extra.append(_exact(kind, start_ms, end_ms))
+            extra.append(_exact(kind, start_ms, end_ms, scene_follows))
         for rid in range_ids:
             if rid not in by_id or by_id[rid].kind != kind or by_id[rid].action != "skip":
                 raise ReviewRefused("That suggestion no longer exists.")
@@ -1307,12 +1315,17 @@ def decide(
                 range_ids=other.get("range_ids", ()),
                 start_ms=other.get("start_ms"),
                 end_ms=other.get("end_ms"),
+                scene_follows=other.get("scene_follows", False),
             )
     elif copies is None:
         undo["copies"] = [
             {
                 "media_version_id": other,
-                **{key: done[key] for key in ("span_id", "range_ids", "start_ms", "end_ms") if key in done},
+                **{
+                    key: done[key]
+                    for key in ("span_id", "range_ids", "start_ms", "end_ms", "scene_follows")
+                    if key in done
+                },
             }
             for other in service.store.other_copies(media_version_id)
             if (
@@ -1323,6 +1336,7 @@ def decide(
                     decision,
                     start_ms=start_ms,
                     end_ms=_end_on_copy(service, media_version_id, other, kind, end_ms),
+                    scene_follows=scene_follows,
                 )
             )
             is not None
@@ -1330,9 +1344,9 @@ def decide(
     return answer
 
 
-def _exact(kind, start_ms, end_ms):
+def _exact(kind, start_ms, end_ms, said_scene_follows=False):
     """The review edit that sets an exact skip of the owner's own."""
-    return {
+    edit = {
         "range_id": None,
         "kind": kind,
         "start_ms": start_ms,
@@ -1340,6 +1354,14 @@ def _exact(kind, start_ms, end_ms):
         "review_status": "approved",
         "acknowledge_owner_span": True,
     }
+    if said_scene_follows:
+        edit["scene_follows"] = True
+    return edit
+
+
+def _said(span):
+    """What an undo carries to set ``span`` again beyond its times."""
+    return {"scene_follows": True} if scene_follows(span) else {}
 
 
 def _end_on_copy(service, media_version_id, other, kind, end_ms):
@@ -1395,7 +1417,7 @@ def _approved_span(result, kind):
     return owned[0] if len(owned) == 1 else None
 
 
-def _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms):
+def _decide_correction(service, media_version_id, expected_revision, kind, decision, start_ms, end_ms, said):
     """Settle a correction (see ``corrections``). ``correct`` replaces the approved skip with the proposal; its undo,
     ``revert_correction``, sets the old approval back exactly and asks again. ``keep_approval`` leaves the approval as
     it is and the same proposal is never made again; its undo, ``reopen_correction``, asks again. Nothing here touches
@@ -1429,9 +1451,25 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
             }
         if start_ms is None and end_ms is None:
             start_ms, end_ms = row["start_ms"], row["end_ms"]
-        saved = decide(service, media_version_id, expected_revision, kind, "skip", start_ms=start_ms, end_ms=end_ms)
+        saved = decide(
+            service,
+            media_version_id,
+            expected_revision,
+            kind,
+            "skip",
+            start_ms=start_ms,
+            end_ms=end_ms,
+            # what the owner said about a scene after the credits holds as long as they do not run further into it
+            scene_follows=scene_follows(approved) and end_ms <= approved.end_ms,
+        )
         store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "applied", now)
-        undo = {"decision": "revert_correction", "kind": kind, "start_ms": approved.start_ms, "end_ms": approved.end_ms}
+        undo = {
+            "decision": "revert_correction",
+            "kind": kind,
+            "start_ms": approved.start_ms,
+            "end_ms": approved.end_ms,
+            **_said(approved),
+        }
         return {**saved, **answer, "undo": undo}
     if decision == "reopen_correction":
         row = store.correction(media_version_id, kind, "kept")
@@ -1440,7 +1478,16 @@ def _decide_correction(service, media_version_id, expected_revision, kind, decis
         store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "open", now)
         return {**answer, "revision": stored.result_revision, "undo": {"decision": "keep_approval", "kind": kind}}
     row = store.correction(media_version_id, kind, "applied", approved=(start_ms, end_ms))
-    saved = decide(service, media_version_id, expected_revision, kind, "skip", start_ms=start_ms, end_ms=end_ms)
+    saved = decide(
+        service,
+        media_version_id,
+        expected_revision,
+        kind,
+        "skip",
+        start_ms=start_ms,
+        end_ms=end_ms,
+        scene_follows=said,
+    )
     undo = {"decision": "correct", "kind": kind}
     if row is not None:
         store.settle_correction(media_version_id, kind, row["start_ms"], row["end_ms"], "open", now)
@@ -1548,6 +1595,8 @@ def add_correction(
     if blockers:
         raise ReviewRefused(blocked_sentence(replace(approved, start_ms=start_ms, end_ms=end_ms), blockers))
     span = (approved.start_ms, approved.end_ms)
+    if scene_follows(approved) and end_ms > approved.end_ms:
+        raise ReviewRefused("You said a scene follows these credits, so they are not moved further into it.")
     reason = corrections_of.manual_reason(kind, span, (start_ms, end_ms), note)
     if not store.add_correction(media_version_id, kind, start_ms, end_ms, span, source, reason, time.time()):
         raise ReviewRefused("You kept your approval against this suggestion already.")
@@ -1615,7 +1664,9 @@ def suggest_corrections(service, media_version_id, draft):
                 if r.action == "skip" and r.origin == "detector" and r.kind == kind
             ],
         )
-        if wider is None:
+        if wider is not None and scene_follows(approved):
+            wider = (wider[0], approved.end_ms)  # past that end is the scene the owner keeps
+        if wider is None or wider == (approved.start_ms, approved.end_ms):
             continue
         try:
             add_correction(
@@ -1667,9 +1718,10 @@ def _backup(service, versions, now):
     return {"created": created, "files": [f.rsplit("/", 1)[-1] for f in files]}
 
 
-def _send_one(service, version_id, remove=()):
+def _send_one(service, version_id, remove=(), restore=None):
     """Prepare and apply one episode through the publisher, as a manual send does (``remove``: kinds to take out of
-    Plex instead, see ``_remove_plex_skip``). ``(state, detail)``: ``sent`` with
+    Plex instead, see ``_remove_plex_skip``; ``restore``: an owner's change to take back, see
+    ``ReprisePublisher.prepare``). ``(state, detail)``: ``sent`` with
     the change, ``already`` (Plex holds exactly what was approved: nothing to send), ``failed`` with a reason (nothing
     reached Plex and only the owner can fix it), ``later`` with a reason (nothing reached Plex, but Plex's database was
     in the way and the same send may work later), ``unreachable`` (Plex could not be reached) or ``uncertain`` (nobody
@@ -1680,9 +1732,11 @@ def _send_one(service, version_id, remove=()):
     if result is None or not bindings:
         return "failed", "It is no longer in the library."
     try:
-        change = publisher.prepare(version_id, result.result_revision, bindings[0][0], OWNER, remove=remove)
+        change = publisher.prepare(
+            version_id, result.result_revision, bindings[0][0], OWNER, remove=remove, restore=restore
+        )
     except NothingToPublish as exc:
-        return "already", (str(exc) if remove else NOTHING_TO_SEND)
+        return "already", (str(exc) if remove or restore else NOTHING_TO_SEND)
     except Exception as exc:
         if _transient(exc):
             return "unreachable", "Plex could not be reached."
@@ -1958,7 +2012,10 @@ def recent_removals(service, *, days=30, limit=50, exclude=()):
     sql = (
         "SELECT id,media_version_id,updated_at,json_extract(payload,'$.remove') AS removed "
         "FROM reprise_publication_changes WHERE state='applied' AND actor!=? "
-        "AND json_array_length(json_extract(payload,'$.remove'))>0 AND updated_at>=? ORDER BY updated_at DESC,rowid DESC LIMIT ?"
+        "AND json_array_length(json_extract(payload,'$.remove'))>0 AND updated_at>=? AND id NOT IN ("
+        "SELECT json_extract(payload,'$.restore[0]') FROM reprise_publication_changes "
+        "WHERE state='applied' AND json_extract(payload,'$.restore') IS NOT NULL) "  # taken back since
+        "ORDER BY updated_at DESC,rowid DESC LIMIT ?"
     )
     with service.store.marker_store._reading() as conn:
         rows = conn.execute(sql, (AUTO_ACTOR, time.time() - days * 86400, limit)).fetchall()
