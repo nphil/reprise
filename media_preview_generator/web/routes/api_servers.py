@@ -892,12 +892,18 @@ def create_server():
     )
 
 
-def change_server(server_id: str, payload: dict) -> tuple[dict | None, str, int]:
-    """Change what ``payload`` names on one saved server: ``(entry, "", 200)``, or ``(None, why not, status)``."""
+def change_server(server_id: str, payload) -> tuple[dict | None, str, int]:
+    """Change what ``payload`` names on one saved server: ``(entry, "", 200)``, or ``(None, why not, status)``.
+
+    ``payload`` is that change, or a function that makes it from the saved entry without altering it: for one item of a
+    list or block (one library, one switch of the output), so it is made again from the newest entry under the settings
+    lock and two changes made at once both stick.
+    """
+    build = payload if callable(payload) else lambda _saved: payload
     entry = _find_server(server_id)
     if entry is None:
         return None, f"server {server_id!r} not found", 404
-    updated, error = _validate_server_payload(payload, is_update=True, existing=entry)
+    updated, error = _validate_server_payload(build(entry), is_update=True, existing=entry)
     if updated is None:
         return None, error, 400
     updated["id"] = server_id  # never let id be changed via update
@@ -916,7 +922,7 @@ def change_server(server_id: str, payload: dict) -> tuple[dict | None, str, int]
             return None, f"server {server_id!r} not found", 404
         if servers[index] != entry:
             # Edited while we were probing: apply this payload on top of the current entry instead.
-            updated, error = _validate_server_payload(payload, is_update=True, existing=servers[index])
+            updated, error = _validate_server_payload(build(servers[index]), is_update=True, existing=servers[index])
             if updated is None:
                 return None, error, 400
             updated["id"] = server_id

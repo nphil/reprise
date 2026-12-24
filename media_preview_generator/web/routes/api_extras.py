@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import uuid
+from datetime import datetime, timedelta
 
 from flask import jsonify
 
@@ -43,45 +45,77 @@ def main_plex():
 
 
 def change(server_id, payload):
-    """Save ``payload`` on one server, or say why not."""
-    entry, error, _ = change_server(server_id, payload)
+    """Save ``payload`` on one server, or say why not. A function of the saved entry changes one item of a list or block
+    and leaves the others as they are at that moment (see ``change_server``)."""
+    entry, error, status = change_server(server_id, payload)
+    if status == 404:
+        raise KeyError(server_id)
     if entry is None:
         raise ValueError(error)
 
 
+def _set_output(server_id, **switches):
+    """Set some switches of one server's output block and leave the others."""
+    change(server_id, lambda entry: {"output": {**(entry.get("output") or {}), **switches}})
+
+
+def _remote_folder(pair):
+    return pair.get("remote_prefix") or pair.get("plex_prefix") or ""
+
+
 def folders_of(entry):
+    """The folder pairs as the pages show them. ``was`` says which saved pair a row is, so changing either folder keeps
+    what else the pair holds."""
     return [
-        {"plex": pair.get("remote_prefix") or pair.get("plex_prefix") or "", "here": pair.get("local_prefix", "")}
+        {"plex": _remote_folder(pair), "here": pair.get("local_prefix", ""), "was": _remote_folder(pair)}
         for pair in entry.get("path_mappings") or []
     ]
 
 
+def _saved_pairs(entry, rows):
+    """For each row the saved pair it is, ``{}`` for a new one. Of several pairs for one server folder, a row takes the
+    one with its folder here."""
+    left = list(entry.get("path_mappings") or [])
+
+    def take(row, here_too):
+        for pair in left:
+            if _remote_folder(pair) == row.get("was") and (not here_too or pair.get("local_prefix") == row["here"]):
+                left.remove(pair)
+                return pair
+        return None
+
+    exact = [take(row, True) for row in rows]
+    return [found or take(row, False) or {} for row, found in zip(rows, exact, strict=True)]
+
+
 def server_payload(entry, value):
-    """``{"url", "verify_ssl", "on", "libraries": {id: on}, "folders": [{"plex", "here"}]}`` as the entry saves it."""
+    """``{"url", "verify_ssl", "on", "libraries": {id: on}, "folders": [{"plex", "here", "was"}]}`` as the entry saves
+    it. What is not named stays exactly as saved."""
     payload = {k: value[k] for k in ("url", "verify_ssl") if k in value}
     if "on" in value:
         payload["enabled"] = bool(value["on"])
     if "libraries" in value:
-        wanted = value["libraries"]
-        payload["libraries"] = [
-            {**item, "enabled": bool(wanted.get(str(item["id"]), item.get("enabled")))}
-            for item in entry.get("libraries") or []
-        ]
+        wanted, payload["libraries"] = value["libraries"], []
+        for item in entry.get("libraries") or []:
+            now = bool(item.get("enabled", True))  # as the registry reads a library saved without the switch
+            on = bool(wanted.get(str(item["id"]), now))
+            payload["libraries"].append(item if on == now else {**item, "enabled": on})
     if "folders" in value:
-        lost = next((p["here"] for p in value["folders"] if p.get("here") and not os.path.isdir(p["here"])), None)
+        rows = [row for row in value["folders"] if row.get("plex") and row.get("here")]
+        lost = next(
+            (row["here"] for row in value["folders"] if row.get("here") and not os.path.isdir(row["here"])), None
+        )
         if lost:
             raise ValueError(f"Reprise can't see {lost}.")
-        saved = {p.get("remote_prefix") or p.get("plex_prefix"): p for p in entry.get("path_mappings") or []}
-        payload["path_mappings"] = [
-            {**saved.get(pair["plex"], {}), "plex_prefix": pair["plex"], "local_prefix": pair["here"]}
-            | (
-                {"remote_prefix": pair["plex"]}
-                if "remote_prefix" in saved.get(pair["plex"], {"remote_prefix": ""})
-                else {}
-            )
-            for pair in value["folders"]
-            if pair.get("plex") and pair.get("here")
-        ]
+        payload["path_mappings"] = []
+        for row, saved in zip(rows, _saved_pairs(entry, rows), strict=True):
+            if saved and (row["plex"], row["here"]) == (_remote_folder(saved), saved.get("local_prefix")):
+                payload["path_mappings"].append(saved)
+                continue
+            pair = {**saved, "plex_prefix": row["plex"], "local_prefix": row["here"]}
+            if "remote_prefix" in saved or not saved:
+                pair["remote_prefix"] = row["plex"]
+            payload["path_mappings"].append(pair)
     return payload
 
 
@@ -114,30 +148,29 @@ def _set_previews(value):
     if "hdr" in value and value["hdr"] not in HDR:
         raise ValueError("Pick one of these.")
     for server_id, on in (value.get("servers") or {}).items():
-        output = _server(server_id).get("output") or {}
-        change(server_id, {"output": {**output, "preview_thumbnails": bool(on)}})
+        _set_output(server_id, preview_thumbnails=bool(on))
     if "chapters" in value:
         plex = main_plex()
         if plex is None:
             raise ValueError("Connect Plex first.")
-        change(plex["id"], {"output": {**(plex.get("output") or {}), "chapter_thumbnails": bool(value["chapters"])}})
+        _set_output(plex["id"], chapter_thumbnails=bool(value["chapters"]))
     for name, key in SAVED_AS.items():
         if name in value:
             settings.set(key, value[name])
     if "every" in value:
         # Each server has a number of its own that wins over the shared one.
         for entry in _servers():
-            change(entry["id"], {"output": {**(entry.get("output") or {}), "frame_interval": value["every"]}})
+            _set_output(entry["id"], frame_interval=value["every"])
 
 
 # ── loudness ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def _loudness():
+def _loudness(entry=None):
     from ...loudness.settings import DEFAULT_KINDS, library_chosen, load_server_loudness
     from ...servers.registry import server_config_from_dict
 
-    entry = main_plex()
+    entry = entry or main_plex()
     if entry is None:
         return None
     config = server_config_from_dict(entry)
@@ -153,16 +186,22 @@ def _loudness():
 
 
 def _set_loudness(value):
-    entry, now = main_plex(), _loudness()
-    if entry is None:
+    plex = main_plex()
+    if plex is None:
         raise ValueError("Connect Plex first.")
-    block = {}
-    if "on" in value:
-        block["enabled"] = bool(value["on"])
-    if "libraries" in value:
-        wanted = value["libraries"]
-        block["library_ids"] = [lib["id"] for lib in now["libraries"] if wanted.get(lib["id"], lib["on"])]
-    change(entry["id"], {"loudness": block})
+
+    def payload(entry):
+        block = {}
+        if "on" in value:
+            block["enabled"] = bool(value["on"])
+        if "libraries" in value:
+            wanted = value["libraries"]
+            block["library_ids"] = [
+                lib["id"] for lib in _loudness(entry)["libraries"] if wanted.get(lib["id"], lib["on"])
+            ]
+        return {"loudness": block}
+
+    change(plex["id"], payload)
 
 
 # ── running them now ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -227,6 +266,19 @@ def _scans():
     return [_scan(s) for s in get_schedule_manager().get_all_schedules()]
 
 
+_scan_changes = threading.Lock()  # a scan is read, changed and saved whole: two quick changes go one after the other
+
+
+def _lookback_hours(trigger):
+    """The longest time between two runs of ``trigger``, and an hour for a run that starts late."""
+    first = last = trigger.get_next_fire_time(None, datetime.now().astimezone())
+    longest, runs = timedelta(0), 0
+    while runs < 40 or last - first < timedelta(days=8):  # a whole week, so every gap between chosen days is seen
+        after = trigger.get_next_fire_time(last, last + timedelta(seconds=1))
+        longest, last, runs = max(longest, after - last), after, runs + 1
+    return round(longest.total_seconds() / 3600 + 1, 2)
+
+
 def _save_scan(value, schedule_id=None):
     """Make or change one. What a script set that has no place on the page (a library, an order) stays as it is."""
     manager = get_schedule_manager()
@@ -251,6 +303,15 @@ def _save_scan(value, schedule_id=None):
     }
     if stored is None or "time" in value or "days" in value:
         fields["cron_expression"] = cron_of(want["time"] or "02:00", want["days"] or list(DAYS))
+    # "Only new ones" covers all that came since the run before. A look-back a script chose is left alone.
+    if want["new_only"] and config.get("lookback_hours") in (None, config.get("screen_lookback")):
+        kind, when = (
+            ("cron", fields["cron_expression"])
+            if "cron_expression" in fields
+            else (stored["trigger_type"], stored["trigger_value"])
+        )
+        hours = _lookback_hours(manager._build_trigger(kind, when))
+        fields["config"] |= {"lookback_hours": hours, "screen_lookback": hours}
     if stored:
         manager.update_schedule(schedule_id, **fields)
     else:
@@ -307,6 +368,13 @@ def _set_helper(node_id, value, cards=None):
     files = value["files"]
     if type(files) is not int or not 0 <= files <= 16:
         raise ValueError("Pick a number from 0 to 16.")
+    _set_files(node_id, files, cards)
+    reconcile_group_settings(settings)
+
+
+def _set_files(node_id, files, cards=None):
+    """How many files the helper works on at once, saved in the worker groups; 0 takes it out of them."""
+    settings = get_settings_manager()
     with settings.locked():
         groups = settings.worker_groups
         mine = _members(groups, node_id)
@@ -323,7 +391,6 @@ def _set_helper(node_id, value, cards=None):
                 cards = details.gpus if details else []
             groups = [*groups, _helper_group(node_id, files, cards)]
         settings.update_worker_groups(groups)
-    reconcile_group_settings(settings)
 
 
 def _add_helper(value):
@@ -354,14 +421,23 @@ def _add_helper(value):
 
 
 def _remove_helper(node_id):
-    from .api_nodes import delete_node
+    """Take the helper out of the worker groups and forget it, or change nothing at all."""
+    from .api_nodes import _used_by, delete_node
+    from .api_worker_groups import reconcile_group_settings
 
-    if any(row["id"] == node_id and row["writing"] for row in _helpers()):
-        raise ValueError("Reprise writes to Plex through it. Switch that off first.")
-    _set_helper(node_id, {"files": 0})
-    answer = delete_node(node_id)
-    if isinstance(answer, tuple):
-        raise ValueError(answer[0].get_json()["error"])
+    settings = get_settings_manager()
+    with settings.locked():  # nothing changes between looking and removing
+        if find_node(settings.nodes, node_id) is None:
+            raise KeyError(node_id)
+        if _used_by(node_id)["servers"]:  # any Plex server, switched off ones too: ``delete_node`` counts them all
+            raise ValueError("Reprise writes to Plex through it. Switch that off first.")
+        before = settings.worker_groups
+        _set_files(node_id, 0)
+        answer = delete_node(node_id)
+        if isinstance(answer, tuple):
+            settings.update_worker_groups(before)
+            raise ValueError(answer[0].get_json()["error"])
+    reconcile_group_settings(settings)
 
 
 def _helper_group(node_id, files, cards):
@@ -507,5 +583,7 @@ def add_extras(bp, owner):
     @owner
     def change_other(server_id):
         value = _body({"on", "url", "verify_ssl", "libraries", "folders"})
-        change(server_id, server_payload(_server(server_id), value))
+        if _server(server_id)["type"] not in ("emby", "jellyfin"):
+            raise KeyError(server_id)  # Plex is changed with the other settings, where a new address is checked first
+        change(server_id, lambda entry: server_payload(entry, value))
         return state()

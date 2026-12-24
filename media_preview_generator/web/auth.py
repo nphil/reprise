@@ -524,27 +524,24 @@ def api_token_required(f):
     return decorated_function
 
 
-def setup_or_auth_required(f):
-    """Decorator that allows unauthenticated access during setup, requires auth after.
+def open_for_first_run() -> bool:
+    """Whether what the first run needs answers without signing in: there is no owner account yet and setup was never
+    finished. A damaged ``auth.json`` or settings file keeps it closed."""
+    from .settings_manager import get_settings_manager
 
-    If the setup wizard has not been completed, the request is allowed without
-    authentication (the wizard needs open access to configure the app).
-    Once setup is complete, falls through to the same logic as
-    ``api_token_required`` -- checking session, Bearer token, and X-Auth-Token.
+    return is_setup_required() and not get_settings_manager().is_setup_complete()
+
+
+def setup_or_auth_required(f):
+    """Decorator for what the first run needs: open only while ``open_for_first_run``.
+
+    From the moment the account exists (whether or not setup is finished), a session, Bearer token or X-Auth-Token
+    is needed, as with ``api_token_required``.
     """
 
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        from .settings_manager import get_settings_manager
-
-        settings = get_settings_manager()
-        if not settings.is_setup_complete():
-            return f(*args, **kwargs)
-
-        if is_authenticated():
-            return f(*args, **kwargs)
-
-        if _check_token_headers():
+        if open_for_first_run() or is_authenticated() or _check_token_headers():
             return f(*args, **kwargs)
 
         return jsonify({"error": "Authentication required"}), 401

@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from flask import jsonify, request
 from loguru import logger
 
-from ..auth import is_authenticated, setup_or_auth_required
+from ..auth import open_for_first_run, setup_or_auth_required
 from . import api
 from .api_settings import _loopback_in_docker_warning
 from .api_vendor_webhook import find_server_entry, webhook_url
@@ -226,7 +226,6 @@ def plex_webhook_register():
     to authenticate against the receiving endpoint.
     """
     from .. import plex_webhook_registration as pwh
-    from ..settings_manager import get_settings_manager
 
     data = request.get_json() or {}
     server_id = (data.get("server_id") or request.args.get("server_id") or "").strip() or None
@@ -278,13 +277,9 @@ def plex_webhook_register():
     source_url = raw_url or stored_url
     public_url = _rebuild_path_preserving_host(source_url, registered_server_id)
 
-    # Before setup completes this endpoint is open to anyone, and the URL we hand plex.tv carries the webhook secret in its
-    # query string: an anonymous caller must not be able to point it at a host of their choosing.
-    if (
-        not get_settings_manager().is_setup_complete()
-        and not is_authenticated()
-        and urlparse(public_url).netloc != request.host
-    ):
+    # During the first run this endpoint is open to anyone, and the URL we hand plex.tv carries the webhook secret in
+    # its query string: an anonymous caller must not be able to point it at a host of their choosing.
+    if open_for_first_run() and urlparse(public_url).netloc != request.host:
         return (
             jsonify(
                 {

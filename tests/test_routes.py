@@ -6435,24 +6435,22 @@ class TestPerServerPlexWebhook:
         assert seen["url"].endswith("/api/webhooks/server/plex-b"), f"expected per-server path; got {seen['url']!r}"
 
     @pytest.mark.parametrize(
-        ("setup_complete", "authenticated", "public_url", "expected"),
+        ("has_account", "public_url", "expected"),
         [
-            (False, False, "http://localhost/api/webhooks/plex", 200),
-            (False, False, "https://evil.example/api/webhooks/plex", 403),
-            (False, True, "https://other.example/api/webhooks/plex", 200),
+            (False, "http://localhost/api/webhooks/plex", 200),
+            (False, "https://evil.example/api/webhooks/plex", 403),
+            (True, "https://other.example/api/webhooks/plex", 200),
         ],
     )
-    def test_register_host_check_before_setup(
-        self, client, monkeypatch, setup_complete, authenticated, public_url, expected
-    ):
+    def test_register_host_check_before_the_owner_account(self, client, monkeypatch, has_account, public_url, expected):
         self._seed_two_plex_servers()
         from media_preview_generator.web import plex_webhook_registration as pwh
-        from media_preview_generator.web.routes import api_plex_webhook
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         monkeypatch.setattr(pwh, "register", lambda token, url, auth_token=None, **kw: [url])
-        monkeypatch.setattr(get_settings_manager(), "is_setup_complete", lambda: setup_complete)
-        monkeypatch.setattr(api_plex_webhook, "is_authenticated", lambda: authenticated)
+        monkeypatch.setattr(get_settings_manager(), "is_setup_complete", lambda: False)
+        if has_account:
+            ensure_owner_account()
 
         resp = client.post(
             "/api/settings/plex_webhook/register",

@@ -137,8 +137,11 @@ def episodes(service, version_ids, *, live=False):
             todo = under_way.get((i, kind))
             if todo == onestep.REMOVE:
                 continue
-            if skip and todo:
-                skip["state"] = "waiting" if sending else "saved"
+            if todo:
+                # Plex does not have his change yet: what he set is what he sees, however close Plex's old times are.
+                skip = {"kind": kind, **approved} if approved else skip
+                if skip:
+                    skip["state"] = "waiting" if sending else "saved"
             if skip:
                 skips.append(skip)
         found[i] = {
@@ -161,11 +164,11 @@ def _asked(card):
     return "story" if card.get("story") else "new"
 
 
-def questions(service, view=None):
+def questions(service, view=None, *, about=None):
     """Every open question, the most watched shows first: ``[{"episode", "kind", "start_ms", "end_ms", "asks", "was"}]``.
-    ``was`` is the skip he set before, for the question whether to change it."""
+    ``was`` is the skip he set before, for the question whether to change it. ``about`` answers for one episode only."""
     cards = (view or approvals.queue_view(service, wait_s=0)).get("cards", [])
-    cards = [c for c in cards if c["bucket"] == approvals.NEEDS]
+    cards = [c for c in cards if c["bucket"] == approvals.NEEDS and (about is None or c["media_version_id"] == about)]
     where = service.store.places({c["media_version_id"] for c in cards})
     return [
         {
@@ -266,17 +269,27 @@ def _question_counts(service):
     return counts
 
 
-def library(service):
-    """Every show and film, A to Z, with how many episodes it has and how many questions wait there."""
-    asked = _question_counts(service)
-    shows, films = {}, {}
-    for row in service.store.catalogue():
+def _shelves(service):
+    """The shows and films as the pages list them, kept until the catalogue changes: reading every file again for each
+    page took a tenth of a second at 6,000 files."""
+    stamp = service.store.catalogue_stamp()  # read first: a change made while the list is built shows up next time
+    kept = getattr(service, "_shelved", None)
+    if kept is None or kept[0] != stamp:
+        kept = service._shelved = (stamp, _shelve(service.store))
+    return kept[1]
+
+
+def _shelve(store):
+    """``{"shows": {show id: show}, "films": [film], "where": {version_id: show id or film id}}``, A to Z."""
+    shows, films, where = {}, {}, {}
+    for row in store.catalogue():
         meta, server_id, version_id = row["metadata"], row["server_id"], row["version_id"]
         if meta.get("kind") == "movie" or not meta.get("show_title"):
             # Copies of a film share its name and show once.
-            key = (server_id, meta.get("title", ""))
-            film = films.setdefault(key, {"id": version_id, "name": meta.get("title", ""), "files": set()})
-            film["files"].add(version_id)
+            film = films.setdefault(
+                (server_id, meta.get("title", "")), {"id": version_id, "name": meta.get("title", "")}
+            )
+            where[version_id] = film["id"]
             continue
         key = show_id(server_id, meta)
         show = shows.setdefault(
@@ -284,77 +297,85 @@ def library(service):
             {
                 "id": key,
                 "name": meta["show_title"],
+                "show_key": meta.get("show_key"),
                 "poster": picture(server_id, meta.get("show_key"), "poster"),
-                "seen": set(),
-                "files": set(),
+                "seasons": {},
             },
         )
-        show["seen"].add((meta.get("season"), meta.get("episode")))
-        show["files"].add(version_id)
-    where = service.store.places([f["id"] for f in films.values()])
+        where[version_id] = key
+        # Copies of an episode are one episode: the first one stands for them.
+        show["seasons"].setdefault(meta.get("season") or 0, {}).setdefault(meta.get("episode"), version_id)
+    for show in shows.values():
+        show["seasons"] = {
+            number: [found[n] for n in sorted(found, key=lambda n: n or 0)] for number, found in show["seasons"].items()
+        }
+    places = store.places([f["id"] for f in films.values()])
 
     def by_name(item):
         name = item["name"].lower()
         return name.removeprefix("the ").removeprefix("a ")
 
     return {
+        "shows": {s["id"]: s for s in sorted(shows.values(), key=by_name)},
+        "films": [
+            {**f, "poster": picture(places[f["id"]][0], places[f["id"]][1].rating_key, "poster")}
+            for f in sorted(films.values(), key=by_name)
+            if f["id"] in places
+        ],
+        "where": where,
+    }
+
+
+def library(service):
+    """Every show and film, A to Z, with how many episodes it has and how many questions wait there."""
+    shelves = _shelves(service)
+    asked = Counter()
+    for version_id, count in _question_counts(service).items():
+        asked[shelves["where"].get(version_id)] += count
+    return {
         "shows": [
             {
                 "id": s["id"],
                 "name": s["name"],
                 "poster": s["poster"],
-                "episodes": len(s["seen"]),
-                "questions": sum(asked[v] for v in s["files"]),
+                "episodes": sum(map(len, s["seasons"].values())),
+                "questions": asked[s["id"]],
             }
-            for s in sorted(shows.values(), key=by_name)
+            for s in shelves["shows"].values()
         ],
-        "films": [
-            {
-                "id": f["id"],
-                "name": f["name"],
-                "poster": picture(where[f["id"]][0], where[f["id"]][1].rating_key, "poster"),
-                "questions": sum(asked[v] for v in f["files"]),
-            }
-            for f in sorted(films.values(), key=by_name)
-            if f["id"] in where
-        ],
+        "films": [{**f, "questions": asked[f["id"]]} for f in shelves["films"]],
     }
 
 
 def show(service, wanted, season=None):
     """One show with its seasons, and the episodes of one of them (the first when ``season`` is None or not there)."""
-    seasons, name, key, server_id = {}, None, None, None
-    for row in service.store.catalogue():
-        meta = row["metadata"]
-        if not meta.get("show_title") or show_id(row["server_id"], meta) != wanted:
-            continue
-        name, key, server_id = meta["show_title"], meta.get("show_key"), row["server_id"]
-        # Copies of an episode are one episode: the first one stands for them.
-        seasons.setdefault(meta.get("season") or 0, {}).setdefault(meta.get("episode"), row["version_id"])
-    if name is None:
+    found = _shelves(service)["shows"].get(wanted)
+    if found is None:
         raise KeyError(wanted)
+    seasons = found["seasons"]
     asked = _question_counts(service)
     numbers = sorted(seasons, key=lambda n: (n == 0, n))
     if season not in seasons:
         season = numbers[0]
-    listed = [seasons[season][n] for n in sorted(seasons[season], key=lambda n: n or 0)]
-    found = episodes(service, listed)
+    listed = seasons[season]
+    skips = episodes(service, listed)
     return {
         "id": wanted,
-        "name": name,
-        "poster": picture(server_id, key, "poster"),
-        "first": str(key) in _first_shows(service),
-        "seasons": [{"number": n, "questions": sum(asked[v] for v in seasons[n].values())} for n in numbers],
+        "name": found["name"],
+        "poster": found["poster"],
+        "first": str(found["show_key"]) in _first_shows(service),
+        "seasons": [{"number": n, "questions": sum(asked[v] for v in seasons[n])} for n in numbers],
         "season": season,
-        "episodes": [{**found[i], "questions": asked[i]} for i in listed if i in found],
+        "episodes": [{**skips[i], "questions": asked[i]} for i in listed if i in skips],
     }
 
 
 def put_first(service, wanted, on):
     """Look at this show before the others (or not): the choice the automatic work's own order reads."""
     key = wanted.partition(":")[2]
-    chosen = [k for k in service.autopilot.analyse_first() if k != key]
-    service.autopilot.update_settings({"analyse_first_shows": [*chosen, key] if on else chosen})
+    with service.registry.settings.locked():  # two shows chosen at once are both kept
+        chosen = [k for k in service.autopilot.analyse_first() if k != key]
+        service.autopilot.update_settings({"analyse_first_shows": [*chosen, key] if on else chosen})
 
 
 # ── what it did by itself, and what it is doing ──────────────────────────────────────────────────────────────────
@@ -395,6 +416,7 @@ def problems(service):
     if autopilot is None:
         return []
     held = _held_jobs(service)
+    seen = set(autopilot.state.get(SEEN_JOBS, []))
     found = [
         {
             "id": f"job:{job.id}",
@@ -404,7 +426,10 @@ def problems(service):
             "episode": None,
         }
         for job in service.job_manager.get_all_jobs()
-        if job.kind in BESIDES and job.status.value == "failed" and not (job.config or {}).get("parent_job_id")
+        if job.kind in BESIDES
+        and job.status.value == "failed"
+        and not (job.config or {}).get("parent_job_id")
+        and job.id not in seen
     ][-SHOWN_FAILURES:]
     if held:
         found.append(
@@ -436,7 +461,11 @@ def settle(service, problem_id):
     """The owner dealt with a problem: carry on with the work that was held, or take a seen notice off the list."""
     concerns = service.autopilot.concerns
     if problem_id.startswith("job:"):
-        service.job_manager.delete_job(problem_id.partition(":")[2])
+        # Only the notice goes: the piece of work keeps its history, its log and any new try it has waiting.
+        with _SEEN_LOCK:
+            there = {job.id for job in service.job_manager.get_all_jobs()}
+            seen = [i for i in service.autopilot.state.get(SEEN_JOBS, []) if i in there]
+            service.autopilot.state.put(SEEN_JOBS, [*seen, problem_id.partition(":")[2]])
         return
     if problem_id != "paused":
         concerns.resolve(problem_id, quiet=True)
@@ -481,6 +510,8 @@ def work(service, now=None):
 
 BESIDES = {"previews": "Preview pictures", "loudness": "Loudness"}
 SHOWN_FAILURES = 5
+SEEN_JOBS = "seen_stopped_jobs"  # the stopped work whose notice the owner put away
+_SEEN_LOCK = threading.Lock()
 HELD = {"manual": "you", "quiet_hours": "quiet", "plex_playing": "watching"}
 
 

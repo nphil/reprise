@@ -782,7 +782,7 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     # Configuration with persistent secret key
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
-    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+    app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=90)  # without use: every visit starts it again
     # SESSION_COOKIE_SECURE is set dynamically via ProxyFix + Talisman or per-request.
     # ProxyFix below trusts X-Forwarded-Proto so request.scheme == 'https' works.
     # SESSION_COOKIE_SECURE marks the cookie with the Secure flag so the

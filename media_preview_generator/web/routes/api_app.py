@@ -101,17 +101,54 @@ def _reachable(server):
     return None
 
 
-def _plex_listing(url):
-    """The film and TV libraries of the Plex at ``url``, asked with the sign-in from the first step."""
-    token = get_settings_manager().plex_token
-    if not token:
-        raise ValueError("Sign in at Plex first.")
+def _own_server(url, token, verify_ssl=True):
+    """Refuse an address that is not one of his own Plex servers. It is asked who it is without the sign-in, so the
+    sign-in only ever goes to a server of his."""
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise ValueError("The address starts with http:// or https://.")
+    try:
+        answer = requests.get(
+            f"{url.rstrip('/')}/identity",
+            headers={"Accept": "application/json"},
+            timeout=5,
+            verify=verify_ssl,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        raise ValueError("Plex did not answer at that address.") from None
+    try:
+        found = answer.json()["MediaContainer"]["machineIdentifier"]
+    except (ValueError, KeyError, TypeError):
+        found = None
+    try:
+        his = account_servers(get_settings_manager(), token) if found else []
+    except requests.RequestException:
+        raise ValueError("plex.tv did not answer.") from None
+    if found not in {server["machine_id"] for server in his if server["owned"]}:
+        raise ValueError("That is not one of your Plex servers.")
+
+
+def _plex_listing(url):
+    """The film and TV libraries of the Plex at ``url``, asked with the sign-in from the first step."""
+    settings = get_settings_manager()
+    token = settings.plex_sign_in
+    if not token:
+        raise ValueError("Sign in at Plex first.")
+    verify_ssl = (_plex_server(settings) or {}).get("verify_ssl", True)
+    _own_server(url, token, verify_ssl)
     config = server_config_from_dict(
-        {"id": "new", "type": "plex", "name": "Plex", "url": url, "auth": {"token": token}, "timeout": 10}
+        {
+            "id": "new",
+            "type": "plex",
+            "name": "Plex",
+            "url": url,
+            "auth": {"token": token},
+            "timeout": 10,
+            "verify_ssl": verify_ssl,
+        }
     )
-    found = [item for item in PlexServer(config).list_libraries() if item.kind in ("movie", "show")]
+    # What plexapi calls them: a film library holds "movie", a TV library "episode".
+    found = [item for item in PlexServer(config).list_libraries() if item.kind in ("movie", "episode")]
     if not found:
         raise ValueError("Plex did not answer at that address.")
     return found
@@ -125,6 +162,14 @@ def _missing_folders(config, libraries):
     """One sentence per folder Plex plays from that Reprise can't see."""
     seen = (folder for item in libraries for folder in folders.library_folders(config, item))
     return [folders.folder_sentence(folder) for folder in seen if folder["issue"]]
+
+
+def _with_plex_folder(output):
+    """The output block, with Plex's own folder filled in when it is shared and none is set."""
+    output = dict(output or {})
+    if not output.get("plex_config_folder") and os.path.isdir(folders.SUGGESTED_PLEX_FOLDER):
+        output["plex_config_folder"] = folders.SUGGESTED_PLEX_FOLDER
+    return output
 
 
 def create_app_blueprint(service):
@@ -206,10 +251,10 @@ def create_app_blueprint(service):
     def plex_servers():
         """His own servers, each with the first address of it that answers from here."""
         settings = get_settings_manager()
-        if not settings.plex_token:
+        if not settings.plex_sign_in:
             return refuse("Sign in at Plex first.", 409)
         try:
-            found = account_servers(settings, settings.plex_token)
+            found = account_servers(settings, settings.plex_sign_in)
         except requests.RequestException as error:
             logger.warning("Reprise could not ask plex.tv for the servers: {}", type(error).__name__)
             return refuse("plex.tv did not answer.", 502)
@@ -235,29 +280,32 @@ def create_app_blueprint(service):
             raise ValueError("Pick at least one library.")
         for item in libraries:
             item["remote_paths"] = list(item["remote_paths"])
-        now = _plex_server(settings)
-        output = dict((now or {}).get("output") or {})
-        if not now:
-            output["preview_thumbnails"] = False  # skips are what it is for; the pictures are one switch in Settings
-        if not output.get("plex_config_folder") and os.path.isdir(folders.SUGGESTED_PLEX_FOLDER):
-            output["plex_config_folder"] = folders.SUGGESTED_PLEX_FOLDER
+        now, auth = _plex_server(settings), {"token": settings.plex_sign_in}
         if now is None:
             entry, error, status = add_server(
                 {
                     "type": "plex",
                     "name": data.get("name") or "Plex",
                     "url": data["url"],
-                    "auth": {"token": settings.plex_token},
+                    "auth": auth,
                     "libraries": libraries,
-                    "output": output,
+                    # Skips are what it is for; the preview pictures are one switch in Settings.
+                    "output": _with_plex_folder({"preview_thumbnails": False}),
                 }
             )
             if entry is None:
                 return refuse(error, status)
         else:  # the sign-in alone already made an entry when Reprise restarted halfway
             entry = now
-            auth = {"token": settings.plex_token}
-            _change_plex(service, {"url": data["url"], "auth": auth, "libraries": libraries, "output": output})
+            _change_plex(
+                service,
+                lambda saved: {
+                    "url": data["url"],
+                    "auth": auth,
+                    "libraries": libraries,
+                    "output": _with_plex_folder(saved.get("output")),
+                },
+            )
         settings.complete_setup()
         config = service.registry.get_config(entry["id"])
         chosen = [item for item in config.libraries if item.enabled]
@@ -270,10 +318,10 @@ def create_app_blueprint(service):
     def renew():
         """He signed in at Plex again: use the new sign-in for the server that is connected."""
         settings = get_settings_manager()
-        plex = _plex_server(settings)
-        if plex is None or not settings.plex_token:
+        token = settings.plex_sign_in
+        if _plex_server(settings) is None or not token:
             return refuse("Sign in at Plex first.", 409)
-        _change_plex(service, {"auth": {"token": settings.plex_token}})
+        _change_plex(service, {"auth": {"token": token}})
         return jsonify({})
 
     # ── home and questions ───────────────────────────────────────────────────────────────────────────────────────
@@ -312,7 +360,7 @@ def create_app_blueprint(service):
     @owner
     def episode(version_id):
         found = screens.episodes(service, [version_id], live=True)[version_id]
-        asked = [q for q in screens.questions(service) if q["episode"]["id"] == version_id]
+        asked = screens.questions(service, about=version_id)
         return jsonify(
             **found,
             questions=[{k: v for k, v in q.items() if k != "episode"} for q in asked],
@@ -332,8 +380,7 @@ def create_app_blueprint(service):
     def leave_undo():
         data = _body({"id", "undo"}, {"id", "undo"})
         undo = data["undo"]
-        known = {"decision", "kind", "span_id", "range_ids", "start_ms", "end_ms", "change_id", "copies"}
-        if not isinstance(undo, dict) or set(undo) - known or not {"decision", "kind"} <= set(undo):
+        if not isinstance(undo, dict) or set(undo) - approvals.UNDO_CARRIES or not {"decision", "kind"} <= set(undo):
             raise ValueError("That can't be undone any more.")
         kind, decision = undo["kind"], undo["decision"]
         rest = {k: v for k, v in undo.items() if k not in ("kind", "decision")}
@@ -446,7 +493,7 @@ def create_app_blueprint(service):
                 "url": plex.get("url") or "",
                 "verify_ssl": plex.get("verify_ssl", True),
                 "libraries": [
-                    {"id": str(item["id"]), "name": item.get("name", ""), "on": bool(item.get("enabled"))}
+                    {"id": str(item["id"]), "name": item.get("name", ""), "on": bool(item.get("enabled", True))}
                     for item in plex.get("libraries") or []
                 ],
                 "folders": folders_of(plex),
@@ -549,12 +596,13 @@ def _set_introdb_key(service, value):
 
 
 def _set_vision(service, value):
-    now = service.local_vision()
     if not isinstance(value, dict) or set(value) - {"enabled", "base_url", "model"}:
         raise ValueError("That is not a picture check.")
-    service.set_local_vision(
-        value.get("enabled", now.enabled), value.get("base_url", now.base_url), value.get("model", now.model)
-    )
+    with get_settings_manager().locked():  # each of the three can be changed by itself
+        now = service.local_vision()
+        service.set_local_vision(
+            value.get("enabled", now.enabled), value.get("base_url", now.base_url), value.get("model", now.model)
+        )
 
 
 def _change_plex(_service, payload):
@@ -567,13 +615,22 @@ def _change_plex(_service, payload):
 
 
 def _set_plex(service, value):
-    """``{"url"}``, ``{"verify_ssl"}``, ``{"libraries": {id: on}}``, ``{"folders": [{"plex", "here"}]}``."""
+    """``{"url"}``, ``{"verify_ssl"}``, ``{"libraries": {id: on}}``, ``{"folders": [{"plex", "here", "was"}]}``."""
     if not isinstance(value, dict) or set(value) - {"url", "verify_ssl", "libraries", "folders", "database"}:
         raise ValueError("That can't be changed here.")
-    plex = _plex_server(get_settings_manager()) or {}
-    payload = server_payload(plex, value)
-    if "database" in value:
-        payload["output"] = {**(plex.get("output") or {}), "plex_config_folder": str(value["database"]).strip()}
+    plex = _plex_server(get_settings_manager())
+    if plex is None:
+        raise ValueError("Reprise is not connected to Plex yet.")
+    if "url" in value and value["url"] != plex.get("url"):
+        verify_ssl = value.get("verify_ssl", plex.get("verify_ssl", True))
+        _own_server(value["url"], (plex.get("auth") or {}).get("token"), verify_ssl)
+
+    def payload(saved):
+        found = server_payload(saved, value)
+        if "database" in value:
+            found["output"] = {**(saved.get("output") or {}), "plex_config_folder": str(value["database"]).strip()}
+        return found
+
     _change_plex(service, payload)
 
 
@@ -581,12 +638,12 @@ def _set_workers(service, value):
     from .api_worker_groups import reconcile_group_settings, scale_saved_group
 
     settings = get_settings_manager()
-    now = _workers(settings)
-    if now is None or type(value) is not int or not 1 <= value <= 64:
-        raise ValueError("Pick a number from 1 to 64.")
-    group = _own_groups(settings)[0]
-    if value != now:
-        scale_saved_group(group["id"], delta=value - now)
+    with settings.locked():  # the step is from what is set now, not from what was set when the request arrived
+        now = _workers(settings)
+        if now is None or type(value) is not int or not 1 <= value <= 64:
+            raise ValueError("Pick a number from 1 to 64.")
+        if value != now:
+            scale_saved_group(_own_groups(settings)[0]["id"], delta=value - now)
     reconcile_group_settings(settings)
 
 

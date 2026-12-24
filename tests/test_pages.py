@@ -1,6 +1,8 @@
 """The interface's one page, the addresses from before it, and what ``/api/app`` lets the page change."""
 
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +18,7 @@ PLEX = {
     "auth": {"token": "plex-secret-token"},
     "server_identity": "machine-1",
     "libraries": [
-        {"id": "2", "name": "TV Shows", "enabled": True, "kind": "show", "remote_paths": ["/tv"]},
+        {"id": "2", "name": "TV Shows", "enabled": True, "kind": "episode", "remote_paths": ["/tv"]},
         {"id": "1", "name": "Movies", "enabled": False, "kind": "movie", "remote_paths": ["/movies"]},
     ],
     "path_mappings": [{"plex_prefix": "/tv", "local_prefix": "/media/tv", "webhook_prefixes": ["/downloads"]}],
@@ -130,6 +132,52 @@ class TestWhoMayAsk:
             text = owner.get(f"/api/app/{path}").text
             assert "plex-secret-token" not in text and "hook-secret-123456" not in text
 
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("get", "/api/settings"),
+            ("post", "/api/settings"),
+            ("post", "/api/setup/skip"),
+            ("post", "/api/plex/auth/pin"),
+            ("get", "/api/plex/servers"),
+            ("get", "/api/servers"),
+            ("post", "/api/servers"),
+        ],
+    )
+    def test_an_account_closes_what_the_first_run_opens_even_before_it_is_finished(self, make_app, method, path):
+        app = make_app()
+        ensure_owner_account()
+
+        assert getattr(app.test_client(), method)(path, json={}).status_code == 401
+
+    @pytest.mark.parametrize(("days", "status"), [(89, 200), (91, 401)])
+    def test_a_browser_stays_signed_in_until_it_is_unused_for_90_days(self, app, monkeypatch, days, status):
+        from itsdangerous import TimestampSigner
+
+        client = sign_in(app.test_client())
+        monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: int(time.time()) + days * 86400)
+
+        assert client.get("/api/app/settings").status_code == status
+
+
+def his_plex(monkeypatch, *, answers_as="machine-1"):
+    """Whatever answers at an address says it is ``answers_as``; plex.tv says his one server is ``machine-1``.
+    Returns what was asked of the address."""
+    from media_preview_generator.web.routes import api_app
+
+    asked = []
+    identity = SimpleNamespace(json=lambda: {"MediaContainer": {"machineIdentifier": answers_as}})
+    monkeypatch.setattr(
+        api_app,
+        "requests",
+        SimpleNamespace(
+            get=lambda url, **kw: asked.append((url, kw)) or identity,
+            RequestException=api_app.requests.RequestException,
+        ),
+    )
+    monkeypatch.setattr(api_app, "account_servers", lambda *_: [{"machine_id": "machine-1", "owned": True}])
+    return asked
+
 
 def reads(client, monkeypatch):
     """The libraries Reprise is told to read, without reading them."""
@@ -156,7 +204,7 @@ class TestFirstRun:
         assert client.get("/api/app/me").get_json()["ready"] is False
         listing = [
             Library(id="1", name="Movies", kind="movie", enabled=True, remote_paths=("/movies",)),
-            Library(id="2", name="TV Shows", kind="show", enabled=True, remote_paths=("/tv",)),
+            Library(id="2", name="TV Shows", kind="episode", enabled=True, remote_paths=("/tv",)),
         ]
         monkeypatch.setattr("media_preview_generator.web.routes.api_app._plex_listing", lambda url: listing)
         read = reads(client, monkeypatch)
@@ -195,6 +243,30 @@ class TestFirstRun:
 
         assert answer.status_code == 200, answer.text
         assert plex_of(saved)["output"].get("plex_config_folder", "") == (str(folder) if shared else "")
+
+    def test_tv_libraries_are_found_as_plex_reports_them(self, make_app, saved, monkeypatch):
+        from plexapi.library import MovieSection, ShowSection
+
+        from media_preview_generator.servers.plex import PlexServer
+
+        sections = [
+            SimpleNamespace(key=1, title="Movies", locations=["/movies"], METADATA_TYPE=MovieSection.METADATA_TYPE),
+            SimpleNamespace(key=2, title="TV Shows", locations=["/tv"], METADATA_TYPE=ShowSection.METADATA_TYPE),
+        ]
+        library = SimpleNamespace(sections=lambda: sections)
+        monkeypatch.setattr(PlexServer, "_connect", lambda self: SimpleNamespace(library=library))
+        his_plex(monkeypatch)
+        client = sign_in(make_app().test_client())
+        saved().set("plex_token", "signed-in-at-plex")
+        reads(client, monkeypatch)
+
+        answer = client.post("/api/app/plex/connect", json={"url": "http://127.0.0.1:9", "libraries": ["2"]})
+
+        assert answer.status_code == 200, answer.text
+        assert {i["name"]: (i["kind"], i["enabled"]) for i in plex_of(saved)["libraries"]} == {
+            "Movies": ("movie", False),
+            "TV Shows": ("episode", True),
+        }
 
     def test_no_library_picked_is_refused_and_saves_nothing(self, make_app, saved, monkeypatch):
         client = sign_in(make_app().test_client())
@@ -246,6 +318,33 @@ class TestSending:
         assert sends.autopilot.settings()["auto_send_endings"] is False
 
 
+def test_every_undo_an_answer_carries_is_accepted_back(owner, tmp_path, monkeypatch):
+    from media_preview_generator.reprise import approvals
+    from media_preview_generator.reprise.identity import media_version
+    from media_preview_generator.reprise.models import PlaybackIdentity
+
+    service = owner.application.extensions["reprise"]
+    # The episode counts as readable without a Plex item and path mapping behind it: that check is not what is tested.
+    monkeypatch.setattr(service, "_binding_problem", lambda *binding: None)
+    path = tmp_path / "episode.mkv"
+    path.write_bytes(b"not a real film")
+    version = media_version(str(path), 100_000, "1" * 64)
+    identity = PlaybackIdentity("machine-1", "5", "5", "5", "/library/parts/5/file.mkv", 15, 100_000, "1")
+    service.store.register_media(version, identity, server_id="plex-home", metadata={"library_id": "2"})
+    first = approvals.decide(
+        service, version.id, 0, "credits", "skip", start_ms=70_000, end_ms=88_000, scene_follows=True
+    )
+    second = approvals.decide(
+        service, version.id, first["revision"], "credits", "skip", start_ms=72_000, end_ms=88_000, scene_follows=True
+    )
+
+    answer = owner.post("/api/app/leave/undo", json={"id": version.id, "undo": second["undo"]})
+
+    assert answer.status_code == 200, answer.text
+    (span,) = [r for r in service.store.get_result(version.id).ranges if r.review_status == "approved"]
+    assert (span.start_ms, span.end_ms) == (70_000, 88_000)
+
+
 class TestPlexSettings:
     def test_a_library_switched_on_leaves_the_rest_of_the_server_as_it_was(self, owner, saved):
         before = plex_of(saved)
@@ -258,13 +357,108 @@ class TestPlexSettings:
         assert after["auth"] == before["auth"] and after["output"] == before["output"]
         assert after["path_mappings"] == before["path_mappings"]
 
-    def test_a_folder_changed_here_keeps_what_was_saved_beside_it(self, owner, saved, tmp_path):
-        answer = owner.patch("/api/app/settings", json={"plex": {"folders": [{"plex": "/tv", "here": str(tmp_path)}]}})
+    @pytest.mark.parametrize("at_plex", ["/tv", "/television"])
+    def test_a_folder_changed_here_keeps_what_was_saved_beside_it(self, owner, saved, tmp_path, at_plex):
+        (row,) = owner.get("/api/app/settings").get_json()["plex"]["folders"]
+
+        changed = {**row, "plex": at_plex, "here": str(tmp_path)}
+        answer = owner.patch("/api/app/settings", json={"plex": {"folders": [changed]}})
 
         assert answer.status_code == 200, answer.text
-        (row,) = plex_of(saved)["path_mappings"]
-        assert row["local_prefix"] == str(tmp_path)
-        assert row["webhook_prefixes"] == ["/downloads"]
+        (pair,) = plex_of(saved)["path_mappings"]
+        assert (pair["plex_prefix"], pair["local_prefix"]) == (at_plex, str(tmp_path))
+        assert pair["webhook_prefixes"] == ["/downloads"]
+
+    def test_two_rows_for_one_plex_folder_are_each_kept(self, make_app, saved, tmp_path):
+        pairs = []
+        for name in ("a", "b"):
+            (tmp_path / name).mkdir()
+            here = str(tmp_path / name)
+            pairs.append({"plex_prefix": "/tv", "local_prefix": here, "webhook_prefixes": [f"/from-{name}"]})
+        client = sign_in(make_app(setup_complete=True, media_servers=[{**PLEX, "path_mappings": pairs}]).test_client())
+        rows = client.get("/api/app/settings").get_json()["plex"]["folders"]
+        before = plex_of(saved)["path_mappings"]
+
+        assert client.patch("/api/app/settings", json={"plex": {"folders": rows}}).status_code == 200
+
+        assert plex_of(saved)["path_mappings"] == before
+        assert [p["webhook_prefixes"] for p in before] == [["/from-a"], ["/from-b"]]
+
+    def test_a_library_saved_without_its_switch_is_on_and_is_left_as_it_is(self, make_app, saved):
+        unsaid = {k: v for k, v in PLEX["libraries"][0].items() if k != "enabled"}
+        plex = {**PLEX, "libraries": [unsaid, PLEX["libraries"][1]]}
+        client = sign_in(make_app(setup_complete=True, media_servers=[plex]).test_client())
+        before = plex_of(saved)["libraries"][0]
+
+        shown = client.get("/api/app/settings").get_json()["plex"]["libraries"]
+        assert client.patch("/api/app/settings", json={"plex": {"libraries": {"1": True}}}).status_code == 200
+
+        assert [item["on"] for item in shown] == [True, False]
+        assert plex_of(saved)["libraries"][0] == before
+
+    def test_two_libraries_switched_at_once_both_stick(self, app, saved, monkeypatch):
+        from media_preview_generator.web.routes import api_servers
+
+        together, mine = threading.Barrier(2, timeout=30), threading.local()
+        validate = api_servers._validate_server_payload
+
+        def meet(*args, **kwargs):
+            if not getattr(mine, "met", False):
+                mine.met = True
+                together.wait()  # both have read the settings before either saves
+            return validate(*args, **kwargs)
+
+        monkeypatch.setattr(api_servers, "_validate_server_payload", meet)
+        ensure_owner_account()
+        answers = []
+
+        def switch(library, on):
+            client = sign_in(app.test_client())
+            change = {"plex": {"libraries": {library: on}}}
+            answers.append(client.patch("/api/app/settings", json=change).status_code)
+
+        threads = [threading.Thread(target=switch, args=args) for args in (("1", True), ("2", False))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        assert answers == [200, 200]
+        assert {i["id"]: i["enabled"] for i in plex_of(saved)["libraries"]} == {"1": True, "2": False}
+
+    def test_signing_in_at_plex_again_replaces_the_saved_sign_in(self, owner, saved):
+        saved().set("plex_token", "signed-in-again")  # what the sign-in at plex.tv saves
+
+        answer = owner.post("/api/app/plex/renew")
+
+        assert answer.status_code == 200, answer.text
+        assert plex_of(saved)["auth"]["token"] == "signed-in-again"
+        assert "signed-in-again" not in answer.text + owner.get("/api/app/settings").text
+
+    @pytest.mark.parametrize(
+        ("method", "path", "body"),
+        [
+            ("post", "/api/app/plex/connect", {"url": "http://elsewhere:32400", "libraries": ["2"]}),
+            ("patch", "/api/app/settings", {"plex": {"url": "http://elsewhere:32400"}}),
+        ],
+    )
+    def test_the_sign_in_goes_to_no_server_but_his_own(self, owner, saved, monkeypatch, method, path, body):
+        asked = his_plex(monkeypatch, answers_as="somebody-elses")
+        before = plex_of(saved)
+
+        answer = getattr(owner, method)(path, json=body)
+
+        assert answer.status_code == 400
+        assert answer.get_json()["message"] == "That is not one of your Plex servers."
+        ((url, sent),) = asked
+        assert url == "http://elsewhere:32400/identity" and "plex-secret-token" not in str(sent)
+        assert plex_of(saved) == before
+
+    def test_the_route_for_emby_and_jellyfin_cannot_move_plex(self, owner, saved):
+        answer = owner.patch("/api/app/extras/servers/plex-home", json={"url": "http://elsewhere:32400"})
+
+        assert answer.status_code == 404
+        assert plex_of(saved)["url"] == PLEX["url"]
 
     def test_a_folder_reprise_cannot_see_is_refused_with_its_name(self, owner, saved):
         answer = owner.patch("/api/app/settings", json={"plex": {"folders": [{"plex": "/tv", "here": "/nowhere"}]}})

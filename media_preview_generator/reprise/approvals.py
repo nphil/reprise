@@ -37,6 +37,7 @@ Films are not here: the comparisons, the local model's grading and the sender al
 
 from __future__ import annotations
 
+import inspect
 import json
 import sqlite3
 import statistics
@@ -1361,6 +1362,10 @@ def decide(
             is not None
         ]
     return answer
+
+
+# Every name the ``undo`` of a ``decide`` answer can carry: what ``decide`` takes beside the episode it is about.
+UNDO_CARRIES = frozenset(inspect.signature(decide).parameters) - {"service", "media_version_id", "expected_revision"}
 
 
 def _exact(kind, start_ms, end_ms, said_scene_follows=False, said_over_chapter=False):

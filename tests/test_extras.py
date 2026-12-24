@@ -140,6 +140,35 @@ class TestScans:
         (kept,) = get_schedule_manager().get_all_schedules()
         assert (kept["trigger_value"], kept["library_ids"], kept["name"]) == ("90", ["2"], "Script")
 
+    def test_only_new_ones_looks_back_over_the_longest_wait_between_two_runs(self, client):
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        def looks_back():
+            (kept,) = get_schedule_manager().get_all_schedules()
+            return kept["config"].get("lookback_hours")
+
+        (scan,) = took(client.post("/api/app/extras/scans", json={"previews": True, "new_only": True}))["scans"]
+        assert looks_back() == 25  # every night, and an hour for a late start
+
+        took(client.patch(f"/api/app/extras/scans/{scan['id']}", json={"days": ["sun"]}))
+
+        assert looks_back() == 169
+
+    def test_a_look_back_a_script_chose_stays(self, client):
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        get_schedule_manager().create_schedule(
+            name="Script",
+            cron_expression="0 2 * * *",
+            config={"job_type": "recently_added", "job_kinds": ["previews"], "lookback_hours": 6},
+        )
+        (scan,) = client.get("/api/app/extras").get_json()["scans"]
+
+        took(client.patch(f"/api/app/extras/scans/{scan['id']}", json={"days": ["sun"]}))
+
+        (kept,) = get_schedule_manager().get_all_schedules()
+        assert kept["config"]["lookback_hours"] == 6
+
 
 class TestHelpers:
     KEY = "helper-key-0123456789abcdef"
@@ -166,6 +195,17 @@ class TestHelpers:
     def test_removing_it_takes_its_work_away_too(self, client, helper, saved):  # noqa: F811
         assert took(client.delete(f"/api/app/extras/helpers/{helper['id']}"))["helpers"] == []
         assert saved().nodes == [] and "node" not in str(saved().worker_groups)
+
+    def test_one_a_plex_writes_through_is_not_removed_and_keeps_its_work(self, client, helper, saved):  # noqa: F811
+        writes = {"plex": {"agent": {"enabled": True, "node_id": helper["id"]}}}
+        spare = {**PLEX, "id": "spare", "name": "Spare", "enabled": False, "markers": writes}
+        saved().set("media_servers", [*saved().get("media_servers"), spare])
+        before = saved().worker_groups
+
+        answer = client.delete(f"/api/app/extras/helpers/{helper['id']}")
+
+        assert answer.status_code == 400
+        assert saved().worker_groups == before and [n["id"] for n in saved().nodes] == [helper["id"]]
 
     def test_a_machine_that_does_not_answer_is_not_added(self, client, monkeypatch):
         from media_preview_generator.web.routes import api_nodes
@@ -214,7 +254,7 @@ class TestEmbyAndJellyfin:
 
 
 class TestProblems:
-    def test_a_failed_run_is_named_and_leaves_the_list_once_seen(self, client):
+    def test_a_failed_run_is_named_and_only_its_notice_goes_once_seen(self, client):
         from media_preview_generator.web.jobs import get_job_manager
 
         jobs = get_job_manager()
@@ -226,6 +266,7 @@ class TestProblems:
         assert (problem["title"], problem["text"]) == ("Preview pictures stopped", "Plex did not answer")
         assert client.post("/api/app/settle", json={"id": problem["id"]}).status_code == 200
         assert client.get("/api/app/activity").get_json()["problems"] == []
+        assert jobs.get_job(job.id).error == "Plex did not answer"
 
 
 def test_a_stranger_reads_and_changes_nothing(app):  # noqa: F811

@@ -39,7 +39,6 @@ from .models import ReviewRefused
 
 PUBLIC_URL = "https://reprise.nateshome.net"  # where the phone reaches Reprise; ``REPRISE_PUBLIC_URL`` overrides it
 ACT_PATH = "/api/reprise/notify/act/"
-APPROVE_PAGE = "/reprise/approve"
 
 TOKEN_VERSION = "v1"
 TOKEN_TTL_S = 6 * 3600  # how long an Approve or Undo button works
@@ -170,6 +169,14 @@ def _action_label(text):
 def public_url():
     """The address the phone uses for Reprise, without a trailing slash."""
     return (os.environ.get("REPRISE_PUBLIC_URL") or PUBLIC_URL).rstrip("/")
+
+
+def _page_of(about):
+    """Where a message's *Open* leads: the one episode it is about, else Home. ``about`` is ``[(version id, kind)]``."""
+    if len({version_id for version_id, _ in about}) != 1:
+        return "/"
+    version_id, kind = about[0]
+    return f"/skip/{version_id}?kind={kind}"
 
 
 class Notifier:
@@ -401,7 +408,7 @@ class Notifier:
         if self.quiet_now(now):
             return False
         base = public_url()
-        page = f"{base}{APPROVE_PAGE}"
+        page = f"{base}/"
         actions = []
         if button:
             action, params, label = button
@@ -501,6 +508,7 @@ class Notifier:
             "message": "\n".join(lines),
             "tag": "clipboard",
             "button": (ACTION_APPROVE, {"show": show, "season": season, "ids": ids}, count) if count else None,
+            "page": _page_of([(i["media_version_id"], i["kind"]) for i in (*needs, *sure)]),
             "remember": [(key, current)],
         }
 
@@ -547,6 +555,7 @@ class Notifier:
                 "message": f"Reprise sent {things} to Plex automatically: {where}. You can undo it for a few hours.",
                 "tag": "robot",
                 "button": (ACTION_UNDO, {"changes": changes}, 0),
+                "page": _page_of([(e["media_version_id"], kind) for e in new for kind in e["kinds"]]),
                 "remember": [(f"auto:{e['change_id']}", {"at": e["sent_at"]}) for e in new],
             }
         ]
@@ -554,7 +563,7 @@ class Notifier:
     def _deliver(self, candidate, now):
         """Send one message with its buttons. True if the phone service took it."""
         base = public_url()
-        page = f"{base}{APPROVE_PAGE}"
+        page = f"{base}{candidate['page']}"
         actions = []
         if candidate["button"]:
             action, params, count = candidate["button"]

@@ -604,8 +604,8 @@ The web interface uses one account (the owner) with a username and password:
 
 1. **First run:** the **Welcome to Reprise** page asks you to choose a username and a password (at least 8
    characters). After an account exists, that page is closed for good.
-2. **Signing in:** username and password. **Keep me signed in on this device** keeps the browser signed in for up
-   to 7 days. Unticked, the sign-in ends when the browser closes.
+2. **Signing in:** username and password. **Keep me signed in on this device** keeps the browser signed in until
+   it has not been used for 90 days. Unticked, the sign-in ends when the browser closes.
 3. **Passwords:** stored only as salted scrypt hashes in `auth.json` in the config folder. Change yours in
    **Settings → Advanced → Account → Change password**. Every other browser is signed out.
 4. **Forgot it?** Open a console in the container and run `python3 -m media_preview_generator.web.account_cli reset-password`
@@ -1026,6 +1026,8 @@ A scanner is a schedule. You create, edit, enable, disable and delete it in the 
 4. Pick a server and libraries (or leave all) and save.
 
 **Choosing a lookback window:** items that already have previews are skipped, so a larger lookback is cheap: it only asks Plex about a wider window. Pick a window a few times your scan interval so a short outage (a 30-minute Plex hiccup, say) doesn't cause missed items. The default **1 hour** is 4 times a 15-minute interval.
+
+In **Settings > Scans**, **Only new ones** picks the window itself: the longest wait between two of that scan's runs, plus an hour. A window a script set (`lookback_hours`) is left as it is.
 
 Scanners carry a **Recently Added** badge next to the schedule name in the Schedules table.
 

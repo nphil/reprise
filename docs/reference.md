@@ -1140,12 +1140,13 @@ welcome form send it as a hidden `csrf_token` field. Without it (or with a stale
 - `GET` requests never need it.
 - The webhook receivers (`POST /api/webhooks/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex`, `/incoming` and
   `/server/{server_id}`) never need it: they check their own webhook secret on every call.
-- The setup wizard sends it too, including before setup is finished when its routes need no sign-in.
+- The setup wizard sends it too, including during the first run, when its routes need no sign-in. That is only while
+  there is no owner account and setup was never finished; after either, every one of them needs a sign-in or token.
 - With `AUTH_METHOD=external`, browser requests still need it; scripts behind the proxy should send the webhook secret.
 - A browser request that says it came from another origin (the browser-set `Sec-Fetch-Site` header is anything but
   `same-origin` or `none`) is refused even with a valid token: another app on the same host, on a different port,
   counts as the same site for cookies. Requests without the header (older browsers, scripts) rely on the token alone.
-- The token lasts as long as the browser's signed-in session, up to 7 days after its last visit. Signing in starts a
+- The token lasts as long as the browser's signed-in session, up to 90 days after its last visit. Signing in starts a
   new session, so nothing from before it (a token another page may have read) stays valid. With
   `AUTH_METHOD=external` this app never sees a sign-in, so the `Sec-Fetch-Site` check above is what refuses such a
   token; its **Logout** only clears this app's session (sign out at your proxy or VPN).

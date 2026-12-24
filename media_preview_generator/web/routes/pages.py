@@ -76,7 +76,7 @@ def manifest():
 
 @main.route("/reprise/approve")
 def question():
-    """A phone message about one question opens exactly that episode; about several, the first of them."""
+    """Where phone messages sent before they linked to ``/skip/<id>`` lead: the episode they name, else Home."""
     episode = request.args.get("episode_id", "")
     return redirect(f"/skip/{episode}" if episode.isalnum() else "/")
 

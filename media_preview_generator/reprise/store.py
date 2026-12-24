@@ -203,6 +203,16 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_story_under (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, story INTEGER NOT NULL, basis TEXT NOT NULL, from_ms INTEGER, seen INTEGER NOT NULL, checked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_no_skip (version_id TEXT NOT NULL, kind TEXT NOT NULL, change_id TEXT NOT NULL, spans TEXT NOT NULL, accepted TEXT NOT NULL, removed_at REAL NOT NULL, PRIMARY KEY (version_id, kind))",
                 "CREATE TABLE IF NOT EXISTS reprise_owner_changes (id TEXT PRIMARY KEY, episode TEXT NOT NULL, kind TEXT NOT NULL, version_id TEXT NOT NULL, at REAL NOT NULL, pending TEXT, superseded INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', data TEXT NOT NULL)",
+                # A number that goes up whenever what the library holds changes, so pages can keep the list they worked
+                # out from it (see ``catalogue_stamp``). The database counts it itself, whoever writes the bindings.
+                "CREATE TABLE IF NOT EXISTS reprise_catalogue_stamp (id INTEGER PRIMARY KEY CHECK (id=1), value INTEGER NOT NULL)",
+                "INSERT OR IGNORE INTO reprise_catalogue_stamp VALUES (1,0)",
+                "CREATE TRIGGER IF NOT EXISTS reprise_binding_added AFTER INSERT ON reprise_bindings BEGIN UPDATE reprise_catalogue_stamp SET value=value+1; END",
+                "CREATE TRIGGER IF NOT EXISTS reprise_binding_removed AFTER DELETE ON reprise_bindings BEGIN UPDATE reprise_catalogue_stamp SET value=value+1; END",
+                "CREATE TRIGGER IF NOT EXISTS reprise_binding_changed AFTER UPDATE ON reprise_bindings "
+                "WHEN old.version_id<>new.version_id OR old.server_id<>new.server_id OR old.metadata<>new.metadata "
+                "OR old.active<>new.active OR old.rating_key<>new.rating_key "
+                "BEGIN UPDATE reprise_catalogue_stamp SET value=value+1; END",
             ):
                 c.execute(sql)
             # Every status lookup asks for one version's bindings. Without this the answer was a scan of every binding
@@ -580,6 +590,11 @@ class RepriseStore:
             {"version_id": version_id, "server_id": server, "metadata": json.loads(metadata)}
             for _, version_id, server, metadata in sorted(json.loads(packed), key=lambda row: row[0])
         ]
+
+    def catalogue_stamp(self):
+        """Goes up whenever anything ``catalogue`` answers from changes."""
+        with self.marker_store._reading() as c:
+            return c.execute("SELECT value FROM reprise_catalogue_stamp WHERE id=1").fetchone()[0]
 
     def media_file_count(self):
         """How many distinct files Reprise has read from the media server: one indexed count, no document parsed."""

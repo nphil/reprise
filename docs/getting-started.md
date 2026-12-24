@@ -222,7 +222,7 @@ A short tour then opens. It has 5 steps: what Reprise does, picking episodes in 
 
 After an account exists, the welcome page is closed for good. It can never create or change an account again.
 
-**Signing in later.** Use your username and password. The **Keep me signed in on this device** box is ticked by default. It keeps this browser signed in for up to 7 days. If you untick it, the sign-in ends when you close the browser. You get 5 sign-in attempts per minute per address.
+**Signing in later.** Use your username and password. The **Keep me signed in on this device** box is ticked by default. It keeps this browser signed in until it has not been used for 90 days. If you untick it, the sign-in ends when you close the browser. You get 5 sign-in attempts per minute per address.
 
 **One account.** There is one account, the owner. Passwords are stored only as salted scrypt hashes (a one-way scramble) in `auth.json` in your config folder. That file holds only the account and the state of the tour.
 

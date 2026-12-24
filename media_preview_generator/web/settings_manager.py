@@ -543,6 +543,11 @@ class SettingsManager:
         self.set("plex_token", value)
 
     @property
+    def plex_sign_in(self) -> str | None:
+        """The token of the last "Sign in at Plex". It is newer than the saved server's own until that is renewed."""
+        return self.get("plex_token") or self.plex_token
+
+    @property
     def plex_config_folder(self) -> str | None:
         """Plex configuration folder path."""
         return self._plex_view().get("plex_config_folder") or self.get("plex_config_folder") or "/plex"
