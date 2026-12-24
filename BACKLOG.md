@@ -137,3 +137,7 @@ Nothing.
 
 - Marquee "Wrong skip? / Fix skip" from the player, which would send corrections straight to Reprise. It needs the
   owner's OK to change Marquee.
+28. **Pages wait while Reprise works on a crowded server.** The analyses run in the same Python process as the pages.
+   With three of them and a server at three to five times its capacity, Home and Activity answer in 0.2 to 1.5 s
+   instead of 0.05 to 0.1 (measured 2026-12-24). A process of their own for the comparisons would end that; shorter
+   turns between the threads (`sys.setswitchinterval`) gained nothing in a model.
