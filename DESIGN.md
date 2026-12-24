@@ -373,8 +373,8 @@ Problem. Agents were fixing Reprise's mistakes by hand: looking at frames around
 
     | | judged | result |
     |---|---|---|
-    | credits with story | 89 | 31 not sent (you kept no skip for any of them); 10 wait for you (a card-sized rest, or story in the chapters); 48 sent: 29 with no judged story line under them, 11 with one still under them, 8 with no judged lines |
-    | those 48 against your corrected skip (43 have one) | 43 | 28 stay inside it (26 within 1 s of its length, 2 shorter by 4 and 18 s); 15 reach outside it by 3 to 78 s, never past the skip as it was found |
+    | credits with story | 89 | 31 not sent (you kept no skip for any of them); 12 wait for you (too short or card-sized, a piece of a chapter, or story in the chapters); 46 sent: 29 with no judged story line under them, 11 with one still under them, 6 with no judged lines |
+    | those 46 against your corrected skip (42 have one) | 42 | 28 stay inside it (26 within 1 s of its length, 2 shorter by 4 and 18 s); 14 reach outside it by 3 to 78 s, never past the skip as it was found |
     | clean credits flagged | 182 | 159 moved and sent, 7 not sent, 16 wait for you (5 of them would have been sent unmoved). Seconds lost per moved skip: median 10, 90 % under 63, at most 115; 53 lose more than 30 (35 by silent seasons alone) |
     | openings flagged | 52 | all moved and sent; median 1.3 s lost, 90 % under 5.0, at most 6.8 |
 

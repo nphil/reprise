@@ -104,10 +104,13 @@ Nothing.
     names and must never pass the last spoken line.
 22. **Talk under a skip, what is left.** `talk_inside` moves new skips off the talk once it is on (`DESIGN.md`, with
     the figures). Left:
-    - **Judged story the rules do not find:** 11 of 48 moved credits skips still have a story line under them, 6 of 89
-      are not flagged at all, and 15 reach past your corrected skip.
+    - **Judged story the rules do not find:** 11 of 46 sent credits skips still have a story line under them, 6 of 89
+      are not flagged at all, and 14 reach past your corrected skip.
     - **Long losses on clean skips:** 53 of 182 flagged lose more than 30 s of song or preview, 35 of them by silent
-      seasons alone. A tighter rule there needs new judgments to check it on.
+      seasons alone. A tighter rule there needs new judgments to check it on. Measured and not taken: ask the model
+      about those silent-season lines too and let "song" overrule the season. It halves the long losses (53 to 27;
+      flagged 182 to 129), but 5 judged scenes are skipped again (16 to 24 s each), where a talk line sits in a block
+      of lyrics or the characters sing as part of the story.
     - **Make more talk certain** for the hold while it watches: a reason may join `talk.CERTAIN` at 2 % false alarms or
       fewer on clean credits and on openings (today a line across the start only).
 23. **Stop before the joke.** Where the talk stands in the last seconds (a line at the end of the drawings in Bob's
