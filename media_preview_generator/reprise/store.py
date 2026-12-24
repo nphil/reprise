@@ -200,6 +200,10 @@ class RepriseStore:
                 "CREATE TABLE IF NOT EXISTS reprise_corrections (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, approved_start INTEGER NOT NULL, approved_end INTEGER NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL, created_at REAL NOT NULL, decided_at REAL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_queue_snapshot (id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL, computed_at REAL NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS reprise_replay_scores (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, logic TEXT NOT NULL, report TEXT NOT NULL)",
+                # The skips that stood when ability ``talk_inside`` last started to act: they are never moved.
+                "CREATE TABLE IF NOT EXISTS reprise_talk_standing (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
+                # The skips of Plex's with talk all through them, put to the owner once each.
+                "CREATE TABLE IF NOT EXISTS reprise_talk_asked (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, line_ms INTEGER NOT NULL, line TEXT NOT NULL, asked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_story_under (version_id TEXT NOT NULL, kind TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, story INTEGER NOT NULL, basis TEXT NOT NULL, from_ms INTEGER, seen INTEGER NOT NULL, checked_at REAL NOT NULL, status TEXT NOT NULL, PRIMARY KEY (version_id, kind, start_ms, end_ms))",
                 "CREATE TABLE IF NOT EXISTS reprise_no_skip (version_id TEXT NOT NULL, kind TEXT NOT NULL, change_id TEXT NOT NULL, spans TEXT NOT NULL, accepted TEXT NOT NULL, removed_at REAL NOT NULL, PRIMARY KEY (version_id, kind))",
                 "CREATE TABLE IF NOT EXISTS reprise_owner_changes (id TEXT PRIMARY KEY, episode TEXT NOT NULL, kind TEXT NOT NULL, version_id TEXT NOT NULL, at REAL NOT NULL, pending TEXT, superseded INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', data TEXT NOT NULL)",
@@ -1465,6 +1469,88 @@ class RepriseStore:
         with self.transaction() as c:
             c.execute(
                 "UPDATE reprise_story_under SET status=? WHERE version_id=? AND kind=? AND story=1 AND status=?",
+                (status, media_version_id, kind, was),
+            )
+
+    # ── somebody talking under a skip (see ``talkunder``) ───────────────────────────────────────────────────────────
+
+    def take_standing_skips(self):
+        """Keep every skip that stands now, so it is never moved: each proposed or approved skip, each kind's stretch
+        from its first to its last (of all of them, and of all but Plex's own) and each of Plex's markers."""
+        with self.transaction() as c:
+            c.execute("DELETE FROM reprise_talk_standing")
+            c.execute(
+                """
+                WITH r AS (
+                    SELECT version_id, json_extract(data,'$.kind') AS kind, json_extract(data,'$.start_ms') AS a,
+                        json_extract(data,'$.end_ms') AS b, json_extract(data,'$.origin')=:plex AS plex
+                    FROM reprise_ranges WHERE json_extract(data,'$.action')='skip'
+                        AND json_extract(data,'$.review_status') IN ('proposed','approved')
+                ),
+                spans AS (
+                    SELECT version_id, kind, a, b FROM r
+                    UNION SELECT version_id, kind, MIN(a), MAX(b) FROM r GROUP BY 1, 2
+                    UNION SELECT version_id, kind, MIN(a), MAX(b) FROM r WHERE NOT plex GROUP BY 1, 2
+                    UNION SELECT l.version_id, json_extract(w.value,'$.kind'), json_extract(w.value,'$.start_ms'),
+                        json_extract(w.value,'$.end_ms')
+                    FROM reprise_bindings l, json_each(l.metadata,'$.candidates') w WHERE l.active=1
+                )
+                INSERT OR IGNORE INTO reprise_talk_standing
+                SELECT version_id, kind, a, b FROM spans
+                WHERE kind IN ('intro','credits') AND a IS NOT NULL AND b IS NOT NULL
+                """,
+                {"plex": ORIGIN_PLEX},
+            )
+
+    def is_standing_skip(self, media_version_ids, kind, start_ms, end_ms):
+        """Whether this skip stood, on every one of these files, when the skips were last taken."""
+        ids = list(media_version_ids)
+        with self.marker_store._reading() as c:
+            found = c.execute(
+                "SELECT COUNT(*) FROM reprise_talk_standing WHERE kind=? AND start_ms=? AND end_ms=? "
+                "AND version_id IN (SELECT value FROM json_each(?))",
+                (kind, start_ms, end_ms, json.dumps(ids)),
+            ).fetchone()[0]
+        return found == len(ids)
+
+    def ask_about_talk(self, media_version_id, kind, start_ms, end_ms, line_ms, line, now):
+        """Put Plex's skip to the owner because of this line under it; asked once per skip, an answer stays."""
+        with self.transaction() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO reprise_talk_asked VALUES (?,?,?,?,?,?,?,'open')",
+                (media_version_id, kind, start_ms, end_ms, line_ms, line, now),
+            )
+
+    def talk_asked_open(self, media_version_ids):
+        """``{version_id: [row, ...]}`` for these versions: the skips of Plex's with talk under them that the owner has
+        not answered (a row has ``kind``, ``start_ms``, ``end_ms``, ``line_ms``, ``line``)."""
+        ids = list(media_version_ids)
+        found: dict[str, list[dict]] = {}
+        if not ids:
+            return found
+        with self.marker_store._reading() as c:
+            rows = c.execute(
+                "SELECT version_id,kind,start_ms,end_ms,line_ms,line FROM reprise_talk_asked "
+                "WHERE status='open' AND version_id IN (SELECT value FROM json_each(?)) ORDER BY version_id,start_ms",
+                (json.dumps(ids),),
+            ).fetchall()
+        for row in rows:
+            found.setdefault(row["version_id"], []).append(dict(row))
+        return found
+
+    def talk_asked_kinds(self, media_version_id):
+        """The kinds of this episode's skips the owner has been asked about for the talk under them, answered or not."""
+        with self.marker_store._reading() as c:
+            rows = c.execute("SELECT kind FROM reprise_talk_asked WHERE version_id=?", (media_version_id,)).fetchall()
+        return {row["kind"] for row in rows}
+
+    def settle_talk_asked(self, media_version_id, kind, status):
+        """The owner's answer to the question about talk under this episode's skip: ``kept`` (leave Plex as it is) or
+        ``open`` (ask again, the undo of ``kept``)."""
+        was = "open" if status == "kept" else "kept"
+        with self.transaction() as c:
+            c.execute(
+                "UPDATE reprise_talk_asked SET status=? WHERE version_id=? AND kind=? AND status=?",
                 (status, media_version_id, kind, was),
             )
 

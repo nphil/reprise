@@ -87,6 +87,7 @@ SAME_MS = (
 BIG_MOVE_MS = 30000  # a skip that moves this far from Plex's is worth a look before it is sent
 NOTHING_TO_SEND = "Plex already has these skips. Nothing to send."
 STORY_CHECK = "Reprise's story check"
+TALK_CHECK = "Reprise's talk check"
 
 
 # ── words ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -160,11 +161,12 @@ def _brief(text, limit=240):
     return text[: end + 1] if end > 0 else text[: limit - 1].rstrip() + "…"
 
 
-def _decisions(version_id, meta, result, duration_ms, flags=(), marks=(), removed=frozenset()):
+def _decisions(version_id, meta, result, duration_ms, flags=(), marks=(), removed=frozenset(), asked=()):
     """The decisions one analysis leaves for the owner, one per kind: ``[item]``. See the module docstring. ``flags`` are
     the credits skips of Plex's found to cover story (``store.story_under_open``); ``marks`` the file's chapters as the
     cross-check kept them (``store.chapters_of``). ``removed`` are the kinds whose skip the owner took out of Plex: they
-    are the owner's answer ("no skip here"), so nothing is asked about them again (see ``_redetected``)."""
+    are the owner's answer ("no skip here"), so nothing is asked about them again (see ``_redetected``). ``asked`` are the
+    skips of Plex's with talk all through them (``store.talk_asked_open``)."""
     if not _current(result):
         return []
     from .localvision import MEDIUM
@@ -231,7 +233,8 @@ def _decisions(version_id, meta, result, duration_ms, flags=(), marks=(), remove
                 ],
             }
         )
-    return _story_items(version_id, meta, result, duration_ms, flags, items, owned, marks)
+    items = _story_items(version_id, meta, result, duration_ms, flags, items, owned, marks)
+    return _talk_items(version_id, meta, result, duration_ms, asked, items, owned)
 
 
 def _stamp(ms):
@@ -497,11 +500,12 @@ def _held(markers, hidden, skip, bad=(), duration_ms=0):
 
 
 def _story_gone(markers, hidden, item):
-    """Whether Plex no longer serves the credits skip a story item is about, so nothing is left to ask. An episode Plex
-    did not answer for, or a kind its library hides, says nothing."""
+    """Whether Plex no longer serves the skip a story (or talk) item is about, so nothing is left to ask. An episode
+    Plex did not answer for, or a kind its library hides, says nothing."""
     if markers is None or item["kind"] in hidden:
         return False
-    return not any(_is_span(m, item["kind"], item["story"], item["duration_ms"]) for m in markers)
+    span = item.get("story") or item["talk"]
+    return not any(_is_span(m, item["kind"], span, item["duration_ms"]) for m in markers)
 
 
 def story_skips_gone(service, skips):
@@ -536,6 +540,57 @@ def _superseded(item, markers, hidden, written):
         and _held(markers, hidden, {"kind": kind, "start_ms": start, "end_ms": end})
         for kind, start, end in written
     )
+
+
+def _talk_items(version_id, meta, result, duration_ms, asked, items, owned):
+    """``items`` with the question about a skip of Plex's that somebody talks under nearly all of (see ``talkunder``):
+    there is no stretch of it to move the skip to, so the owner is asked once. The question is the episode's item of that
+    kind, with what is said first, and it stays until Plex no longer serves the skip or the owner answers."""
+    for ask in asked:
+        kind = ask["kind"]
+        covering = [
+            r
+            for r in result.ranges
+            if r.kind == kind
+            and r.action == "skip"
+            and r.origin == ORIGIN_PLEX
+            and r.review_status == "proposed"
+            and abs(r.start_ms - ask["start_ms"]) <= TOLERANCE_MS
+        ]
+        if kind in owned or not covering:
+            continue
+        span = {"start_ms": covering[0].start_ms, "end_ms": covering[0].end_ms}
+        word = "opening" if kind == "intro" else kind
+        reason = (
+            f"Somebody talks under nearly all of Plex's {word} skip (at {_stamp(ask['line_ms'])}: “{ask['line']}”). "
+            "Skipping it cuts what is said."
+        )
+        said = {"talk": span, "rule": reviewrules.TALK, "human": reviewrules.WHY[reviewrules.TALK], "bucket": NEEDS}
+        own = next((i for i in items if i["kind"] == kind), None)
+        if own is not None:
+            own.update(said, reason=_brief(f"{reason} {own['reason']}".strip()))
+            continue
+        items = [
+            *items,
+            {
+                "media_version_id": version_id,
+                "episode": meta.get("episode"),
+                "title": meta.get("title", ""),
+                "label": episode_label(meta),
+                "kind": kind,
+                **span,
+                "duration_ms": duration_ms,
+                "how_sure": None,
+                "source": TALK_CHECK,
+                "reason": reason,
+                "agreement": [],
+                "dissent": [],
+                "range_ids": [r.id for r in covering],
+                "revision": result.result_revision,
+                **said,
+            },
+        ]
+    return items
 
 
 def _overlapping(start, end, spans):
@@ -585,7 +640,8 @@ def _prune(service, groups, rows, flags=None, *, screen=True):
             markers.get(version_id),
             hidden.get(version_id, ()),
         )
-        if item.get("story"):  # never a restatement of what Plex serves: it goes when Plex stops serving the skip
+        # a question about the skip Plex serves is never a restatement of it: it goes when Plex stops serving it
+        if item.get("story") or item.get("talk"):
             return _story_gone(markers.get(version_id), hidden.get(version_id, ()), item)
         if item.get("type") == "correction":
             return verdict["change"] == "same"
@@ -680,6 +736,7 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True)
         queued |= {v for change in store.owner_changes() for v in change["data"]["copies"]}
     corrections = store.open_corrections() if approved else {}
     flags = store.story_under_open(sorted(proposed | approved))
+    asked = store.talk_asked_open(sorted(proposed))
     marks = store.chapters_of(sorted(proposed))
     removed = store.no_skip(sorted(proposed))
     with one_look():
@@ -697,6 +754,7 @@ def _scan(service, show=None, season=None, *, plex=True, rows=None, screen=True)
                     flags.get(version_id, ()),
                     marks.get(version_id, ()),
                     frozenset(removed.get(version_id, ())),
+                    asked.get(version_id, ()),
                 ):
                     groups[key][item["bucket"]].append(item)
             if version_id in approved:
@@ -1243,6 +1301,7 @@ def decide(
     extra = []
     reviewed = True  # whether the decision changes anything in the analysis (answering a story item does not)
     story = _story_ranges(service, media_version_id, stored, kind) if stored else []
+    talked = _talk_ranges(service, media_version_id, stored, kind) if stored else []
     reopen = False
     if decision == "skip":
         if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms:
@@ -1262,11 +1321,12 @@ def decide(
             for r in ranges
             if r.action == "skip" and r.kind == kind and r.review_status == "proposed" and r.origin != ORIGIN_PLEX
         ]
-        if not pending and not story:
+        if not pending and not story and not talked:
             raise ReviewRefused("There is nothing left to decide for this one.")
         for rid in pending:
             edits[rid]["review_status"] = "rejected"
-        undo["range_ids"] = [*pending, *(r.id for r in story)]  # Plex's own skips are asked about again, never edited
+        # Plex's own skips are asked about again, never edited
+        undo["range_ids"] = [*pending, *dict.fromkeys(r.id for r in (*story, *talked))]
         reviewed = bool(pending)
     elif decision == "restore":
         spans = [by_id[span_id]] if span_id in by_id else []
@@ -1299,10 +1359,14 @@ def decide(
         saved = stored
     if decision == "restore" and change_id is not None and service.publisher is not None:
         service.publisher.sync_no_skip(change_id)  # the "no skip here" that skip had taken the place of
-    if decision == "keep" and story:
-        service.store.settle_story_under(media_version_id, kind, "kept")
+    if decision == "keep":
+        if story:
+            service.store.settle_story_under(media_version_id, kind, "kept")
+        if talked:
+            service.store.settle_talk_asked(media_version_id, kind, "kept")
     elif reopen:
         service.store.settle_story_under(media_version_id, kind, "open")
+        service.store.settle_talk_asked(media_version_id, kind, "open")
     answer = {
         "media_version_id": media_version_id,
         "kind": kind,
@@ -1423,6 +1487,24 @@ def _story_ranges(service, media_version_id, stored, kind):
         and r.kind == kind
         and r.review_status == "proposed"
         and (r.start_ms, r.end_ms) in open_spans
+    ]
+
+
+def _talk_ranges(service, media_version_id, stored, kind):
+    """The skips of Plex's, still proposed, with talk all through them that the owner has not answered about."""
+    starts = [
+        a["start_ms"]
+        for a in service.store.talk_asked_open([media_version_id]).get(media_version_id, ())
+        if a["kind"] == kind
+    ]
+    return [
+        r
+        for r in stored.ranges
+        if r.origin == ORIGIN_PLEX
+        and r.action == "skip"
+        and r.kind == kind
+        and r.review_status == "proposed"
+        and any(abs(r.start_ms - start) <= TOLERANCE_MS for start in starts)
     ]
 
 

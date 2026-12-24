@@ -102,20 +102,14 @@ Nothing.
     0.5 to 5 s after the first name. A chapter can be late too: Futurama S2E2's starts 5.15 s after the first name, so the
     replay counts that send as wrong (limit 5 s). Moving a start back to the first name needs the last cut before the
     names and must never pass the last spoken line.
-22. **Talk under a skip, what is left.** `talk_inside` finds it and holds automatic sends where a line crosses the start
-    (`DESIGN.md`, with the measured figures by reason). Left:
-    - **Move the edges by itself, without asking:** after the last line when the talk is at the start of the skip, before
-      the first when it is at the end, then the next picture cut within 1 s; no skip when less than 10 s is left or talk
-      runs all through (openings are held, never removed). The record already writes down the new span
-      (`talk.shortened`). A shorter skip never cuts story, so every reason may act here: 83 of 89 scenes kept, against
-      4.4 % of all clean credits skips made shorter than they could be.
-    - **Make more talk certain:** today only 5 of 89 credits scenes are held, the rest are only written down. A reason
-      may join `talk.CERTAIN` at 2 % false alarms or fewer on clean credits and on openings. Try confirmed stretches by
-      sound as proof of lyrics, then a larger model on a night run (01:00 to 06:00), never one that pushes out the
-      house's evening models. One rule looked at but not adopted, because it was picked after trying many on the same
-      data: none of at least 10 confirmed skips talks there and the model agrees (13 of 89 held, 17 of 870 clean);
-      check it on new judgments first.
-    - **Missed altogether:** 6 of 89.
+22. **Talk under a skip, what is left.** `talk_inside` moves new skips off the talk once it is on (`DESIGN.md`, with
+    the figures). Left:
+    - **Judged story the rules do not find:** 11 of 48 moved credits skips still have a story line under them, 6 of 89
+      are not flagged at all, and 15 reach past your corrected skip.
+    - **Long losses on clean skips:** 53 of 182 flagged lose more than 30 s of song or preview, 35 of them by silent
+      seasons alone. A tighter rule there needs new judgments to check it on.
+    - **Make more talk certain** for the hold while it watches: a reason may join `talk.CERTAIN` at 2 % false alarms or
+      fewer on clean credits and on openings (today a line across the start only).
 23. **Stop before the joke.** Where the talk stands in the last seconds (a line at the end of the drawings in Bob's
     Burgers), the best skip runs from the first name to just before it (`scene_follows`). Learn that from the answers of
     this kind instead of proposing "no skip".
