@@ -356,6 +356,11 @@ class RepriseStore:
     def transaction(self):
         return self.marker_store._tx()
 
+    def locked(self):
+        """``with store.locked():`` nobody else writes while the block looks at what is stored and changes it in several
+        steps; the pages go on reading. Never talk to Plex inside it."""
+        return self.marker_store._lock
+
     @staticmethod
     def _invalidate_binding_change(c, version_id):
         """What an analysis found about this file no longer holds, because the Plex binding it was made under changed

@@ -127,7 +127,7 @@ def _authenticate_webhook(f):
     """Check X-Auth-Token, Authorization Bearer, Basic auth, or ``?token=`` query param.
 
     Collects candidate tokens from all sources and tries each against the
-    webhook secret (Settings > Connections).  ``X-Auth-Token`` is checked first
+    webhook secret (Settings, Servers and sources).  ``X-Auth-Token`` is checked first
     because it is the dedicated webhook header; ``Authorization`` (Bearer /
     Basic) is a fallback.  This prevents browser-injected JWTs (e.g. from
     Tdarr's session) from shadowing the explicit webhook token.
@@ -188,7 +188,7 @@ def _authenticate_webhook(f):
         logger.warning(
             "Webhook from {} rejected: token did not match (URL={}, supplied via {}). "
             "Other webhooks with the correct secret are still being accepted. "
-            "Check the webhook secret under Settings > Connections matches what your sender is sending; "
+            "Check the webhook secret under Settings, Servers and sources matches what your sender is sending; "
             "regenerate it there if you need to rotate it.",
             request.remote_addr,
             request.path,

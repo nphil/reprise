@@ -9,6 +9,9 @@ sending is on.
 One record per change: the files it covers, what each held before and after it, and where the publication journal
 stood, so an undo can put Plex back to what it held then. A newer change of the same kind of the same episode replaces
 the older record.
+
+Several pages can be open on one episode. Each request therefore looks at the answer that stands and writes the new one,
+on every copy, in one turn (``store.locked``); sending comes after it, and takes back only what is still its own.
 """
 
 from __future__ import annotations
@@ -69,12 +72,10 @@ def _revision(service, version_id):
     return stored.result_revision if stored else 0
 
 
-def _check(service, version_id, kind, expected_revision):
+def _check(service, version_id, kind):
     version = _version(service, version_id)
     if kind not in KINDS:
         raise Refused(400, "invalid", "Say whether this is the intro or the credits.")
-    if expected_revision is not None and expected_revision != _revision(service, version_id):
-        raise _changed()
     return version
 
 
@@ -104,16 +105,16 @@ def seen(ranges, kind, none):
     return json.dumps([sorted([*_said_span(r), is_owner_span(r)] for r in skips), none])
 
 
-def _seen_now(service, version_id, kind):
+def seen_now(service, version_id, kind):
     stored = service.store.get_result(version_id)
     return seen(stored.ranges if stored else (), kind, kind in service.store.no_skip([version_id]).get(version_id, {}))
 
 
-def _base(service, version_id, kind, on_top_of):
-    """The revision a change is made on, asked right before it is: refused when the owner's answer is not the one named
-    ``on_top_of`` any more. The revision is read first, so an answer given in between is refused by the store."""
+def _base(service, version_id, kind, expected_revision, on_top_of):
+    """The revision a change is made on, asked in the same turn as it is made: refused when the episode is not at
+    ``expected_revision`` any more, or the owner's answer is not the one named ``on_top_of``."""
     revision = _revision(service, version_id)
-    if on_top_of is not None and on_top_of != _seen_now(service, version_id, kind):
+    if expected_revision not in (None, revision) or on_top_of not in (None, seen_now(service, version_id, kind)):
         raise _changed()
     return revision
 
@@ -193,7 +194,8 @@ def _record(service, change_id, version_id, kind, before, mark, pending, restore
 
 
 def _forget(service, change):
-    """Take back a change that Plex will never take: the answers as they were, the replaced record in force again."""
+    """Take back a change that still stands and that Plex will never take: the answers as they were, the replaced record
+    in force again."""
     store = service.store
     _restore(service, change["kind"], change["data"]["before"])
     store.delete_owner_change(change["id"])
@@ -213,8 +215,9 @@ def _held(service):
 
 def _push(service, change, now=None):
     """Write one pending change to Plex. ``(state, why)``: ``in_plex``, ``saved`` (sending is switched off),
-    ``waiting``, ``unreachable`` (waiting, and Plex can't be reached at all), ``failed`` (Plex will not take it) or
-    ``uncertain``. Only ``in_plex`` and ``uncertain`` settle the record here."""
+    ``waiting``, ``unreachable`` (waiting, and Plex can't be reached at all), ``failed`` (Plex will not take it),
+    ``uncertain`` or ``gone`` (a newer answer took its place). Only ``in_plex`` and ``uncertain`` settle the record
+    here."""
     publisher, version_id, kind = service.publisher, change["version_id"], change["kind"]
     if publisher is None or not publisher.writes_enabled:
         return "saved", None
@@ -230,7 +233,14 @@ def _push(service, change, now=None):
         elif change["pending"] == RESTORE:
             to, written = change["data"]["restore_from"]
             restore = (to, kind, written)
-        status, detail = _send_one(service, version_id, remove=remove, restore=restore)
+        for _ in range(3):
+            if not _stands(service, change):  # a newer answer is there, which is sent on its own
+                return "gone", None
+            started, revision = time.time(), _revision(service, version_id)
+            status, detail = _send_one(service, version_id, remove=remove, restore=restore)
+            # Refused only because the episode changed on the way (its other skip was set, an analysis ended)? Again.
+            if status != "failed" or revision == _revision(service, version_id):
+                break
     except ReviewRefused as refused:
         return "waiting", str(refused)
     except Exception:
@@ -239,7 +249,7 @@ def _push(service, change, now=None):
     finally:
         _sending.release()
     if status in ("sent", "already"):
-        _sent(service, change)
+        _sent(service, change, started)
         return "in_plex", None
     if status == "uncertain":
         service.store.update_owner_change(change["id"], pending=None)
@@ -247,15 +257,20 @@ def _push(service, change, now=None):
     return {"later": "waiting", "unreachable": "unreachable", "failed": "failed"}[status], detail
 
 
-def _sent(service, change):
+def _sent(service, change, started):
     """Settle a change that reached Plex, and every other approval of the episode that went with it: a send writes
-    all of them at once."""
+    all of them at once. One given after the send ``started`` is still to be sent."""
     store = service.store
     store.update_owner_change(change["id"], pending=None)
     if change["pending"] != SEND:
         return
     for other in store.owner_changes():
-        if other["episode"] == change["episode"] and other["pending"] == SEND and _wanted(service, other):
+        if (
+            other["episode"] == change["episode"]
+            and other["pending"] == SEND
+            and other["at"] <= started
+            and _wanted(service, other)
+        ):
             store.update_owner_change(other["id"], pending=None)
 
 
@@ -263,6 +278,12 @@ def _wanted(service, change):
     """Whether the answer this change gave still stands (it may have been taken back elsewhere)."""
     version_id = change["version_id"]
     return _same(_answer(service, version_id, change["kind"]), change["data"]["after"][version_id])
+
+
+def _stands(service, change):
+    """Whether this change is still the owner's last word on this kind of the episode."""
+    kept = service.store.owner_change(change["id"])
+    return kept is not None and not kept["superseded"] and _wanted(service, change)
 
 
 def send_pending(service, change, now):
@@ -289,18 +310,22 @@ def pending(service):
 
 
 def _response(service, change, state, why):
-    """The answer for a change that was kept; one Plex will not take is undone and refused instead."""
-    version_id, kind = change["version_id"], change["kind"]
-    if state == "failed":
-        _forget(service, change)
-        raise Refused(422, "refused", why)
-    if state == "unreachable":
-        state = "waiting"
-    if state in ("waiting", "saved") and why:
-        service.store.update_owner_change(change["id"], reason=why)
-    stored = service.store.get_result(version_id)
+    """The answer for a change that was kept. One Plex will not take is undone and refused instead; one that a newer
+    answer replaced while it was being sent is refused as changed, and the newer one stays."""
+    store, version_id, kind = service.store, change["version_id"], change["kind"]
+    with store.locked():
+        if not _stands(service, change):
+            raise _changed()
+        if state == "failed":
+            _forget(service, change)
+            raise Refused(422, "refused", why)
+        if state == "unreachable":
+            state = "waiting"
+        if state in ("waiting", "saved") and why:
+            store.update_owner_change(change["id"], reason=why)
+        stored = store.get_result(version_id)
+        name = seen_now(service, version_id, kind)
     ranges = stored.ranges if stored else ()
-    none = kind in service.store.no_skip([version_id]).get(version_id, {})
     his = [r for r in ranges if r.kind == kind and is_owner_span(r) and r.review_status == "approved"]
     spans = sorted((r.start_ms, r.end_ms) for r in his)
     if state == "in_plex":
@@ -318,7 +343,7 @@ def _response(service, change, state, why):
         "message": message,
         "skip": {"kind": kind, "start_ms": spans[0][0], "end_ms": spans[0][1]} if spans else None,
         "revision": stored.result_revision if stored else 0,
-        "seen": seen(ranges, kind, none),
+        "seen": name,
         "undo": change["id"],
     }
 
@@ -339,7 +364,7 @@ def set_skip(
     on_top_of=None,
 ):
     """Set the owner's own skip for this episode, on every copy of it, and send it."""
-    version = _check(service, version_id, kind, expected_revision)
+    version = _check(service, version_id, kind)
     if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms <= version.duration_ms:
         raise Refused(400, "invalid", "Say where the skip starts and ends, inside the episode.")
     said = bool(scene_follows) and kind == "credits"
@@ -348,26 +373,27 @@ def set_skip(
         raise Refused(422, "refused", limit[0].upper() + limit[1:] + ".")
     if kind == "credits":
         _ask(version, start_ms, end_ms, said, over)
-    copies = [version_id, *service.store.other_copies(version_id)]
-    before = {v: _answer(service, v, kind) for v in copies}
-    mark = service.publisher.journal_mark() if service.publisher else 0
-    try:
-        decide(
-            service,
-            version_id,
-            _base(service, version_id, kind, on_top_of),
-            kind,
-            "skip",
-            start_ms=start_ms,
-            end_ms=end_ms,
-            scene_follows=said,
-            chapter_says_story=over,
-        )
-    except RevisionConflict as exc:
-        raise _changed() from exc
-    except (ReviewRefused, ValueError) as exc:
-        raise Refused(422, "refused", str(exc)) from exc
-    change = _record(service, uuid.uuid4().hex, version_id, kind, before, mark, SEND)
+    with service.store.locked():
+        revision = _base(service, version_id, kind, expected_revision, on_top_of)
+        before = {v: _answer(service, v, kind) for v in (version_id, *service.store.other_copies(version_id))}
+        mark = service.publisher.journal_mark() if service.publisher else 0
+        try:
+            decide(
+                service,
+                version_id,
+                revision,
+                kind,
+                "skip",
+                start_ms=start_ms,
+                end_ms=end_ms,
+                scene_follows=said,
+                chapter_says_story=over,
+            )
+        except RevisionConflict as exc:
+            raise _changed() from exc
+        except (ReviewRefused, ValueError) as exc:
+            raise Refused(422, "refused", str(exc)) from exc
+        change = _record(service, uuid.uuid4().hex, version_id, kind, before, mark, SEND)
     return _response(service, change, *_push(service, change))
 
 
@@ -402,70 +428,67 @@ def _ask(version, start_ms, end_ms, said_scene_follows, said_over_chapter):
 
 def remove_skip(service, version_id, kind, *, expected_revision=None, on_top_of=None):
     """ "This episode has no intro (or credits)": no skip of this kind on any copy, and Plex's own one goes too."""
-    _check(service, version_id, kind, expected_revision)
-    revision = _base(service, version_id, kind, on_top_of)
+    _check(service, version_id, kind)
     store = service.store
     change_id, now = uuid.uuid4().hex, time.time()
-    copies = [version_id, *store.other_copies(version_id)]
-    before = {v: _answer(service, v, kind) for v in copies}
-    mark = service.publisher.journal_mark() if service.publisher else 0
-    for copy_id in copies:
-        stored = store.get_result(copy_id)
-        if copy_id == version_id and (stored.result_revision if stored else 0) != revision:
-            raise _changed()
-        sound = bool(stored) and service.analysis_sound(stored)
-        rejected = [
-            r.id
-            for r in (stored.ranges if stored else ())
-            if r.action == "skip" and r.kind == kind and r.review_status == "approved" and (is_owner_span(r) or sound)
-        ]
-        try:
-            if rejected:
-                edits = _hold_edits(stored.ranges)
-                for range_id in rejected:
-                    edits[range_id]["review_status"] = "rejected"
-                service.review(copy_id, stored.result_revision, list(edits.values()), OWNER, own_times=True)
-            else:
-                store.bump_revision(copy_id)
-        except RevisionConflict as exc:
-            if copy_id == version_id:
-                raise _changed() from exc
-            logger.info("A copy of an episode did not take the same answer: {}", type(exc).__name__)
-            continue
-        except (ReviewRefused, ValueError) as exc:
-            if copy_id == version_id:
-                raise Refused(422, "refused", str(exc)) from exc
-            logger.info("A copy of an episode did not take the same answer: {}", type(exc).__name__)
-            continue
-        store.save_no_skip([copy_id], kind, f"owner:{change_id}", [], now)
-    change = _record(service, change_id, version_id, kind, before, mark, REMOVE)
+    with store.locked():
+        _base(service, version_id, kind, expected_revision, on_top_of)
+        before = {v: _answer(service, v, kind) for v in (version_id, *store.other_copies(version_id))}
+        mark = service.publisher.journal_mark() if service.publisher else 0
+        for copy_id in before:
+            stored = store.get_result(copy_id)
+            sound = bool(stored) and service.analysis_sound(stored)
+            rejected = [
+                r.id
+                for r in (stored.ranges if stored else ())
+                if r.action == "skip"
+                and r.kind == kind
+                and r.review_status == "approved"
+                and (is_owner_span(r) or sound)
+            ]
+            try:
+                if rejected:
+                    edits = _hold_edits(stored.ranges)
+                    for range_id in rejected:
+                        edits[range_id]["review_status"] = "rejected"
+                    service.review(copy_id, stored.result_revision, list(edits.values()), OWNER, own_times=True)
+                else:
+                    store.bump_revision(copy_id)
+            except (RevisionConflict, ReviewRefused, ValueError) as exc:
+                if copy_id == version_id:
+                    raise Refused(422, "refused", str(exc)) from exc
+                logger.info("A copy of an episode did not take the same answer: {}", type(exc).__name__)
+                continue
+            store.save_no_skip([copy_id], kind, f"owner:{change_id}", [], now)
+        change = _record(service, change_id, version_id, kind, before, mark, REMOVE)
     return _response(service, change, *_push(service, change))
 
 
 def undo(service, token):
     """Put the answer and Plex back to how they were before the change ``token`` names."""
     store = service.store
-    old = store.owner_change(token) if isinstance(token, str) else None
-    if old is None:
-        raise Refused(404, "not_found", "Reprise does not know that change.")
-    kind, version_id, data = old["kind"], old["version_id"], old["data"]
-    _version(service, version_id)
-    current = {v: _answer(service, v, kind) for v in data["copies"]}
-    if old["superseded"] or not all(_same(current[v], data["after"][v]) for v in current):
-        raise _changed("Something newer was set for this episode since, so this is not undone.")
-    mark = service.publisher.journal_mark() if service.publisher else 0
-    source = service.publisher.first_change_since(data["mark"], data["copies"], kind) if service.publisher else None
-    _restore(service, kind, data["before"])
-    waiting = next((o for o in data["replaced"] if o["pending"]), None)
-    restore_from = None
-    if waiting and not (source and waiting["pending"] == RESTORE):
-        # the change before this one never reached Plex: that is what is still to be done
-        todo, restore_from = waiting["pending"], waiting["restore_from"]
-    elif source:  # Plex goes back to before this change, or before the one an earlier, unsent undo was taking back
-        todo, restore_from = RESTORE, [waiting["restore_from"][0] if waiting else source, source]
-    else:
-        todo = None
-    change = _record(service, uuid.uuid4().hex, version_id, kind, current, mark, todo, restore_from)
+    with _sending, store.locked():  # a send on its way ends first: whether it arrived decides what is left to undo
+        old = store.owner_change(token) if isinstance(token, str) else None
+        if old is None:
+            raise Refused(404, "not_found", "Reprise does not know that change.")
+        kind, version_id, data = old["kind"], old["version_id"], old["data"]
+        _version(service, version_id)
+        current = {v: _answer(service, v, kind) for v in data["copies"]}
+        if old["superseded"] or not all(_same(current[v], data["after"][v]) for v in current):
+            raise _changed("Something newer was set for this episode since, so this is not undone.")
+        mark = service.publisher.journal_mark() if service.publisher else 0
+        source = service.publisher.first_change_since(data["mark"], data["copies"], kind) if service.publisher else None
+        _restore(service, kind, data["before"])
+        waiting = next((o for o in data["replaced"] if o["pending"]), None)
+        restore_from = None
+        if waiting and not (source and waiting["pending"] == RESTORE):
+            # the change before this one never reached Plex: that is what is still to be done
+            todo, restore_from = waiting["pending"], waiting["restore_from"]
+        elif source:  # Plex goes back to before this change, or before the one an earlier, unsent undo was taking back
+            todo, restore_from = RESTORE, [waiting["restore_from"][0] if waiting else source, source]
+        else:
+            todo = None
+        change = _record(service, uuid.uuid4().hex, version_id, kind, current, mark, todo, restore_from)
     if todo is None:
         answer = _response(service, change, "in_plex", None)
         return {**answer, "message": "Undone."}

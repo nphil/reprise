@@ -5,7 +5,7 @@
 import time
 from types import SimpleNamespace
 
-from media_preview_generator.reprise import approvals, screens
+from media_preview_generator.reprise import approvals, onestep, screens
 from tests.reprise.test_approvals import client, lab  # noqa: F401 - fixtures
 from tests.reprise.test_autosend import DURATION
 from tests.reprise.test_onestep import held, intro, post  # noqa: F401 - fixtures
@@ -53,11 +53,31 @@ def test_only_the_better_place_he_was_shown_is_turned_down(client, lab, held):
     lab.store.add_correction(ep.vid, "intro", 9_000, 24_000, his, "x", "y", 1.0)
     lab.store.add_correction(ep.vid, "intro", 12_000, 27_000, his, "x", "y", 2.0)  # it takes the first one's place
 
-    assert screens.leave(lab.service, ep.vid, "intro", 9_000, 24_000) is None
+    seen = onestep.seen_now(lab.service, ep.vid, "intro")
+
+    assert screens.leave(lab.service, ep.vid, "intro", 9_000, 24_000, seen) is None
+    assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, "another answer") is None
     assert lab.store.correction(ep.vid, "intro")["start_ms"] == 12_000
 
-    assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000)["decision"] == "reopen_correction"
+    assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, seen)["decision"] == "reopen_correction"
     assert lab.store.correction(ep.vid, "intro") is None
+
+
+def test_a_better_place_for_a_skip_he_changed_since_is_not_asked_about(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    intro(client, ep)
+    lab.store.add_correction(ep.vid, "intro", 12_000, 27_000, (5_000, 20_000), "x", "y", 1.0)
+    card = {"media_version_id": ep.vid, "kind": "intro", "bucket": approvals.NEEDS, "type": "correction"}
+    card.update(start_ms=12_000, end_ms=27_000, approved={"start_ms": 5_000, "end_ms": 20_000}, revision=0)
+    monkeypatch.setattr(approvals, "queue_view", lambda *_, **__: {"cards": [card]})
+    (question,) = screens.questions(lab.service, about=ep.vid)
+    assert question["was"] == {"start_ms": 5_000, "end_ms": 20_000}
+
+    intro(client, ep, 5_000, 20_500)
+
+    assert screens.questions(lab.service, about=ep.vid) == []
+    seen = onestep.seen_now(lab.service, ep.vid, "intro")
+    assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000, seen) is None
 
 
 def test_a_plex_that_does_not_answer_is_waited_for_once_and_not_on_every_page(lab, monkeypatch):

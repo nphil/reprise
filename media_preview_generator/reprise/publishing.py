@@ -28,13 +28,15 @@ from .admission import stable_metadata
 from .identity import is_current, one_look, realpath
 from .models import (
     AUTO_ACTOR,
+    READS_AGAIN,
     NothingToPublish,
     PlaybackIdentity,
     PublicationRefused,
     chapter_says_story,
+    is_owner_span,
     scene_follows,
 )
-from .review import plex_projection
+from .review import NO_CURRENT_ANALYSIS, plex_projection
 from .store import RevisionConflict
 
 
@@ -51,10 +53,11 @@ COPIES_DISAGREE = "Playable versions, audio tracks, or shared-file siblings disa
 # What the owner is told when sending to Plex is refused. The refusals above and in ``review.py`` are worded for the
 # code (they name generations, bindings and revisions); each group of them is one sentence here that says what happened
 # and what to do. Keyed by the exact refusal text, without its final full stop.
-_CHANGED_SINCE_REVIEW = "This episode changed after you reviewed it. Analyze it again, then review it."
-_NO_MATCH = "The Plex item no longer matches the file you reviewed. Refresh the library, then analyze it again."
-_FILE_CHANGED = "The file's size or length changed in Plex. Refresh the library, then analyze it again."
-_SETTINGS_CHANGED = "The Plex server or library settings in Reprise changed. Check Connections, then try again."
+_CHANGED_SINCE_REVIEW = f"This episode's file or analysis changed meanwhile. {READS_AGAIN}"
+_NO_MATCH = f"Plex's entry for this episode no longer matches the file Reprise read. {READS_AGAIN}"
+_FILE_CHANGED = f"The file's size or length changed in Plex. {READS_AGAIN}"
+_CONNECTIONS = "Settings, Servers and sources"
+_SETTINGS_CHANGED = f"The Plex server or library settings in Reprise changed. Check {_CONNECTIONS}, then try again."
 _UNREADABLE_MARKER = (
     "Plex has a skip marker here that Reprise can't read, so it left it alone. "
     "Remove or fix that marker in Plex, then try again."
@@ -67,26 +70,26 @@ _PLEX_ROWS_CHANGED = "Plex's rows for the item changed since the send; undo refu
 _NOT_UNDOABLE = "The change is not in an applied state"
 _UNCERTAIN = "The change is uncertain; check Plex again before retrying"
 _DATABASE_MOVED = "Plex's database changed while Reprise was working, so nothing was sent. Try again."
-_WHICH_COPY = "Reprise doesn't know which copy of this file in Plex to use. Refresh the library, then try again."
+_WHICH_COPY = f"Reprise doesn't know which copy of this file in Plex to use. {READS_AGAIN}"
 _OWNER_SENTENCES = {
     "Reprise Plex writes are disabled": "Sending to Plex is turned off. Turn it on in Settings, Skips, then try again.",
     "A trusted service actor is required": "Only Reprise itself can send this. Try again from Reprise.",
-    "The bound Plex server is not enabled": "This episode's Plex server isn't turned on in Reprise. Turn it on in Connections.",
+    "The bound Plex server is not enabled": f"This episode's Plex server isn't turned on in Reprise. Turn it on in {_CONNECTIONS}.",
     "Publication requires the local Plex database": "Reprise can't see Plex's database folder. Check Settings, Expert, Limits.",
     "The local database belongs to a different Plex server": (
         "The Plex database Reprise can see belongs to a different Plex server. Check the folder in Settings, Expert, Limits."
     ),
     "The connected Plex server identity changed": (
-        "The Plex server behind this connection has changed. Check Connections, then refresh the library."
+        f"The Plex server behind this connection has changed. Check {_CONNECTIONS}."
     ),
     "Plex no longer resolves the exact metadata item": (
-        "Plex no longer lists this episode the way it did. Refresh the library, then try again."
+        f"Plex no longer lists this episode the way it did. {READS_AGAIN}"
     ),
     "Plex no longer resolves the exact single-part media version": (
-        "Plex no longer lists this file the way it did. Refresh the library, then try again."
+        f"Plex no longer lists this file the way it did. {READS_AGAIN}"
     ),
     "Plex playback part, duration, size, or selected audio changed": (
-        "The file's length, size or audio changed in Plex. Refresh the library, then analyze it again."
+        f"The file's length, size or audio changed in Plex. {READS_AGAIN}"
     ),
     "The local Plex database did not pass its safety checks": (
         "Plex's database failed Reprise's safety checks, so nothing was changed. Try again later."
@@ -94,13 +97,13 @@ _OWNER_SENTENCES = {
     "An exact playback identity is required": _WHICH_COPY,
     "An exact playback identity and revision are required": _WHICH_COPY,
     "The publication target is not current and uniquely bound": (
-        "Reprise can't be sure which Plex item this is. Refresh the library, then try again."
+        f"Reprise can't be sure which Plex item this is. {READS_AGAIN}"
     ),
     "The selected library or path mapping is no longer authorized": (
-        "This library or folder isn't set up in Reprise any more. Check Connections, then try again."
+        f"This library or folder isn't set up in Reprise any more. Check {_CONNECTIONS}, then try again."
     ),
-    "Plex no longer has the selected part": "Plex no longer has this file. Refresh the library.",
-    "Plex metadata is missing or deleted": "Plex no longer has this item. Refresh the library.",
+    "Plex no longer has the selected part": "Plex no longer has this file.",
+    "Plex metadata is missing or deleted": "Plex no longer has this episode.",
     "The Plex database schema is unsupported": _UNKNOWN_DATABASE,
     "Plex tagging columns differ from the verified representation": _UNKNOWN_DATABASE,
     "Shared-file metadata is too ambiguous to publish": (
@@ -108,13 +111,13 @@ _OWNER_SENTENCES = {
     ),
     "Stacked or missing playable parts are unsupported": "Reprise can't send skips for a file that is split into parts.",
     "Every playable version and shared-file sibling needs an unambiguous reviewed binding": (
-        "Every copy of this episode in Plex has to be matched to a file and reviewed first. Analyze it again."
+        f"Reprise has not read every copy of this episode yet. {READS_AGAIN}"
     ),
     "A playable media version or its evidence is no longer current": _CHANGED_SINCE_REVIEW,
     "The reviewed revision changed": _CHANGED_SINCE_REVIEW,
     "The approved revision, evidence, or track bindings changed": _CHANGED_SINCE_REVIEW,
     "Every playable audio track must be bound and reviewed": (
-        "Every audio track of this file has to be reviewed first. Open the episode and review each track."
+        f"Reprise has not read every audio track of this file yet. {READS_AGAIN}"
     ),
     "The selected audio stream generation changed": _CHANGED_SINCE_REVIEW,
     "The media file generation changed": _CHANGED_SINCE_REVIEW,
@@ -122,9 +125,7 @@ _OWNER_SENTENCES = {
     "Plex part duration changed": _FILE_CHANGED,
     "The bound server configuration disappeared": _SETTINGS_CHANGED,
     "The bound library, path mapping, or authorization changed": _SETTINGS_CHANGED,
-    "Plex now points to a different media file": (
-        "Plex now points to a different file. Refresh the library, then analyze it again."
-    ),
+    "Plex now points to a different media file": (f"Plex now points to a different file. {READS_AGAIN}"),
     "The exact playback binding changed": _NO_MATCH,
     "Playback identity differs from the reviewed file": _NO_MATCH,
     "The selected exact playback identity is not current": _NO_MATCH,
@@ -153,9 +154,7 @@ _OWNER_SENTENCES = {
         "them), so Undo left them alone and nothing was changed."
     ),
     _NOT_UNDOABLE: "This change isn't applied, so there is nothing to undo.",
-    _UNCERTAIN: (
-        "Reprise can't tell whether Plex took this change. Use Check Plex again to settle it, or send it again."
-    ),
+    _UNCERTAIN: ("Reprise can't tell whether Plex took this change. Look at the episode in Plex."),
     "Plex's rows match neither the state before nor after this change": (
         "Plex's markers for this episode match neither what they were before this change nor what Reprise sent, "
         "so Reprise can't settle it. Nothing was changed."
@@ -196,7 +195,7 @@ _STALE_ANALYSIS = frozenset(
         _NO_MATCH,
         _FILE_CHANGED,
         _OWNER_SENTENCES["Every playable version and shared-file sibling needs an unambiguous reviewed binding"],
-        "This episode's analysis isn't finished or is out of date. Analyze it again.",
+        NO_CURRENT_ANALYSIS,
     }
 )
 
@@ -1293,7 +1292,7 @@ class ReprisePublisher:
     def sync_no_skip(self, change_id):
         """Keep the owner's "no skip here" record (``store.no_skip``) in step with the journal: a removal that is applied
         is recorded for every copy of the episode, one that is undone (or never applied) is forgotten. Safe to repeat;
-        a change that removes nothing is ignored."""
+        a change that removes nothing is ignored, and so is a copy where the owner has set a skip since."""
         try:
             row = self._load(change_id)
             payload = row["payload"]
@@ -1305,12 +1304,21 @@ class ReprisePublisher:
             elif row["state"] == "applied":
                 versions = {e["version"]["id"] for e in payload["canonical"]}
                 versions |= {c for v in tuple(versions) for c in self.store.other_copies(v)}
-                for kind in remove:
-                    self.store.save_no_skip(
-                        sorted(versions), kind, change_id, _served_spans(payload["before"], kind), time.time()
-                    )
+                with self.store.locked():
+                    for kind in remove:
+                        bare = [v for v in sorted(versions) if not self._owner_skip(v, kind)]
+                        self.store.save_no_skip(
+                            bare, kind, change_id, _served_spans(payload["before"], kind), time.time()
+                        )
         except Exception:
             logger.opt(exception=True).warning("Reprise could not record a removed Plex skip")
+
+    def _owner_skip(self, version_id, kind):
+        stored = self.store.get_result(version_id)
+        return any(
+            is_owner_span(r) and r.kind == kind and r.review_status == "approved"
+            for r in (stored.ranges if stored else ())
+        )
 
     def apply(self, change_id, actor):
         return self._execute(change_id, actor, undo=False)

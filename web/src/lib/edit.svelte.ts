@@ -369,11 +369,11 @@ export class Side {
 
   /** His own skip was fine: the question goes, the skip stays. */
   keep = () => {
-    const { kind } = this;
+    const { kind, seen } = this;
     const { id } = this.edit;
     const { start_ms, end_ms } = this.question!;
     return this.run(async () => {
-      const { undo } = await post<{ undo: unknown }>('/api/app/leave', { id, kind, start_ms, end_ms });
+      const { undo } = await post<{ undo: unknown }>('/api/app/leave', { id, kind, start_ms, end_ms, seen });
       answer(id, kind);
       await this.edit.reread(this);
       this.reset();

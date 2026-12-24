@@ -133,7 +133,7 @@ def _plex_webhook_auth_token() -> str:
 
     Returns the webhook secret (made on first use). Per-server secrets were
     removed — every Plex server in a multi-Plex install shares the same URL
-    token, rotated by regenerating the secret in Settings > Connections.
+    token, rotated by regenerating the secret in Settings, Servers and sources.
     """
     from ..auth import get_webhook_secret
 

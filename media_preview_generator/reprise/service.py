@@ -27,6 +27,7 @@ from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .folders import plex_database_findings, sending_refusal
 from .identity import currency, media_version, one_look, realpath
 from .models import (
+    READS_AGAIN,
     SUGGESTION_ORIGINS,
     AnalysisDraft,
     AnalysisRefused,
@@ -1250,8 +1251,8 @@ class RepriseService:
         and nothing else. The file must be as Reprise read it either way."""
         with one_look():
             version = self.store.get_media(media_version_id)
-            if not version or not any(self._valid_binding(version, *b) for b in self._bindings(media_version_id)):
-                raise ValueError("Media is unavailable or stale")
+            if gone := self._unavailable_code(version, self._bindings(media_version_id)):
+                raise ValueError(f"{STALE_REASONS[gone][1]} {READS_AGAIN}")
             result = self.store.get_result(media_version_id)
             usable = bool(result) and result.freshness == "current" and self._references_current(result)
             if not usable and not own_times:

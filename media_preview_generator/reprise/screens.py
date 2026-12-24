@@ -174,26 +174,41 @@ def _asked(card):
 def _still_asked(store, card):
     """Whether a question still stands. The list is worked out in the background, so for a moment it can hold one he has
     just answered."""
-    version_id = card["media_version_id"]
+    stored = store.get_result(card["media_version_id"])
+    if stored is None:
+        return False
     if card.get("type") == "correction":
-        return _open_correction(store, version_id, card["kind"], card["start_ms"], card["end_ms"])
-    stored = store.get_result(version_id)
-    return stored is not None and stored.result_revision == card["revision"]
+        was = card["approved"]
+        return _offered(store, stored, card["kind"], card["start_ms"], card["end_ms"]) == (
+            was["start_ms"],
+            was["end_ms"],
+        )
+    return stored.result_revision == card["revision"]
 
 
-def _open_correction(store, version_id, kind, start_ms, end_ms):
-    """Whether exactly this better place for a skip of his is still offered: a newer one takes an older one's place."""
-    row = store.correction(version_id, kind)
-    return row is not None and (row["start_ms"], row["end_ms"]) == (start_ms, end_ms)
-
-
-def leave(service, version_id, kind, start_ms, end_ms):
-    """He keeps the skip he set himself, and is not offered this other place for it again. Returns what undoes that, or
-    None when it is not what is offered any more."""
-    stored = service.store.get_result(version_id)
-    if stored is None or not _open_correction(service.store, version_id, kind, start_ms, end_ms):
+def _offered(store, stored, kind, start_ms, end_ms):
+    """``(start_ms, end_ms)`` of the skip of his that exactly this better place is offered for now, or None: a newer
+    offer takes an older one's place, and one made for a skip he has changed since is none."""
+    row, his = store.correction(stored.media_version_id, kind), approvals._approved_span(stored, kind)
+    if row is None or his is None or (row["start_ms"], row["end_ms"]) != (start_ms, end_ms):
         return None
-    return approvals.decide(service, version_id, stored.result_revision, kind, "keep_approval")["undo"]
+    now = (his.start_ms, his.end_ms)
+    return now if now == (row["approved_start"], row["approved_end"]) else None
+
+
+def leave(service, version_id, kind, start_ms, end_ms, seen):
+    """He keeps the skip he set himself (``seen``, see ``onestep.seen``), and is not offered this other place for it
+    again. Returns what undoes that, or None when either is not what stands any more."""
+    store = service.store
+    with store.locked():
+        stored = store.get_result(version_id)
+        if (
+            stored is None
+            or onestep.seen_now(service, version_id, kind) != seen
+            or _offered(store, stored, kind, start_ms, end_ms) is None
+        ):
+            return None
+        return approvals.decide(service, version_id, stored.result_revision, kind, "keep_approval")["undo"]
 
 
 def questions(service, view=None, *, about=None):

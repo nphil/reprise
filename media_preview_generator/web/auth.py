@@ -449,7 +449,7 @@ def get_webhook_secret() -> str:
                 "scripts that used it keep working. Sign-in is now a username and password."
             )
         else:
-            logger.info("Made a webhook secret; see Settings > Connections.")
+            logger.info("Made a webhook secret; see Settings, Servers and sources.")
         return secret
 
 
@@ -468,7 +468,7 @@ def webhook_secret_matches(candidate: object) -> bool:
     """Whether ``candidate`` is the webhook secret (compares bytes: a non-ASCII ``str`` would raise otherwise).
 
     A settings.json that lost the secret (a restored backup, a reset) gets one made here, as at startup, so the
-    owner can copy it from Settings > Connections without restarting; the caller is refused until then.
+    owner can copy it from Settings, Servers and sources without restarting; the caller is refused until then.
     """
     if not isinstance(candidate, str) or not candidate:
         return False

@@ -2,6 +2,7 @@
 
 # ruff: noqa: F811 - the fixtures are imported from the approvals tests
 
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -272,6 +273,97 @@ def test_a_change_is_made_on_top_of_the_answer_it_names_or_not_at_all(client, la
     assert again.status_code == 200 and times(lab) == [(5_000, 20_500)]
     back = take_back(client, again).get_json()
     assert back["seen"] == first["seen"] == shown("intro")
+
+
+def test_of_changes_at_the_same_moment_one_counts_and_the_others_are_told(client, lab, held):
+    first = analyse(lab, lab.episode(1), ("intro", 5_000, 20_000, HIGH))
+    copies = [first.vid, lab.copy_of(first).vid]
+    shown = {v: onestep.seen_now(lab.service, v, "intro") for v in copies}
+
+    def answer(n):
+        version_id = copies[n % 2]
+        try:
+            if n % 3 == 0:
+                onestep.remove_skip(lab.service, version_id, "intro", on_top_of=shown[version_id])
+            else:
+                onestep.set_skip(lab.service, version_id, "intro", 1_000 * n, 30_000, on_top_of=shown[version_id])
+        except onestep.Refused as refused:
+            return refused.code
+        return n
+
+    with ThreadPoolExecutor(8) as pool:
+        answers = list(pool.map(answer, range(8)))
+
+    (kept,) = [a for a in answers if a != "changed"]
+    spans = [] if kept % 3 == 0 else [(1_000 * kept, 30_000)]
+    for version_id in copies:
+        stored = lab.store.get_result(version_id)
+        assert [(r.start_ms, r.end_ms) for r in stored.ranges if r.review_status == "approved"] == spans
+        assert ("intro" in lab.store.no_skip([version_id]).get(version_id, {})) == (not spans)
+
+
+def test_a_send_that_fails_leaves_the_answer_given_meanwhile_alone(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    intro(client, ep)
+    send = onestep._send_one
+
+    def refused(*_args, **_kwargs):
+        monkeypatch.setattr(onestep, "_send_one", send)
+        onestep.set_skip(lab.service, ep.vid, "intro", 7_000, 23_000)  # on another page, while this one is sent
+        return "failed", "Plex no longer has this file."
+
+    monkeypatch.setattr(onestep, "_send_one", refused)
+    older = intro(client, ep, 6_000, 22_000)
+
+    assert (older.status_code, older.get_json()["error"]) == (409, "changed")
+    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, ep)] == [(7_000, 23_000)]
+    assert next_pass(lab, held) == 1
+    assert times(lab) == [(7_000, 23_000)]
+
+
+def test_a_send_refused_only_because_the_other_skip_was_set_meanwhile_is_made_again(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    prepare = lab.publisher.prepare
+
+    def overtaken(*args, **kwargs):
+        change = prepare(*args, **kwargs)
+        monkeypatch.setattr(lab.publisher, "prepare", prepare)
+        onestep.set_skip(lab.service, ep.vid, "credits", 70_000, DURATION)
+        return change
+
+    monkeypatch.setattr(lab.publisher, "prepare", overtaken)
+
+    assert intro(client, ep).get_json()["state"] == "in_plex"
+    assert times(lab) == [(5_000, 20_000)] and len(times(lab, "credits")) == 1
+    assert onestep.pending(lab.service) == []
+
+
+def test_an_older_no_intro_does_not_take_out_the_skip_set_after_it(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    push = onestep._push
+
+    def late(*args):
+        monkeypatch.setattr(onestep, "_push", push)
+        intro_now = onestep.set_skip(lab.service, ep.vid, "intro", 6_000, 21_000)
+        assert intro_now["state"] == "in_plex"
+        return push(*args)
+
+    monkeypatch.setattr(onestep, "_push", late)
+
+    assert post(client, ep, none=True).status_code == 409
+    assert times(lab) == [(6_000, 21_000)] and lab.store.no_skip([ep.vid]) == {}
+
+
+def test_a_removal_settled_late_does_not_say_none_over_a_newer_skip(client, lab, held):
+    ep = lab.episode(1)
+    intro(client, ep)
+    post(client, ep, none=True)
+    removal = lab.store.no_skip([ep.vid])[ep.vid]["intro"]["change_id"]
+    intro(client, ep, 6_000, 21_000)
+
+    lab.publisher.sync_no_skip(removal)
+
+    assert lab.store.no_skip([ep.vid]) == {}
 
 
 @pytest.mark.parametrize(

@@ -375,8 +375,9 @@ def create_app_blueprint(service):
     @owner
     def leave():
         """He keeps the skip he set himself, and is not asked about it again. What undoes that comes back with it."""
-        data = _body({"id", "kind", "start_ms", "end_ms"}, {"id", "kind", "start_ms", "end_ms"})
-        undo = screens.leave(service, data["id"], data["kind"], data["start_ms"], data["end_ms"])
+        names = {"id", "kind", "start_ms", "end_ms", "seen"}
+        data = _body(names, names)
+        undo = screens.leave(service, data["id"], data["kind"], data["start_ms"], data["end_ms"], data["seen"])
         if undo is None:
             return jsonify(error="changed", message="This question changed in the meantime. Look again."), 409
         return jsonify(undo=undo)
