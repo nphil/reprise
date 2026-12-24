@@ -88,15 +88,18 @@
 
   <footer class="do" aria-live="polite">
     {#if edit.failed}<p class="bad"><Icon name="triangle-alert" />{edit.failed}</p>
-    {:else if edit.sceneAsked}<p class="ask">Does a scene follow the credits?</p>
+    {:else if edit.asked}<p class="query">{edit.asked === 'scene_follows' ? 'Does a scene follow the credits?' : 'The file calls part of this the story. Skip it anyway?'}</p>
     {:else if edit.done && !edit.moved}<p class={['ok', { later: edit.done.state === 'waiting' }]}><Icon name={edit.done.state === 'waiting' ? 'clock' : 'circle-check'} />{edit.done.message}</p>
     {:else if !edit.moved && edit.skip?.state === 'waiting' && !q}<p class="ok later"><Icon name="clock" />Goes to Plex as soon as it can</p>
     {:else}<p class="len">{editing && edit.view ? `Skips ${long(edit.end - edit.start)}` : ''}</p>{/if}
     {#if editing && edit.view}<button class="btn play" type="button" onclick={play}><Icon name="play" />Play</button>{/if}
     <div class="keys">
-      {#if edit.sceneAsked}
+      {#if edit.asked === 'scene_follows'}
         <button class="btn" type="button" disabled={edit.busy} onclick={() => edit.sceneIs(false)}>No, skip to the end</button>
         <button class="btn primary" type="button" disabled={edit.busy} onclick={() => edit.sceneIs(true)}>Yes, stop there</button>
+      {:else if edit.asked}
+        <button class="btn" type="button" disabled={edit.busy} onclick={() => edit.storyIs(false)}>No</button>
+        <button class="btn primary" type="button" disabled={edit.busy} onclick={() => edit.storyIs(true)}>Skip it anyway</button>
       {:else if edit.done && !(editing && edit.moved)}
         {#if edit.done.undo}<button class="btn" type="button" disabled={edit.busy} onclick={edit.done.undo}><Icon name={edit.done.undone ? 'redo-2' : 'undo-2'} />{edit.done.undone ? 'Redo' : 'Undo'}</button>{/if}
         {#if next}<button class="btn primary" type="button" onclick={on}>Next question</button>{:else}<button class="btn primary" type="button" onclick={() => back('/')}>Done</button>{/if}

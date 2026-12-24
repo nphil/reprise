@@ -110,6 +110,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       if (b.expected_revision !== undefined && b.expected_revision !== e.revision) return [409, 'This changed in the meantime. Open it again.'];
       const film = e.duration_ms;
       if (b.kind === 'credits' && !b.none && !b.scene_follows && film - b.end_ms < 30000 && film - b.end_ms > 2000) return [422, { error: 'near_end', message: 'These credits stop just before the end. Does a scene follow them?', ask: 'scene_follows' }];
+      if (b.media_version_id === 'winter-allotment-1-2' && b.kind === 'intro' && !b.none && !b.chapter_says_story) return [422, { error: 'chapter_story', message: "The file's chapters call part of this story: skip it anyway?", ask: 'chapter_says_story' }];
       return b.none ? answer(e, b.kind, null, 'Saved. Plex does not skip here now.') : answer(e, b.kind, { kind: b.kind, start_ms: b.start_ms, end_ms: b.end_ms, state: 'in_plex' }, 'Saved. Plex skips it now.');
     },
     '/api/reprise/skips/undo': (b) => { const u = undos.get(b.undo); return answer(u.e, u.kind, u.old, 'Undone. Plex has the old one again.'); },

@@ -24,8 +24,10 @@ export class Edit {
   adding = $state(false);
   /** He said a scene follows the credits. */
   scene = $state(false);
-  /** Credits that end here stop just before the end: only he knows whether a scene follows. */
-  private unsure = $state(-1);
+  /** The skip he said to take although the file's chapters call part of it the story. */
+  private story = $state('');
+  /** What only he knows about the skip as it stands, by the name its answer is sent under. */
+  private unsure = $state({ about: '', at: '' });
   /** What he moved on the other one and has not saved; one tap saves both. */
   drafts = $state<Partial<Record<Kind, Span>>>({});
   readonly id: string;
@@ -50,9 +52,12 @@ export class Edit {
     return !s || s.start_ms !== this.start || s.end_ms !== this.end;
   }
 
-  /** Whether he has to say if a scene follows the credits, before they can be saved. */
-  get sceneAsked() {
-    return this.unsure === this.end;
+  private get at() {
+    return `${this.kind} ${Math.round(this.start)} ${Math.round(this.end)}`;
+  }
+  /** What he has to answer before this can be saved. */
+  get asked() {
+    return this.unsure.at === this.at ? this.unsure.about : '';
   }
 
   load = async (kind: Kind | null) => {
@@ -72,7 +77,7 @@ export class Edit {
     this.drafts = this.moved && this.end > this.start ? { ...drafts, [this.kind]: { start_ms: this.start, end_ms: this.end } } : drafts;
     this.kind = kind;
     this.scene = false;
-    this.unsure = -1;
+    this.unsure.at = '';
     this.done = null;
     this.failed = '';
     this.adding = false;
@@ -100,7 +105,7 @@ export class Edit {
     const { duration_ms } = this.view!;
     this.adding = true;
     this.scene = false;
-    this.unsure = -1;
+    this.unsure.at = '';
     this.done = null;
     [this.start, this.end] = this.kind === 'intro' ? [0, Math.min(90000, duration_ms)] : [Math.max(0, duration_ms - 90000), duration_ms];
     this.look(0);
@@ -112,17 +117,17 @@ export class Edit {
     for (const i of [0, 1] as const) {
       const at = i ? this.end : this.start;
       const times = this.near[i]?.times;
-      if (times?.length && (at < times[0]! + 500 || at > times.at(-1)! - 500) && Math.abs(at - this.asked[i]) > 500) this.look(i);
+      if (times?.length && (at < times[0]! + 500 || at > times.at(-1)! - 500) && Math.abs(at - this.looked[i]) > 500) this.look(i);
     }
   };
 
-  private asked: Two<number> = [0, 0];
+  private looked: Two<number> = [0, 0];
   private look(i: 0 | 1) {
     const at = i ? this.end : this.start;
     const { kind } = this;
-    this.asked[i] = at;
+    this.looked[i] = at;
     const put = (which: 'near' | 'far') => (found: Edge) => {
-      if (this.kind !== kind || this.asked[i] !== at) return;
+      if (this.kind !== kind || this.looked[i] !== at) return;
       const both: Two<Edge | null> = [...this[which]];
       both[i] = found;
       this[which] = both;
@@ -138,7 +143,7 @@ export class Edit {
       await work();
     } catch (error) {
       const trouble = troubleOf(error);
-      if (trouble.ask) this.unsure = this.end;
+      if (trouble.ask === 'scene_follows' || trouble.ask === 'chapter_says_story') this.unsure = { about: trouble.ask, at: this.at };
       else this.failed = trouble.text;
     }
     this.busy = false;
@@ -180,7 +185,7 @@ export class Edit {
       const now = this.kind;
       const other = KINDS.find((k) => k !== now && this.drafts[k]);
       const scene = now === 'credits' && this.scene && !toEnd(this.end, this.view!.duration_ms);
-      const said = [await this.put(now, { start_ms: Math.round(this.start), end_ms: Math.round(this.end), ...(scene && { scene_follows: true }) })];
+      const said = [await this.put(now, { start_ms: Math.round(this.start), end_ms: Math.round(this.end), ...(scene && { scene_follows: true }), ...(this.story === this.at && { chapter_says_story: true }) })];
       this.take(now, said[0]!);
       this.finish([now], said);
       if (!other) return;
@@ -203,8 +208,15 @@ export class Edit {
   /** He says whether a scene follows the credits, and that is all there was to ask. */
   sceneIs = (follows: boolean) => {
     this.scene = follows;
-    this.unsure = -1;
+    this.unsure.at = '';
     if (!follows) this.end = this.view!.duration_ms;
+    return this.save();
+  };
+  /** He says whether to skip what the file's chapters call the story. */
+  storyIs = (skipped: boolean) => {
+    this.unsure.at = '';
+    if (!skipped) return;
+    this.story = this.at;
     return this.save();
   };
 
