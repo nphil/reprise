@@ -41,6 +41,9 @@ from .report import TOLERANCE_MS
 from .store import SUGGESTION_ACKNOWLEDGMENT, RevisionConflict
 
 SEND, REMOVE, RESTORE = "send", "remove", "restore"  # what a pending change still has to do in Plex
+_ONE_FOR_ALL = (
+    "Plex has another version of this episode that can't take this (it may be shorter), and keeps one skip for both."
+)
 _sending = threading.Lock()  # one change is written to Plex at a time
 
 
@@ -382,7 +385,7 @@ def set_skip(
         before = {v: _answer(service, v, kind) for v in (version_id, *service.store.other_copies(version_id))}
         mark = service.publisher.journal_mark() if service.publisher else 0
         try:
-            decide(
+            made = decide(
                 service,
                 version_id,
                 revision,
@@ -397,6 +400,9 @@ def set_skip(
             raise _changed() from exc
         except (ReviewRefused, ValueError) as exc:
             raise Refused(422, "refused", str(exc)) from exc
+        if len(made["undo"]["copies"]) < len(before) - 1:
+            _restore(service, kind, before)
+            raise Refused(422, "refused", _ONE_FOR_ALL)
         change = _record(service, uuid.uuid4().hex, version_id, kind, before, mark, SEND)
     return _response(service, change, *_push(service, change))
 
@@ -459,10 +465,10 @@ def remove_skip(service, version_id, kind, *, expected_revision=None, on_top_of=
                 else:
                     store.bump_revision(copy_id)
             except (RevisionConflict, ReviewRefused, ValueError) as exc:
-                if copy_id == version_id:
+                if copy_id == version_id:  # the first of them: nothing was written yet
                     raise Refused(422, "refused", str(exc)) from exc
-                logger.info("A copy of an episode did not take the same answer: {}", type(exc).__name__)
-                continue
+                _restore(service, kind, before)
+                raise Refused(422, "refused", _ONE_FOR_ALL) from exc
             store.save_no_skip([copy_id], kind, f"owner:{change_id}", [], now)
         change = _record(service, change_id, version_id, kind, before, mark, REMOVE)
     return _response(service, change, *_push(service, change))

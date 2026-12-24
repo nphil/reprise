@@ -370,18 +370,60 @@ def test_a_no_intro_overtaken_at_the_last_moment_leaves_plex_alone(client, lab, 
     assert times(lab) == [(6_000, 21_000)]
 
 
-def test_an_answer_one_copy_refused_is_still_not_replaced_unseen(client, lab, held):
+def test_every_copy_takes_an_answer_or_none_does(client, lab, held):
     long = lab.episode(1)
     short = lab.copy_of(long, duration=DURATION - 5_000)
-    lab.publisher.writes_enabled = False
-    shown = onestep.seen(lab.service, short.vid, "credits")
-    assert post(client, long, "credits", start_ms=70_000, end_ms=DURATION).status_code == 200
-    assert lab.store.get_result(short.vid) is None or owner_spans(lab, short) == []
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    assert (
+        post(client, long, "credits", start_ms=60_000, end_ms=DURATION - 5_000, scene_follows=True).status_code == 200
+    )
+    before = onestep.seen(lab.service, long.vid, "credits")
 
-    refused = post(client, short, "credits", start_ms=60_000, end_ms=DURATION - 5_000, seen=shown)
+    refused = post(client, long, "credits", start_ms=70_000, end_ms=DURATION)
 
-    assert (refused.status_code, refused.get_json()["error"]) == (409, "changed")
-    assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, long)] == [(70_000, DURATION)]
+    assert refused.status_code == 422 and "another version" in refused.get_json()["message"]
+    assert onestep.seen(lab.service, short.vid, "credits") == before
+    for copy in (long, short):
+        assert [(r.start_ms, r.end_ms) for r in owner_spans(lab, copy)] == [(60_000, DURATION - 5_000)]
+
+
+def test_what_he_said_about_another_copy_is_shown_and_not_replaced_unseen(client, lab, held):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    intro(client, ep)
+    later = lab.copy_of(ep)  # added to Plex after he answered
+    shown = screens.episode(lab.service, later.vid)
+    (skip,) = [s for s in shown["skips"] if s["kind"] == "intro"]
+    assert (skip["start_ms"], skip["end_ms"], skip["state"]) == (5_000, 20_000, "waiting")
+
+    intro(client, ep, 6_000, 21_000)
+
+    assert intro(client, later, 7_000, 22_000, seen=shown["seen"]["intro"]).status_code == 409
+
+
+def test_a_page_never_reads_a_change_half_made(client, lab, held, monkeypatch):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    post(client, ep, none=True)  # still to be taken out of Plex when he sets one after all
+    record, reads = onestep._record, []
+    with ThreadPoolExecutor(1) as another:
+
+        def between(*args, **kwargs):
+            reads.append(another.submit(screens.episode, lab.service, ep.vid))
+            with pytest.raises(TimeoutError):
+                reads[0].result(timeout=0.3)
+            return record(*args, **kwargs)
+
+        monkeypatch.setattr(onestep, "_record", between)
+        intro(client, ep)
+        page = reads[0].result()
+
+    assert [(s["start_ms"], s["end_ms"]) for s in page["skips"] if s["kind"] == "intro"] == [(5_000, 20_000)]
+    assert page["seen"]["intro"] == onestep.seen(lab.service, ep.vid, "intro")
 
 
 def test_a_removal_settled_late_does_not_say_none_over_a_newer_skip(client, lab, held):

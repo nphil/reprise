@@ -11,6 +11,7 @@ import threading
 import time
 from collections import Counter
 from datetime import datetime
+from types import SimpleNamespace
 
 from loguru import logger
 
@@ -91,20 +92,50 @@ def _under_way(store, ids):
     return {(i, kind): changes.get((key, kind)) for i, key in store.episode_keys(ids).items() for kind in KINDS}
 
 
-def episodes(service, version_ids, *, live=False):
+def _known(store, ids):
+    """What Reprise itself knows about the skips of these episodes."""
+    with one_look():
+        copies = store.copies_of(ids)
+        files = [*ids, *{c for others in copies.values() for c in others}.difference(ids)]
+        return SimpleNamespace(
+            copies=copies,
+            results=store.read_results(files),
+            removed=store.no_skip(files),
+            where=store.places(ids),
+            written=store.written_spans_by_episode(ids),
+            under_way=_under_way(store, ids),
+        )
+
+
+def _his(known, version_id, kind):
+    """``(his exact skip or None, whether he said there is none)``. Plex keeps one skip for every file of an episode, so
+    what he said about another file counts here too, unless he said something about this one."""
+    for i in (version_id, *known.copies.get(version_id, ())):
+        ranges = known.results[i][1].ranges if i in known.results else ()
+        own = next((r for r in ranges if is_owner_span(r) and r.kind == kind and r.review_status == "approved"), None)
+        gone = kind in known.removed.get(i, {})
+        if own or gone:
+            return own, gone
+    return None, False
+
+
+def episode(service, version_id):
+    """One episode as its page shows it, with the name of the answer it shows (``onestep.seen``). Both are read in one
+    turn, so a page never shows less than a change made on it would replace."""
+    with service.store.locked():
+        known = _known(service.store, [version_id])
+        seen = {kind: onestep.seen(service, version_id, kind) for kind in KINDS}
+    return {**episodes(service, [version_id], live=True, known=known)[version_id], "seen": seen}
+
+
+def episodes(service, version_ids, *, live=False, known=None):
     """``{version_id: episode}`` with the skips each has. ``live`` asks Plex what it serves now; without it (and for a
     Plex that does not answer) the markers of the last library reading count."""
     ids = list(dict.fromkeys(version_ids))
     if not ids:
         return {}
-    store = service.store
-    with one_look():
-        results = store.read_results(ids)
-        where = store.places(ids)
-        written = store.written_spans_by_episode(ids)
-        removed = store.no_skip(ids)
-        under_way = _under_way(store, ids)
-        sending = approvals.sending(service)["enabled"]
+    known = known or _known(service.store, ids)
+    where, sending = known.where, approvals.sending(service)["enabled"]
     served, hidden = {}, {}
     if live:
         asked = [(i, where[i][2]) for i in ids if i in where]
@@ -117,26 +148,20 @@ def episodes(service, version_ids, *, live=False):
             continue
         meta, duration = where[i][2:]
         last_read = [c for c in meta.get("candidates") or [] if c.get("source") == "plex"]
-        result = results[i][1] if i in results else None
-        ranges = result.ranges if result else ()
         skips = []
         for kind in KINDS:
-            wrote = _longest([{"start_ms": s, "end_ms": e} for k, s, e in written.get(i, ()) if k == kind])
-            gone = kind in removed.get(i, {})
+            wrote = _longest([{"start_ms": s, "end_ms": e} for k, s, e in known.written.get(i, ()) if k == kind])
+            own, gone = _his(known, i, kind)
             if i in served and kind not in hidden.get(i, ()):
                 plex = [m for m in served[i] if m["kind"] == kind]
             elif wrote or gone:
                 plex = None
             else:
                 plex = [m for m in last_read if m["kind"] == kind]
-            own = next(
-                (r for r in ranges if is_owner_span(r) and r.kind == kind and r.review_status == "approved"),
-                None,
-            )
-            approved = own and {"start_ms": own.start_ms, "end_ms": own.end_ms}
+            approved = own and {"start_ms": own.start_ms, "end_ms": min(own.end_ms, duration)}
             plex = plex and [{"start_ms": m["start_ms"], "end_ms": min(m["end_ms"], duration)} for m in plex]
             skip = _skip(kind, plex, wrote, approved, gone, sending)
-            todo = under_way.get((i, kind))
+            todo = known.under_way.get((i, kind))
             if todo == onestep.REMOVE:
                 continue
             if todo:
@@ -150,7 +175,7 @@ def episodes(service, version_ids, *, live=False):
                 skips.append(skip)
         found[i] = {
             **_head(i, *where[i]),
-            "checked": result is not None and result.analysis_status == "complete",
+            "checked": i in known.results and known.results[i][1].analysis_status == "complete",
             "skips": skips,
         }
     return found

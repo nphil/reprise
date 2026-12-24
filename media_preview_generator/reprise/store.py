@@ -551,14 +551,22 @@ class RepriseStore:
         """The ids of the other files Plex lists under the same episode as this one (a second copy of it, a 1080p next
         to a 4K), in order; empty when this is the episode's only file. Plex keeps one set of skip markers for the
         episode whichever copy plays, so a skip for one copy is a skip for all of them."""
+        return self.copies_of([media_version_id]).get(media_version_id, [])
+
+    def copies_of(self, media_version_ids):
+        """``{version_id: other_copies}`` for those of these files whose episode has more than one, in one statement."""
         with self.marker_store._reading() as c:
             rows = c.execute(
-                "SELECT DISTINCT o.version_id FROM reprise_bindings b JOIN reprise_bindings o "
+                "SELECT DISTINCT b.version_id AS one, o.version_id AS other FROM reprise_bindings b "
+                "JOIN reprise_bindings o "
                 "ON o.machine=b.machine AND o.rating_key=b.rating_key AND o.version_id<>b.version_id AND o.active=1 "
-                "WHERE b.version_id=? AND b.active=1 ORDER BY o.version_id",
-                (media_version_id,),
+                "WHERE b.version_id IN (SELECT value FROM json_each(?)) AND b.active=1 ORDER BY o.version_id",
+                (json.dumps(list(media_version_ids)),),
             ).fetchall()
-        return [row["version_id"] for row in rows]
+        found = {}
+        for row in rows:
+            found.setdefault(row["one"], []).append(row["other"])
+        return found
 
     def resolve_binding(self, identity: PlaybackIdentity):
         with self.marker_store._reading() as c:
