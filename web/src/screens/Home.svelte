@@ -4,7 +4,7 @@
   import { ahead } from '../lib/pictures';
   import { asked, keep } from '../lib/questions.svelte';
   import { remote, task } from '../lib/use.svelte';
-  import type { Episode, Home, Kind } from '../lib/types';
+  import type { Episode, Extras, Home, Kind } from '../lib/types';
   import Bar from '../ui/Bar.svelte';
   import Icon from '../ui/Icon.svelte';
   import Pic from '../ui/Pic.svelte';
@@ -14,6 +14,9 @@
   let sends = $state(0);
   const home = remote<Home>(() => '/api/app/home', () => (sends ? 4 : 30));
   const h = $derived(home.data);
+  // Without Plex, Emby or Jellyfin may still be connected: they get the preview pictures.
+  const extras = remote<Extras>(() => (h && !h.connected ? '/api/app/extras' : null));
+  const others = $derived(extras.data?.others.map((o) => o.name) ?? []);
   const work = task();
   const last = $derived(h?.watched[0]);
   const before = $derived(h?.watched.slice(1) ?? []);
@@ -46,9 +49,13 @@
 </script>
 
 {#if home.error && !h}<TroubleBox trouble={home.error} retry={home.again} />
-{:else if !h}<div class="skeleton" aria-busy="true" aria-label="Loading"><div class="shape head"></div><div class="shape tall"></div><div class="shape"></div></div>
+{:else if !h || (!h.connected && !extras.data && !extras.error)}<div class="skeleton" aria-busy="true" aria-label="Loading"><div class="shape head"></div><div class="shape tall"></div><div class="shape"></div></div>
+{:else if !h.connected && others.length}
+  <section class="start"><Icon name="tv" /><h1>{others.join(' and ')} {others.length > 1 ? 'are' : 'is'} connected</h1><p>Skips need Plex.</p><a class="btn primary" href="/settings/plex">Connect Plex</a></section>
+  <Problems list={h.problems} again={home.again} />
 {:else if !h.connected}
   <section class="start"><Icon name="tv" /><h1>Connect Plex to begin</h1><a class="btn primary" href="/settings/plex">Connect Plex</a></section>
+  {#if extras.error}<p class="bad" role="alert"><Icon name="triangle-alert" />{extras.error.text}</p>{/if}
 {:else}
   <h1 class="state">
     {#if h.paused.includes('manual')}<Icon name="pause" /><span>Paused</span><button class="btn" type="button" disabled={!!work.busy} onclick={() => run('/api/processing/resume')}>Carry on</button>

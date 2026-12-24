@@ -35,8 +35,11 @@ function build() {
   }
   return episodes;
 }
-/** What `?as=` or `start({as})` can make of it. */
-const SITUATIONS = ['well', 'asks', 'trouble', 'empty', 'unconnected', 'first', 'account', 'signin', 'down', 'more'];
+/** What `?as=` or `start({as})` can make of it. `slow` answers as a busy server does; `jellyfin` has no Plex. */
+const SITUATIONS = ['well', 'asks', 'trouble', 'empty', 'unconnected', 'first', 'account', 'signin', 'down', 'more', 'slow', 'jellyfin'];
+/** Folder pairs as the real server sends them, with the saved path each row stands for, and as it keeps them. */
+const standing = (folders) => folders.map((f) => ({ ...f, was: f.plex }));
+const kept = (folders) => folders.map(({ was, ...f }) => f);
 
 export function start({ port = 0, address = '127.0.0.1' } = {}) {
   const episodes = build();
@@ -58,6 +61,8 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
   let first = new Set(['Harbour Lights']);
   let paused = false;
   const undos = new Map();
+  const left = new Map();
+  const noPlex = () => as === 'unconnected' || as === 'jellyfin';
   const settings = { send: 'auto', whole: true, online: true, introdb_key: false, vision: { enabled: true, base_url: 'http://192.168.1.20:8080/v1', model: 'small-vision' }, plex: { id: 'pretend', name: 'Living room', url: 'http://192.168.1.10:32400', verify_ssl: true, libraries: [{ id: '1', name: 'Shows', on: true }, { id: '2', name: 'Films', on: true }, { id: '3', name: 'Home videos', on: false }], folders: [{ plex: '/tv', here: '/media/tv' }, { plex: '/movies', here: '/media/movies' }] }, watching: 'transcodes', gpu: true, alerts: true, phone: { enabled: true, quiet_from: '22:00', quiet_until: '08:00' } };
   const rows = (...names) => names.map((name, i) => ({ id: String(i + 1), name, on: true }));
   /** The five things beside skips: nothing on, or with `?as=more` some of everything. */
@@ -66,9 +71,10 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     loudness: { on: all, libraries: rows('Shows', 'Films') },
     scans: all ? [{ id: 's1', on: true, previews: true, loudness: false, new_only: false, time: '02:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], own: null, stop: '07:00', next: null }] : [],
     helpers: all ? [{ id: 'h1', name: 'Basement', url: 'http://192.168.1.30:8787', on: true, state: 'ready', reason: '', works: true, files: 2, folders: [{ app_prefix: '/media/tv', node_prefix: 'D:\\Shows' }], writes: false, writing: false }, { id: 'h2', name: 'Study', url: 'http://192.168.1.31:8787', on: true, state: 'offline', reason: 'Nothing answers at that address.', works: true, files: 1, folders: [], writes: true, writing: true }] : [],
-    others: all ? [{ id: 'jf', type: 'jellyfin', name: 'Attic', url: 'https://jellyfin.example', on: true, verify_ssl: true, libraries: rows('Shows', 'Films'), folders: [] }] : [],
+    others: all ? [{ id: 'jf', type: 'jellyfin', name: 'Attic', url: 'https://jellyfin.example', on: true, verify_ssl: true, libraries: rows('Shows', 'Films'), folders: [{ plex: '/data/tv', here: '/media/tv' }] }] : [],
   });
   let extras = beside(false);
+  const shown = () => ({ ...extras, others: extras.others.map((o) => ({ ...o, folders: standing(o.folders) })) });
   let besides = [];
   let wrong = 2;
   const turn = (list, change) => list.forEach((r) => change && r.id in change && (r.on = change[r.id]));
@@ -89,12 +95,13 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
         const row = extras[list].find((r) => r.id === id);
         const { libraries, ...rest } = b;
         if (libraries) turn(row.libraries, libraries);
+        if (rest.folders) rest.folders = kept(rest.folders);
         Object.assign(row, rest);
       } else if (part === 'scans') extras.scans.push({ ...beside(true).scans[0], id: `s${Date.now()}`, stop: '', ...b });
       else if (part === 'helpers') extras.helpers.push({ ...beside(true).helpers[0], id: `h${Date.now()}`, name: 'Workshop', files: 1 });
       else extras.others.push({ ...beside(true).others[0], id: `o${Date.now()}`, type: b.type, name: 'Den', url: b.url });
     }
-    return extras;
+    return shown();
   }
   let quiet = { enabled: true, windows: [{ start: '18:00', end: '23:30', days: ['mon', 'tue', 'wed', 'thu', 'fri'] }, { start: '10:00', end: '23:30', days: ['sat', 'sun'] }] };
   const expert = { workers: 1, gpu_memory: 2048, gpu_memory_range: [256, 16384], gpu_name: 'Intel graphics', log_level: 'INFO', plex_folder: '/plex' };
@@ -119,7 +126,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
 
   const get = {
     '/api/app/me': () => ({ signed_in: !['signin', 'account'].includes(as), needs_account: as === 'account', damaged: false, external: false, username: 'nphil', ready: !['first', 'account'].includes(as), version: 'v6.0.0' }),
-    '/api/app/home': () => ({ connected: as !== 'unconnected', looked: as !== 'empty', problems, sending: settings.send, watched: as === 'empty' ? [] : watched.map(([e, ago]) => ({ ...e, at: now() - ago, playing: as === 'asks' && e === watched[0][0] })), questions: as === 'asks' ? questions : [], sure: 0, sends_left: 0, paused: paused ? ['manual'] : [] }),
+    '/api/app/home': () => ({ connected: !noPlex(), looked: as !== 'empty', problems, sending: settings.send, watched: as === 'empty' ? [] : watched.map(([e, ago]) => ({ ...e, at: now() - ago, playing: as === 'asks' && e === watched[0][0] })), questions: as === 'asks' ? questions : [], sure: 0, sends_left: 0, paused: paused ? ['manual'] : [] }),
     '/api/app/library': () => ({
       shows: as === 'empty' ? [] : SHOWS.map((name) => ({ id: name, name, poster: url('poster', name), episodes: seasonOf(name).length, questions: seasonOf(name).reduce((n, e) => n + open(e).length, 0) })).sort((a, b) => a.name.localeCompare(b.name)),
       films: as === 'empty' ? [] : [...episodes.values()].filter((e) => !e.show_id).map((e) => ({ id: e.id, name: e.show, poster: e.poster, questions: 0 })),
@@ -132,8 +139,8 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       return { id: all[0].show_id, name: all[0].show, poster: all[0].poster, first: first.has(all[0].show), season, seasons: numbers.map((number) => ({ number, questions: all.filter((e) => e.season === number).reduce((n, e) => n + open(e).length, 0) })), episodes: all.filter((e) => e.season === season).map((e) => ({ ...e, questions: open(e).length })) };
     },
     '/api/app/activity': () => ({ now: paused ? { held: 'you', until: null, episode: null, share: null, waiting: 212, besides } : as === 'empty' ? { held: null, until: null, episode: null, share: null, waiting: 0, besides } : { held: null, until: null, episode: at('copper-valley', 1, 2), share: 0.42, waiting: 212, besides }, problems, done: as === 'empty' ? [] : done }),
-    '/api/app/extras': () => extras,
-    '/api/app/settings': () => (as === 'unconnected' ? { ...settings, plex: null } : settings),
+    '/api/app/extras': shown,
+    '/api/app/settings': () => ({ ...settings, plex: noPlex() ? null : { ...settings.plex, folders: standing(settings.plex.folders) } }),
     '/api/app/settings/expert': () => ({ ...expert, abilities, jobs: ['Whole library', 'New files', 'Harbour Lights'].map((name, i) => ({ id: `j${i}`, name, status: i === 1 ? 'failed' : 'completed', at: new Date(Date.now() - (i + 1) * 5400000).toISOString(), files: 12 * i, error: i === 1 ? 'Plex did not answer' : null })) }),
     '/api/quiet-hours': () => quiet,
     '/api/reprise/clients': () => keys,
@@ -146,13 +153,28 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     '/api/reprise/skips': (b) => {
       const e = episodes.get(b.media_version_id);
       if (b.expected_revision !== undefined && b.expected_revision !== e.revision) return [409, 'This changed in the meantime. Open it again.'];
+      if (b.none) return answer(e, b.kind, null, 'Saved. Plex does not skip here now.');
       const film = e.duration_ms;
-      if (b.kind === 'credits' && !b.none && !b.scene_follows && film - b.end_ms < 30000 && film - b.end_ms > 2000) return [422, { error: 'near_end', message: 'These credits stop just before the end. Does a scene follow them?', ask: 'scene_follows' }];
-      if (b.media_version_id === 'winter-allotment-1-2' && b.kind === 'intro' && !b.none && !b.chapter_says_story) return [422, { error: 'chapter_story', message: "The file's chapters call part of this story: skip it anyway?", ask: 'chapter_says_story' }];
-      return b.none ? answer(e, b.kind, null, 'Saved. Plex does not skip here now.') : answer(e, b.kind, { kind: b.kind, start_ms: b.start_ms, end_ms: b.end_ms, state: 'in_plex' }, 'Saved. Plex skips it now.');
+      let end = b.end_ms;
+      // As the real server: credits that stop just short of the end run to it, unless a scene follows them.
+      if (b.kind === 'credits' && !b.scene_follows) {
+        if (film - end > 0 && film - end < 5000) end = film;
+        if (end < film && film >= 180000 && end >= film - 30000) return [422, { error: 'near_end', message: 'These credits stop just before the end. Does a scene follow them?', ask: 'scene_follows' }];
+      }
+      if (b.kind === 'intro' && end >= film - 2000) return [422, "Plex can't safely skip the last two seconds of an episode."];
+      if (b.kind === 'credits' && b.start_ms < 2000) return [422, "Plex can't start the credits in the first two seconds."];
+      if (b.media_version_id === 'winter-allotment-1-2' && b.kind === 'intro' && !b.chapter_says_story) return [422, { error: 'chapter_story', message: "The file's chapters call part of this story: skip it anyway?", ask: 'chapter_says_story' }];
+      return answer(e, b.kind, { kind: b.kind, start_ms: b.start_ms, end_ms: end, state: 'in_plex' }, 'Saved. Plex skips it now.');
     },
     '/api/reprise/skips/undo': (b) => { const u = undos.get(b.undo); return answer(u.e, u.kind, u.old, 'Undone. Plex has the old one again.'); },
-    '/api/app/leave': (b) => { questions.splice(questions.findIndex((q) => q.episode.id === b.id && q.kind === b.kind), 1); return { undo: {} }; },
+    '/api/app/leave': (b) => {
+      const [q] = questions.splice(questions.findIndex((x) => x.episode.id === b.id && x.kind === b.kind), 1);
+      q.episode.revision++;
+      const key = `${b.id} ${b.kind}`;
+      left.set(key, q);
+      return { undo: { key } };
+    },
+    '/api/app/leave/undo': (b) => { const q = left.get(b.undo.key); q.episode.revision++; questions.push(q); return {}; },
     '/api/app/first': (b) => { first = new Set(b.on ? [...first, b.id] : [...first].filter((n) => n !== b.id)); return {}; },
     '/api/app/take-back': (b) => { const d = done.find((x) => x.id === b.id); done = done.filter((x) => x !== d); if (d) d.episode.skips = d.episode.skips.filter((s) => !d.kinds.includes(s.kind)); return {}; },
     '/api/app/settle': () => { problems = []; return {}; },
@@ -162,6 +184,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
         else if (k in expert) expert[k] = v;
         else if (k === 'plex') {
           const { libraries, database, ...rest } = v;
+          if (rest.folders) rest.folders = kept(rest.folders);
           Object.assign(settings.plex, rest);
           for (const l of settings.plex.libraries) if (libraries && l.id in libraries) l.on = libraries[l.id];
           if (database !== undefined) expert.plex_folder = database;
@@ -201,6 +224,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
         as = u.searchParams.get('as');
         paused = false;
         extras = beside(as === 'more');
+        if (as === 'jellyfin') extras.others = beside(true).others;
         besides = as === 'more' ? [{ id: 'b1', name: 'Preview pictures', about: 'Shows', state: 'working', share: 0.31 }, { id: 'b2', name: 'Loudness', about: 'Films', state: 'waiting', share: null }] : [];
         problems = as === 'trouble' ? [PROBLEM, { id: 'plex', title: 'Plex does not answer', text: 'Nothing goes to Plex until it does. What you save is kept.', do: null, episode: null }] : [];
       }
@@ -212,8 +236,9 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       }
     }
     if (as === 'down' && path !== '/api/app/me') return json([503, 'Reprise is starting. Try again in a moment.']);
+    if (as === 'slow' && req.method === 'GET' && ['/api/app/home', '/api/app/activity', '/api/app/extras'].includes(path)) await new Promise((r) => setTimeout(r, 12000));
     if (req.method !== 'GET') {
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, as === 'slow' ? 3000 : 120));
       const body = text ? JSON.parse(text) : {};
       if (path.startsWith('/api/app/extras')) return json(changeExtras(req.method, path.slice('/api/app/extras'.length), body));
       if (path.startsWith('/api/jobs/')) {
@@ -232,7 +257,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       if (path.startsWith('/api/app/episode')) return json(null);
       if (req.method === 'DELETE' && path.startsWith('/api/reprise/clients/')) { keys = keys.filter((k) => !path.endsWith(k.id)); return json({}); }
       if (req.method === 'DELETE' && path === '/api/webhooks/history') { messages = []; return json({}); }
-      return json(change[path] ? change[path](body) : path.endsWith('/refresh-libraries') || path === '/api/account/password' || path === '/api/auth/logout' || path === '/api/settings/backups/restore' || path === '/api/app/plex/renew' || path === '/api/app/leave/undo' ? {} : null);
+      return json(change[path] ? change[path](body) : path.endsWith('/refresh-libraries') || path === '/api/account/password' || path === '/api/auth/logout' || path === '/api/settings/backups/restore' || path === '/api/app/plex/renew' ? {} : null);
     }
     if (get[path]) return json(get[path](u.searchParams));
     if (path.endsWith('/health-check')) return json({ fixable_count: wrong });

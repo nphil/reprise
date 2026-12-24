@@ -2,9 +2,9 @@
   import { api, patch } from '../lib/api';
   import { back } from '../lib/router.svelte';
   import { theme, THEMES } from '../lib/theme.svelte';
-  import { remote } from '../lib/use.svelte';
+  import { inTurn, remote } from '../lib/use.svelte';
   import { stands } from '../lib/extras';
-  import type { Extras, Me, Settings, Tell } from '../lib/types';
+  import type { Extras, Me, Put, Settings, Tell } from '../lib/types';
   import Icon from '../ui/Icon.svelte';
   import TroubleBox from '../ui/Trouble.svelte';
   import Alerts from './settings/Alerts.svelte';
@@ -23,10 +23,12 @@
   const s = $derived(page.data);
   const extras = remote<Extras>(() => '/api/app/extras', () => (group === 'helpers' ? 10 : 0));
   const x = $derived(extras.data);
-  const tell: Tell = async (method, path, body) => void (extras.data = await api<Extras>(method, `/api/app/extras${path}`, body));
+  const tell: Tell = (method, path, body) =>
+    inTurn(async () => void (extras.data = await api<Extras>(method, `/api/app/extras${path}`, typeof body === 'function' ? body() : body)));
   const now = $derived(x && stands(x));
-  /** Every change goes at once; what the server keeps comes back and is what the page shows. */
-  const put = async (change: Record<string, unknown>) => void (page.data = await patch<Settings>('/api/app/settings', change));
+  /** Every change goes in the order it was made; what the server keeps comes back and is what the page shows. */
+  const put: Put = (change) =>
+    inTurn(async () => void (page.data = await patch<Settings>('/api/app/settings', typeof change === 'function' ? change() : change)));
   const SEND = { never: 'Nothing goes to Plex', ask: 'To Plex when you say so', auto: 'Sure ones go to Plex', some: 'Some go to Plex by themselves' };
   const WATCH = { never: 'Always', transcodes: 'Not while Plex converts', any: 'Not while someone watches' };
   const groups = $derived(

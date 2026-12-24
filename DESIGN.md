@@ -22,7 +22,9 @@ Reprise looks after itself, so the interface is for five short visits: fix a wro
 
 Three stages of one move: the two edge pictures (where the skip starts, where the story goes on), the film strip for the exact moment, the bar for a big move. The bar shows the first ten minutes for an intro and the last ten for an ending, and more when a grip is dragged past its edge. Pictures of the strip are asked for at the zoom the hand works at, so moving never waits. **Play** fetches a short clip across the jump; it is fetched whole because an iPhone plays no video from an address that can't answer in parts, and it starts without sound where the browser asks for that.
 
-While a change of the owner's is not in Plex yet, the screen shows the exact times he set.
+Intro and ending are two separate skips, each with its own times, buttons and Undo. **Save** stores only the one on screen, and a kind with no skip holds no times until **Add one**. While one is being saved its controls wait and the other's do not; the two go to the server one at a time, and each answer lands on the skip it was asked for. A tab with an unsaved change wears a dot, and leaving (the back arrow, the browser's back, a phone's swipe) asks "Save this intro?" or "Save these credits?", one after the other when both changed; closing that sheet stays, and so does a refused save, with its reason.
+
+The screen shows what is saved. An ending that would stop in the last five seconds of the file reads "Skips to the end" and is saved to the end, unless **A scene follows** is on; when the server keeps other times than were sent, the screen shows those with the server's sentence. While a change of the owner's is not in Plex yet, the screen shows the exact times he set.
 
 A question is the same screen with its reason on top and its answer as the bright button. A phone message about one episode opens its question (`/skip/<id>?kind=intro|credits`), a message about several opens Home. `/reprise/approve?episode_id=`, which older messages carry, leads there too; every other old address leads to the screen that took over (`web/routes/pages.py`).
 
@@ -30,11 +32,13 @@ A question is the same screen with its reason on top and its answer as the brigh
 
 Svelte 5, TypeScript and Vite in `web/`; `npm run build` writes `web/dist`, the Docker image builds it in its own stage and Flask serves it (`web/routes/pages.py`). One JSON answer per screen comes from `web/routes/api_app.py`, `api_extras.py` and `reprise/screens.py`; writes go through the same service functions the public API uses. `src/lib` holds the calls, times and types, `src/ui` the controls, `src/screens` the screens, `src/styles` the tokens and the 42 themes. The theme is set before the first paint. Socket.IO is not used by the page; a screen asks again while something runs.
 
+A screen asks one question at a time: a timed refresh never cancels a slow answer (only a new address does), and a failed one keeps what is shown and tries again (`src/lib/use.svelte.ts`). A switch, choice or number shows its new state at once, is sent in the order tapped, to what it was tapped on, and goes back with the reason if refused. Folder pairs go back to the server as they came, with `was` naming the row each stands for.
+
 `web/mock/server.mjs` serves every screen with made-up data and situations (`?as=trouble`), and `web/check/layout.mjs` opens each at 320 to 2560 px, at 200 % text and in every theme and fails on anything clipped, covered, too small or too faint.
 
 ## Intentional decisions
 
-- **Preview pictures, loudness, scheduled scans, helper machines, Emby and Jellyfin** stay because the owner wants them, each as one entry in Settings. The first run asks about none of them.
+- **Preview pictures, loudness, scheduled scans, helper machines, Emby and Jellyfin** stay because the owner wants them, each as one entry in Settings, with or without a Plex. The first run asks about none of them.
 - **Values without a control** (frame reuse, video tool threads, priorities, nice levels, worker groups for a helper, schedule names and filters) keep what is saved and stay reachable through the API. Nobody could judge them from a screen.
 - **One number, not two:** seconds between pictures sets the shared value and every server's own.
 - **HDR look has three names.** A method set earlier that is not one of them stays and shows as "As it was set before".

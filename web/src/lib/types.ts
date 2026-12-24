@@ -150,6 +150,8 @@ export interface Activity {
 export interface Pair {
   plex: string;
   here: string;
+  /** The saved path this row stands for, as the server sends it; it goes back unchanged. */
+  was?: string;
 }
 interface Row {
   id: string;
@@ -197,7 +199,10 @@ export interface Extras {
   helpers: Helper[];
   others: Other[];
 }
-export type Tell = (method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown) => Promise<void>;
+/** What a change sends: itself, or what makes it when its turn comes, from what the server holds by then. */
+export type Change = Record<string, unknown> | (() => Record<string, unknown>);
+export type Tell = (method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: Change) => Promise<void>;
+export type Put = (change: Change) => Promise<void>;
 
 export interface PlexServer {
   id: string;

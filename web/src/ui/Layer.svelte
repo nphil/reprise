@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { over } from '../lib/router.svelte';
   import Icon from './Icon.svelte';
 
   /** A sheet over the page. A tap beside it, Escape and Back close it. */
@@ -7,7 +8,7 @@
   let box: HTMLDialogElement;
   const leave = () => history.back();
   onMount(() => {
-    history.pushState({ ...history.state, depth: (history.state?.depth ?? 0) + 1 }, '');
+    over();
     addEventListener('popstate', close, { once: true });
     box.showModal();
     return () => removeEventListener('popstate', close);

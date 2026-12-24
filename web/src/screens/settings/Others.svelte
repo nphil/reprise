@@ -2,7 +2,7 @@
   import { api, get, post } from '../../lib/api';
   import { plural } from '../../lib/format';
   import type { Extras, Other, Tell } from '../../lib/types';
-  import { task } from '../../lib/use.svelte';
+  import { inTurn, task } from '../../lib/use.svelte';
   import Choice from '../../ui/Choice.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -11,7 +11,7 @@
   import Pairs from '../../ui/Pairs.svelte';
   import Switch from '../../ui/Switch.svelte';
 
-  let { x, tell, again }: { x: Extras; tell: Tell; again: () => void } = $props();
+  let { x, tell, again }: { x: Extras; tell: Tell; again: () => Promise<void> } = $props();
   const work = task();
   const blank = { type: 'jellyfin', url: '', username: '', password: '' };
   let id = $state('');
@@ -31,8 +31,14 @@
   }
   const check = () => work.run('check', async () => void (wrong = (await get<{ fixable_count: number }>(`/api/servers/${id}/health-check`)).fixable_count));
   const fix = () => work.run('check', async () => (await post(`/api/servers/${id}/health-check/apply`), (wrong = (await get<{ fixable_count: number }>(`/api/servers/${id}/health-check`)).fixable_count)));
-  const look = () => work.run('look', () => post(`/api/servers/${id}/refresh-libraries`).then(again));
-  const remove = async () => (await work.run('remove', () => api('DELETE', `/api/servers/${id}`).then(again))) && history.back();
+  const look = () => {
+    const path = `/api/servers/${id}/refresh-libraries`;
+    void work.run('look', () => inTurn(async () => (await post(path), await again())));
+  };
+  async function remove() {
+    const path = `/api/servers/${id}`;
+    if (await work.run('remove', () => inTurn(async () => (await api('DELETE', path), await again())))) history.back();
+  }
 </script>
 
 {#each x.others as s (s.id)}
@@ -68,7 +74,7 @@
         <Field label="Address" type="url" value={o.url} set={(url) => put({ url })} />
         {#if o.url.startsWith('https')}<Switch label="Check its certificate" on={o.verify_ssl} set={(verify_ssl) => put({ verify_ssl })} />{/if}
         <h3>Folders</h3>
-        <Pairs list={o.folders} there="In {NAMES[o.type]}" hints={['/tv', '/media/tv']} none="Both see the same folders." save={(folders) => put({ folders })} />
+        <Pairs list={o.folders} there="In {NAMES[o.type]}" hints={['/tv', '/media/tv']} none="Both see the same folders." save={(edit) => { const to = o.id; return tell('PATCH', `/servers/${to}`, () => ({ folders: edit(x.others.find((s) => s.id === to)!.folders) })); }} />
         <button class="btn" type="button" disabled={!!work.busy} onclick={remove}><Icon name="trash-2" />Remove this server</button>
       </More>
     {/if}
