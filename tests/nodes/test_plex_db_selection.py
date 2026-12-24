@@ -84,7 +84,7 @@ def test_chapters_go_to_the_nodes_address_and_key(monkeypatch):
 
 
 def test_chapters_refuse_a_node_that_is_gone(monkeypatch):
-    with pytest.raises(plex_chapters.ChapterError, match="no Plex database node on the Nodes page"):
+    with pytest.raises(plex_chapters.ChapterError, match="no Plex database node in Settings, Helper machines"):
         _chapter_backend(monkeypatch, _markers({"enabled": True, "node_id": "gone"}))
 
 

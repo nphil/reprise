@@ -4,6 +4,8 @@ heading: Getting Started
 description: Install Media Preview Generator with Docker or Docker Compose, then set up NVIDIA, Intel or AMD GPU acceleration,
   Unraid, volume mounts and networking.
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 > **Reprise fork notice:** These are preserved upstream Media Preview Generator instructions, not the Reprise installation or publication workflow. Reprise Plex publication is off by default and requires separate review, preparation and apply steps. See the [Reprise README](../README.md) and [playback API guide](reprise-api.md).
 

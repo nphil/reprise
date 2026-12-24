@@ -3,7 +3,7 @@
 Two kinds of message go out through the same ntfy topic as the problem alerts (``Alerts.notify``):
 
 * **waiting**: one message per show-season that has suggestions waiting ("Community S2: 3 sure ones, 2 to look at"),
-  with an *Approve & send* button for exactly the sure ones listed and an *Open* button for the To approve page;
+  with an *Approve & send* button for exactly the sure ones listed and an *Open* button for the question itself;
 * **automatic**: one batched message when Reprise sent something to Plex by itself, with an *Undo* button.
 
 The buttons work from the phone without signing in, so each carries a **signed, single-use address**. The token is

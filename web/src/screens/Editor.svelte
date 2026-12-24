@@ -11,6 +11,7 @@
   import Layer from '../ui/Layer.svelte';
   import Shot from '../ui/Shot.svelte';
   import TroubleBox from '../ui/Trouble.svelte';
+  import Clip from '../ui/Clip.svelte';
   import Whole from '../ui/Whole.svelte';
 
   /** `change` is what Reprise did here by itself, when he comes to look at that. */
@@ -24,8 +25,7 @@
   const q = $derived(edit.done ? null : edit.question);
   const next = $derived(asked.list.find((x) => x.episode.id !== id || x.kind !== edit.kind));
   let playing = $state(false);
-  let clip = $state<'making' | 'here' | 'failed'>('making');
-  const play = () => { clip = 'making'; playing = true; };
+  const play = () => { playing = true; };
   let taken = $state(false);
   $effect(() => {
     void [edit.start, edit.end];
@@ -115,8 +115,6 @@
 
 {#if playing}
   <Layer title="How it plays" close={() => (playing = false)}>
-    <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
-    <video class="clip" autoplay controls playsinline src="/api/reprise/media/{id}/jump-preview?start_ms={Math.round(edit.start)}&end_ms={Math.round(edit.end)}" onloadeddata={() => (clip = 'here')} onerror={() => (clip = 'failed')}></video>
-    <p role="status">{#if clip === 'failed'}<Icon name="triangle-alert" class="warn" />This could not be played.{:else if clip === 'making'}<Icon name="refresh-cw" class="busy" />Making the clip{:else}<Icon name="check" />It jumps from {clock(edit.start)} to {closing ? 'the end' : clock(edit.end)}{/if}</p>
+    <Clip src="/api/reprise/media/{id}/jump-preview?start_ms={Math.round(edit.start)}&end_ms={Math.round(edit.end)}">It jumps from {clock(edit.start)} to {closing ? 'the end' : clock(edit.end)}</Clip>
   </Layer>
 {/if}

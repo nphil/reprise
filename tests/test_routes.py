@@ -275,7 +275,7 @@ class TestSetupSkipAndWizardEndpoints:
 
     def test_setup_skip_marks_complete(self, client):
         """Phase H8: /api/setup/skip lets Emby/Jellyfin users bypass the
-        Plex-first wizard and land on the dashboard."""
+        Plex-first wizard and land in Activity."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()

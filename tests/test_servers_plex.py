@@ -3247,7 +3247,7 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
                 {"state": "rejected"},
                 "The Plex database node refused this app's key",
                 "key refused",
-                "Set the same key on the node and on the Nodes page.",
+                "Set the same key on the node and in Settings, Helper machines.",
             ),
             (
                 {"state": "incompatible"},
@@ -3297,14 +3297,14 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
         ("state", "label", "current"),
         [
             ("disabled", "The Plex database node is turned off", "turned off"),
-            ("no_node", "This server's Plex database node isn't on the Nodes page", "no node"),
+            ("no_node", "This server's Plex database node isn't in Settings, Helper machines", "no node"),
         ],
     )
     def test_a_node_this_app_refused_to_use_is_fixed_in_this_app(self, state, label, current):
         row = self._agent_row(self._capability("agent_unavailable", agent=self._agent(state)))
 
         assert (row["label"], row["current"], row["ok"], row["severity"]) == (label, current, False, "critical")
-        # The fix is on the Nodes page or in Edit → Connection: servers.js shows "Fix in this app".
+        # The fix is in Settings, Helper machines or in Edit → Connection: servers.js shows "Fix in this app".
         assert row["fix_where"] == "app"
 
     def test_a_working_agent_is_a_passing_row(self):

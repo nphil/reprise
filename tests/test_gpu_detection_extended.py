@@ -1209,7 +1209,7 @@ class TestDetectAllGPUsEdgeCases:
         ("mode", "where"),
         [
             ("", "Settings, When it works, Speed"),
-            ("node", "this node's Overview tab on the app's Nodes page"),
+            ("node", "this node's Overview tab under Helper machines in the app"),
         ],
     )
     @patch("media_preview_generator.gpu.detect._test_acceleration_method", return_value=False)

@@ -107,7 +107,7 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "rejected": (
         "The Plex database node refused this app's key",
         "key refused",
-        "Set the same key on the node and on the Nodes page.",
+        "Set the same key on the node and in Settings, Helper machines.",
     ),
     "incompatible": (
         "The Plex database node and this app are different versions",
@@ -124,17 +124,17 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "disabled": (
         "The Plex database node is turned off",
         "turned off",
-        "Turn it back on in the Nodes page, then run Intro & Credits again: nothing is written to Plex while it is off.",
+        "Turn it back on in Settings, Helper machines, then run Intro & Credits again: nothing is written to Plex while it is off.",
     ),
     "no_node": (
-        "This server's Plex database node isn't on the Nodes page",
+        "This server's Plex database node isn't in Settings, Helper machines",
         "no node",
         "Choose a Plex database node in Edit → Connection.",
     ),
     "unconfirmed_node": (
         "The Plex database node reports a new id",
         "not confirmed",
-        "Type the node's key again on its Settings tab on the Nodes page to confirm it is the same Plex.",
+        "Type the node's key again on its Settings tab in Settings, Helper machines to confirm it is the same Plex.",
     ),
 }
 AGENT_FALLBACK_STATE = "unreachable"

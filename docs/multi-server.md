@@ -4,6 +4,8 @@ heading: One preview job for Plex, Emby and Jellyfin
 description: Offload preview generation to another machine and reuse one decode across Plex, Emby and Jellyfin. Check media mounts, output paths and server results.
 render_with_liquid: false
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 > **Reprise fork notice:** This preserved upstream Media Preview Generator guide may describe automatic marker writes that do not apply to Reprise. Plex publication is off by default and requires separate review, preparation and apply steps. See the [Reprise README](../README.md) and [playback API guide](reprise-api.md).
 

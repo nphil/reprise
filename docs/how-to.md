@@ -3,6 +3,8 @@ title: Plex, Jellyfin and Emby preview thumbnail how-to guides
 heading: How-to
 description: Short guides for slow Plex previews, GPU thumbnails for Plex and Emby, faster Jellyfin trickplay, Sonarr and Radarr, HDR, and skip buttons.
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 Pick the task you want to do.
 

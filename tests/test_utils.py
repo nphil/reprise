@@ -385,8 +385,8 @@ class TestNodeHints:
     NODE = {
         "gpu_settings_hint": "the app's Settings, Expert, Limits",
         "cpu_workers_hint": "the app's Settings, Expert, Limits",
-        "gpu_details_hint": "this node's Overview tab on the app's Nodes page",
-        "log_viewer_hint": "this node's Log tab on the app's Nodes page",
+        "gpu_details_hint": "this node's Overview tab under Helper machines in the app",
+        "log_viewer_hint": "this node's Log tab under Helper machines in the app",
         "working_folder_hint": ("the node's temp folder", "choose another folder (NODE_TEMP_DIR)"),
         "debug_logging_hint": "set LOG_LEVEL=DEBUG on the node and read its docker logs",
     }

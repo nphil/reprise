@@ -485,7 +485,7 @@ def _build_gpu_keeps_failing_notifications() -> list[dict[str, Any]]:
         if node_id is None:
             todo = "Check the GPU driver, and the GPU in Settings, When it works, Speed."
         else:
-            todo = f"Check the GPU driver on {_node_name(node_id)}, then Rescan GPUs on its Nodes page."
+            todo = f"Check the GPU driver on {_node_name(node_id)}, then Rescan GPUs in Settings, Helper machines."
         body = (
             f"<p class='mb-0'>{escape(state.name)} couldn't process the last {GPU_FALLBACK_STREAK} files, so they "
             f"ran on the CPU (slower). Last reason: {escape(state.last_reason or 'GPU processing failed')}. "
@@ -650,7 +650,7 @@ _NODE_CARD_TEXT = {
     ),
     "key_refused": (
         "{name} refused the key",
-        "Copy the node's key into its settings on the Nodes page.",
+        "Copy the node's key into its settings in Settings, Helper machines.",
         "Fix key",
         "settings",
     ),

@@ -724,8 +724,8 @@ class TestAccessProblem:
             h.registry.report_not_visible("n1", path, "missing")
         reason = h.registry.view("n1").reason
         assert "(the last one: not found on the node)" in reason
-        # Shown on the Nodes page itself, and in the bell next to a "Test access" button.
-        assert "on the Nodes page" not in reason and "run Test access" in reason
+        # Shown in Settings, Helper machines itself, and in the bell next to a "Test access" button.
+        assert "in Settings, Helper machines" not in reason and "run Test access" in reason
 
     def test_the_same_file_three_times_is_not(self, h):
         self._ready(h)

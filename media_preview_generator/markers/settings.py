@@ -165,7 +165,7 @@ class ServerMarkersSettings:
     agent_token: str = field(default="", repr=False)
     agent_node_id: str | None = None
     agent_node_name: str = ""
-    # False when the node is turned off on the Nodes page: nothing is then sent to it (``plex_remote.node_refusal``).
+    # False when the node is turned off in Settings, Helper machines: nothing is then sent to it (``plex_remote.node_refusal``).
     agent_node_enabled: bool = True
 
     @property
@@ -325,7 +325,7 @@ def _node_choice_error(node_id: str) -> str:
     from ..nodes.settings import find_node, stored_nodes
 
     if find_node(stored_nodes(), node_id) is None:
-        return "That node isn't on the Nodes page any more. Choose another node or add it again."
+        return "That node isn't in Settings, Helper machines any more. Choose another node or add it again."
     view = get_registry().view(node_id)
     # Roles are known once the node has answered; an older Plex helper only has this role.
     if view is not None and view.roles and not view.legacy and protocol.ROLE_PLEX_DB not in view.roles:

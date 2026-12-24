@@ -226,13 +226,13 @@ def cpu_workers_hint() -> str:
 def gpu_details_hint() -> str:
     """Where each GPU's test result is shown."""
     if is_node_mode():
-        return "this node's Overview tab on the app's Nodes page"
+        return "this node's Overview tab under Helper machines in the app"
     return "Settings, When it works, Speed"
 
 
 def log_viewer_hint() -> str:
     """Where the live log is read."""
-    return "this node's Log tab on the app's Nodes page" if is_node_mode() else "the live web log viewer"
+    return "this node's Log tab under Helper machines in the app" if is_node_mode() else "the live web log viewer"
 
 
 def working_folder_hint(tmp_folder: str | None = None) -> tuple[str, str]:

@@ -16,7 +16,7 @@ Reprise finds repeated opening and closing material across episodes while protec
 
 ## Operating Context
 
-The home screen starts with the library. Someone who opens Reprise should be able to tell what needs a decision, hear and see a proposed skip, and correct either edge without hunting through jobs or settings. Job progress belongs with the work; routine successes should not require dismissal. Reprise runs on a managed, internal-only Unraid installation. Publishing the source does not make that installation public.
+The home screen says whether anything needs the owner, shows the open question if there is one, and what Reprise did by itself. Fixing a wrong skip takes at most four taps on a phone, and one action both keeps the time and puts it in Plex, with Undo. Routine successes never ask to be dismissed. Reprise runs on a managed, internal-only Unraid installation. Publishing the source does not make that installation public.
 
 ## Capabilities and Constraints
 
@@ -43,8 +43,9 @@ Codec-tolerant native-signal verification is under implementation; final empiric
 ## Product Principles
 
 - Keep the story when evidence is uncertain.
-- Make the library and the next review easy to find.
-- Separate analysis, review and publication.
+- Ask the owner as little as possible, and make the one open question easy to find.
+- One action does the whole job, and can be undone.
+- Say it in a label and a value; a screen that needs explaining is not finished.
 - Identify the actual file version before using its timings.
 - Show real state and make changes reversible.
 

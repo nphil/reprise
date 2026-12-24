@@ -1174,7 +1174,7 @@ class NodeRegistry:
 
     def _state(self, live: _Live) -> tuple[str, str]:
         if not live.record.get("enabled", True):
-            return STATE_DISABLED, "Turned off on the Nodes page"
+            return STATE_DISABLED, "Turned off in Settings, Helper machines"
         if live.probe_state == STATE_CONNECTING:
             return STATE_CONNECTING, "Checking the node"
         if live.probe_state != STATE_READY:

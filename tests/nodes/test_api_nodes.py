@@ -910,7 +910,7 @@ class TestDelete:
         resp = client.put("/api/servers/p1", json={"markers": chosen})
 
         assert removed == [200] and _sm().nodes == []
-        assert resp.status_code == 400 and "isn't on the Nodes page any more" in resp.get_json()["error"]
+        assert resp.status_code == 400 and "isn't in Settings, Helper machines any more" in resp.get_json()["error"]
         assert _sm().get("media_servers")[0]["markers"]["plex"]["agent"]["enabled"] is False
 
 
@@ -1396,7 +1396,7 @@ class TestBadAddresses:
         settings_file.write_text(json.dumps(saved))
         _sm().reload()
 
-        no_address = {"error": "nuc has no address. Enter it on the Nodes page."}
+        no_address = {"error": "nuc has no address. Enter it in Settings, Helper machines."}
         log = client.get(f"/api/nodes/{node_id}/log")
         assert (log.status_code, log.get_json()) == (400, no_address)
         access = client.post(f"/api/nodes/{node_id}/test-access", json={})

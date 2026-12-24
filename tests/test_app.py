@@ -543,7 +543,7 @@ class TestRequeueInterruptedOnStartup:
         text = "".join(warnings)
         assert (
             "Couldn't mark the Intro & Credits jobs left over from before the restart as failed (OSError: disk I/O "
-            "error). They stay pending until a later restart settles them or you cancel them on the dashboard" in text
+            "error). They stay pending until a later restart settles them or you cancel them in Activity" in text
         )
         assert "Could not resume jobs" not in text
 

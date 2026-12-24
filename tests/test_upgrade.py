@@ -3627,7 +3627,7 @@ class TestMigrateToV24:
 
     def test_a_switched_on_helper_stays_on_whatever_intro_and_credits_says(self, settings_manager):
         """Chapter thumbnails went through a switched-on helper with Intro & Credits off (5.1.0's own docs), so
-        its node stays on: off, chapters would be refused "turned off on the Nodes page" after the upgrade."""
+        its node stays on: off, chapters would be refused "turned off in Settings, Helper machines" after the upgrade."""
         from media_preview_generator.upgrade import _migrate_to_v24
 
         entry = _plex_entry("p1", "Home", self.HELPER)

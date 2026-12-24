@@ -1,7 +1,7 @@
 # Reprise: rules for anyone changing it (people and AI agents)
 
 Reprise finds intro and end-credits skips for the owner's Plex library and writes them to Plex.
-User docs: `README.md`. Design and the safety gate: `DESIGN.md`. API: `docs/reprise-api.md`.
+User docs: `README.md`. Interface, engine design and the safety gate: `DESIGN.md`. API: `docs/reprise-api.md`.
 Open improvements, in priority order: `BACKLOG.md`. Release history: `CHANGELOG.md`.
 
 ## Prime directive
@@ -50,3 +50,14 @@ Reprise is unsure, it says nothing and leaves Plex unchanged. Asking the owner a
 - Changes to Plex go only through Reprise's own publish paths, which make a backup first and can be undone. Never write
   to Plex's database directly.
 - Release only after both GitHub checks (CI and Container image) are green and the replay gate has passed.
+
+## The interface (`web/`)
+
+- What a screen may look like and say: the rules at the top of `DESIGN.md`. Four places, one bright button, no help texts.
+- Work on it without a server: `cd web && npm ci && npm run build && npm run mock`, then open the address it prints. `?as=trouble`,
+  `asks`, `empty`, `first`, `more` and others in `web/mock/server.mjs` show the other situations.
+- Before a push: `npm run check` (types), `npm run build`, `npm run layout` (every screen, size, theme and 200 % text; `node check/layout.mjs settings`
+  for a part), and `pytest -m e2e tests/e2e/test_interface.py`: a real browser on a real app, every option changed, reloaded and compared
+  with what the app reads. A new option on a listed page is covered by itself; a new page goes into `PAGES` there and into `web/check/screens.mjs`.
+- Pictures: `node check/pictures.mjs <folder> [part of a name] [theme]`. Made-up library only; no real titles, names or addresses in the repo.
+- Python side: `web/routes/pages.py` (addresses and redirects), `api_app.py`, `api_extras.py`, `reprise/screens.py`.

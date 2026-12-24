@@ -494,7 +494,7 @@ def _fail_unrevived_own_runner_jobs() -> None:
     except Exception as exc:
         logger.warning(
             "Couldn't mark the Intro & Credits jobs left over from before the restart as failed ({}: {}). They stay "
-            "pending until a later restart settles them or you cancel them on the dashboard; until then their "
+            "pending until a later restart settles them or you cancel them in Activity; until then their "
             "schedules skip every run (a leftover Check servers job blocks every Check servers run) and new webhook "
             "follow-ups for the same files can be folded into them instead of running",
             type(exc).__name__,
@@ -558,7 +558,7 @@ def _fail_unrevived_preview_jobs() -> None:
     except Exception as exc:
         logger.warning(
             "Couldn't mark the preview jobs left over from before the restart as failed ({}: {}). They stay pending "
-            "and the next resume will start them; cancel them on the dashboard if you don't want them to run",
+            "and the next resume will start them; cancel them in Activity if you don't want them to run",
             type(exc).__name__,
             exc,
         )

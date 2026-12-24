@@ -127,7 +127,7 @@ class SettingsManager:
         """Repair node records written into settings.json by hand that would otherwise misbehave, and save them.
 
         A record without an ``id``, or with one an earlier record has (a block copied by hand), gets an id of its own:
-        without one the record is never checked or listed on the Nodes page, and every save of the node list is
+        without one the record is never checked or listed in Settings, Helper machines, and every save of the node list is
         refused. The id is saved at once so it stays the same across restarts (worker group members and Plex servers
         point at it). A copy's recorded node id is dropped too: it was learnt at the record it was copied from, and
         is recorded again when the node answers.
@@ -187,17 +187,17 @@ class SettingsManager:
         if switched_off:
             logger.warning(
                 "The on/off switch of {} in settings.json isn't true or false, so it is turned off. To use it, turn it "
-                "back on from the Nodes page.",
+                "back on from Settings, Helper machines.",
                 ", ".join(switched_off),
             )
         if unaddressed:
             logger.warning(
-                "The address of {} in settings.json isn't text, so it is cleared. Enter it again on the Nodes page.",
+                "The address of {} in settings.json isn't text, so it is cleared. Enter it again in Settings, Helper machines.",
                 ", ".join(unaddressed),
             )
         if unkeyed:
             logger.warning(
-                "The key of {} in settings.json isn't text, so it is cleared. Enter it again on the Nodes page.",
+                "The key of {} in settings.json isn't text, so it is cleared. Enter it again in Settings, Helper machines.",
                 ", ".join(unkeyed),
             )
         if unmapped:

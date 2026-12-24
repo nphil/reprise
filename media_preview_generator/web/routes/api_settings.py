@@ -1465,7 +1465,7 @@ def skip_setup():
 
     Used by the "Skip setup — I'll add my server later" link on Step 1 of the
     setup wizard (Phase H8). Lets Emby/Jellyfin users bypass the Plex-first
-    flow and add their server from Settings, Servers and sources on the dashboard.
+    flow and add their server from Settings, Servers and sources in Activity.
     """
     from ..settings_manager import get_settings_manager
 

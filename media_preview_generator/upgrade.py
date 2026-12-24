@@ -107,7 +107,7 @@ def _v14_record_failure(sm) -> None:
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
     24: (
-        "Your Plex helper is now a Plex database node, on the new Nodes page, which holds its address and key. "
+        "Your Plex helper is now a Plex database node, in Settings, Helper machines, which holds its address and key. "
         "It works as before."
     ),
     23: "The Max concurrent jobs setting is gone — jobs now run as soon as a worker that handles them is free.",

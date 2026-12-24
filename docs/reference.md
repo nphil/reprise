@@ -4,6 +4,8 @@ heading: Configuration & API Reference
 description: Every Media Preview Generator setting, environment variable, path mapping and REST API endpoint, with defaults,
   request and response examples.
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 > **Reprise fork notice:** This is a preserved Media Preview Generator reference; its marker publication and API descriptions may not apply to Reprise. Plex publication is off by default and requires separate review, preparation and apply steps. Use the [Reprise README](../README.md) and [playback API guide](reprise-api.md) for current behavior.
 
@@ -1122,8 +1124,6 @@ webhooks keep working because they carry their own secret, and routes that need 
 **Account endpoints (browser session only).** A webhook secret in a header is **not** accepted on these:
 
 - `POST /api/account/password` with `{"current_password": "...", "new_password": "..."}` answers `200 {"success": true}` or `400 {"success": false, "error": "..."}`. 5 per minute. Other browsers are signed out; this one stays signed in.
-- `GET /api/account/onboarding` returns `{"state": "pending"}`, `"dismissed"` or `"completed"` (the first-run tour).
-- `POST /api/account/onboarding` with `{"state": "dismissed"}` or `{"state": "completed"}`.
 - `POST /api/webhook-secret/reveal` returns `{"secret": "..."}`.
 - `POST /api/webhook-secret/regenerate` returns `{"success": true, "secret": "...", "masked": "..."}`.
 
@@ -2121,7 +2121,6 @@ unless noted.
 | POST | `/api/auth/login` · `/api/auth/logout` | Session login/logout (cookie-based, for the browser: needs the page's CSRF token; scripts send the webhook secret instead). Body `{"username", "password", "remember"}`; see [Authentication](#authentication) |
 | POST | `/logout` | Sign this browser out (the nav's **Logout**, with the page's CSRF token). `GET /logout` only shows a "Sign out?" page |
 | POST | `/api/account/password` | Change the password: `{"current_password", "new_password"}`. Browser session only. 5 per minute |
-| GET · POST | `/api/account/onboarding` | Read or set the first-run tour state (`pending`, `dismissed`, `completed`). Browser session only |
 | POST | `/api/webhook-secret/reveal` | Return the full webhook secret `{secret}`. Browser session only |
 | POST | `/api/webhook-secret/regenerate` | Make a new webhook secret `{success, secret, masked}`. Browser session only |
 

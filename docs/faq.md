@@ -5,6 +5,8 @@ description: 'Answers to common Media Preview Generator questions: Plex, Emby an
   choice, speed, RAM use and skipped files.'
 faq_schema: true
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 > [Back to Docs](README.md)
 

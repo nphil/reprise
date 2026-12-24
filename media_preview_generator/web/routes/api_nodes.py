@@ -192,7 +192,9 @@ def _no_address(record: dict) -> tuple[Any, int] | None:
     """A 400 for a node saved with no address (written by hand), which can't be asked anything; None when it has one."""
     if record.get("url"):
         return None
-    return jsonify({"error": f"{record.get('name') or 'This node'} has no address. Enter it on the Nodes page."}), 400
+    return jsonify(
+        {"error": f"{record.get('name') or 'This node'} has no address. Enter it in Settings, Helper machines."}
+    ), 400
 
 
 def _same_address(url: str, record: dict) -> bool:

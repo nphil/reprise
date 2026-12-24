@@ -815,7 +815,7 @@ class NodeRefusal:
 
 
 NO_NODE_REFUSAL = NodeRefusal(
-    "This server has no Plex database node on the Nodes page. Choose one in Edit → Connection.",
+    "This server has no Plex database node in Settings, Helper machines. Choose one in Edit → Connection.",
     Capability.AGENT_UNAVAILABLE,
     AGENT_NO_NODE,
 )
@@ -858,7 +858,7 @@ def saved_server_node_id(server_id: str) -> str | None:
 def node_refusal(settings: Any, live_node_id: Callable[[], str | None] | None = None) -> NodeRefusal | None:
     """Why the server's Plex database node mustn't be used now, or None when it may.
 
-    A node turned off on the Nodes page gets nothing, and neither does one that reports a new id this app can't tie
+    A node turned off in Settings, Helper machines gets nothing, and neither does one that reports a new id this app can't tie
     to the server's Plex (a different machine given the same key and address would write the wrong Plex's database)
     until its key is typed again, nor one no check has heard give its id since this app started or since it last
     didn't answer (that work waits for the check). The node's record and the registry are read on every call, so a
@@ -890,7 +890,7 @@ def node_refusal(settings: Any, live_node_id: Callable[[], str | None] | None = 
     name = name or "This server's Plex database node"
     if not enabled:
         return NodeRefusal(
-            f"{name} is turned off on the Nodes page, so this app doesn't read or write this Plex server's database "
+            f"{name} is turned off in Settings, Helper machines, so this app doesn't read or write this Plex server's database "
             "through it. Turn it on there to continue.",
             Capability.AGENT_UNAVAILABLE,
             AGENT_DISABLED,
@@ -994,7 +994,7 @@ class AgentClient:
         Args:
             url: The agent's base address, e.g. ``http://plex-host.lan:9494``.
             token: The key both sides share. Never logged, never in an error message.
-            name: The node's name on the Nodes page, which messages call it by ("" names it by its address).
+            name: The node's name in Settings, Helper machines, which messages call it by ("" names it by its address).
             session: A ``requests.Session`` to use (tests pass their own).
             refusal: Asked before every request why nothing may be sent to this node now (``node_refusal``); a
                 refusal fails that request.
@@ -1404,7 +1404,7 @@ class RemotePlexDb(PlexDatabase):
         A node that stayed full is a busy database (``db_busy``), and one that didn't answer, or that is held until a
         check hears its id (``node_refusal``), is work that waits for it (``node_waits``). One this app refuses
         (``NodeRefusedError``: turned off, or a new id held until its key is typed again) is ``node_refused``. A job
-        reuses none of them for its next files: a check, or the user on the Nodes page, may lift it seconds later.
+        reuses none of them for its next files: a check, or the user in Settings, Helper machines, may lift it seconds later.
         """
         report = report_of_failure(exc, Capability.AGENT_UNAVAILABLE)
         if isinstance(exc, AgentUnreachableError):

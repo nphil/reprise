@@ -4,6 +4,8 @@ heading: Generate preview thumbnails as soon as Sonarr or Radarr imports a file
 description: Add a Sonarr or Radarr webhook for import and upgrade. Previews are made after a 60 s quiet period, with retries
   while the server indexes the file.
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 > [!IMPORTANT]
 > This is the inherited **preview-thumbnail** workflow, not native Reprise intro/credits analysis. Enabling these hooks can write Plex BIF thumbnails (or Emby/Jellyfin preview output); it does not enqueue native Reprise analysis. For review-only setup, save and test the connections but leave import/upgrade events off. Use Reprise Library to refresh and explicitly analyze episodes, or separately opt into a native Reprise analysis schedule. Plex preview generation needs write access to its `Media/localhost` cache subtree; API connections and native indexing do not need a Plex database mount.

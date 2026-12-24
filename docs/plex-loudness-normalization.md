@@ -4,6 +4,8 @@ heading: Plex loudness
 description: Instead of waiting on Plex's Generating loudness data task, measure audio loudness on this app's workers
   and store it in Plex for Normalize Loudness.
 ---
+> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+
 
 <nav class="task-links" aria-label="Plex loudness tasks">
   <a href="#turning-it-on"><strong>Turn it on</strong><span>Requirements, server switch and library selection</span></a>

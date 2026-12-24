@@ -117,7 +117,7 @@ def _sentences(*parts: str) -> str:
 
 # A node has no dashboard and its diagnostic bundle isn't shown anywhere; its console has the loader's lines at DEBUG.
 _NODE_VULKAN_HELP = (
-    "The dashboard's Nodes page says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
+    "Settings, Helper machines says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
     "this node's docker logs taken at LOG_LEVEL=DEBUG."
 )
 
@@ -842,7 +842,7 @@ def get_vulkan_debug_buffer() -> str:
     the default probe and the ``VK_DRIVER_FILES`` retry failed. Empty
     string when no diagnostic capture was needed. Consumed by the
     ``GET /api/system/vulkan/debug`` endpoint and the "Copy diagnostic
-    bundle" button on the dashboard/settings warning banner.
+    bundle" button in Activity/settings warning banner.
 
     Same auto-trigger behaviour as :func:`get_vulkan_env_overrides`:
     if the probe has not yet run, it runs synchronously first so the

@@ -35,7 +35,7 @@ config volume, and remove it and its volume when the proof is done. Real-library
   sample films that `mlab-plex`, `mlab-emby` and `mlab-jellyfin` have as a library. It is the only
   writable media in the lab, so Emby BIFs and Jellyfin trickplay can be written next to the videos.
 - **Real library** (`/data_16tb*`): always mounted `:ro`, used for Intro & Credits on real episodes.
-- **Docs-site screenshots:** `docs/design/site-redesign-lab/lab_setup.py` and `tests/e2e/snapshots/` drive
+- **Docs-site screenshots:** `docs/design/site-redesign-lab/lab_setup.py` drives
   `mlab-site-app` against the Open Films library.
 - The synthetic clips (`docs/design/intro-credits/evidence/lab/synth/`) and the lab scripts
   (`up.sh`, `app.sh`, `phase*`) were removed in #378. `mlab-app`, `mlab-app-remote` and

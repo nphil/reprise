@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A new interface.** Four places: Home, Library, Activity, Settings. Home says whether anything needs you. The old pages, help texts, tour and setup guide are gone, and old links lead to the right screen.
+- **Fix a wrong skip in a few taps.** Open the episode, drag, Save. It is saved and in Plex in one go, with Undo right after. Moving through the pictures no longer waits.
+- **A phone alert opens the question itself**, ready to answer.
+- **Undo one change or a whole day** in Activity.
+- **Settings you can read.** A name, a value, and every option does what it says. What nobody could judge is gone from the screens; your saved values still count.
+- **Preview pictures, loudness, scheduled scans, helper machines, Emby and Jellyfin** each have one place in Settings and show in Activity while they run.
+- **Fixed: a newly connected Plex started making preview pictures without being asked.**
+- **Fixed: a helper machine hid this machine's own number of files at once.**
+
 - **The old intro and credits finder no longer starts by itself.** Every new episode or film also started the older finder, whose results can no longer be sent to Plex, so it only used up the server. New files, scans and schedules no longer start it, jobs of it still waiting end at once with "Not run", and its daily "Check servers" run is gone. Reprise analyzes new files exactly as before. You can still start it by hand.
 - **Change a skip and it is in Plex, in one step.** A new way for the screens to set one episode's intro or credits, or say it has none, and send it in the same go, with one-tap undo.
 - **A change that cannot be sent right away is no longer forgotten.** If someone is watching or Plex is busy, Reprise keeps it and sends it by itself, before anything else it sends, even when automatic sending is off.
