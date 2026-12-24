@@ -31,6 +31,7 @@ from .models import (
     NothingToPublish,
     PlaybackIdentity,
     PublicationRefused,
+    chapter_says_story,
     scene_follows,
 )
 from .review import plex_projection
@@ -477,7 +478,7 @@ class ReprisePublisher:
                 "ORDER BY rating_key,media_id,part_id,audio_id,version_id",
                 (identity.plex_machine_identifier, *items),
             )
-        canonical, wanted, own, lengths, scene_ends = [], None, None, set(), set()
+        canonical, wanted, own, lengths, scene_ends, over_chapter = [], None, None, set(), set(), set()
         selected_found = False
         for item in media:
             parts = [p for p in snapshot["media_parts"] if p["media_item_id"] == item["id"] and _live(p)]
@@ -506,6 +507,9 @@ class ReprisePublisher:
             if result.freshness != "current" and not (unbacked or from_owner):
                 raise PublicationConflict(stale)
             scene_ends.update(r.end_ms for r in result.ranges if scene_follows(r) and r.review_status == "approved")
+            over_chapter.update(
+                (r.start_ms, r.end_ms) for r in result.ranges if chapter_says_story(r) and r.review_status == "approved"
+            )
             if version_id == media_version_id and result.result_revision != expected_revision:
                 raise PublicationConflict("The reviewed revision changed")
             audio = [
@@ -588,18 +592,23 @@ class ReprisePublisher:
         if actor == AUTO_ACTOR:
             self._check_automatic(own, self.store.get_media(media_version_id))
         self._check_credits(
-            own, self.store.get_media(media_version_id), owner_confirmed=actor != AUTO_ACTOR, scene_ends=scene_ends
+            own,
+            self.store.get_media(media_version_id),
+            owner_confirmed=actor != AUTO_ACTOR,
+            scene_ends=scene_ends,
+            over_chapter=over_chapter,
         )
         wanted = [(kind, start, min(lengths) if end is None else end) for kind, start, end in wanted]
         # Stable JSON shape avoids tuple/list differences after durable reload.
         return json.loads(_json(canonical)), wanted
 
     @staticmethod
-    def _check_credits(projection, version, owner_confirmed=False, scene_ends=()):
+    def _check_credits(projection, version, owner_confirmed=False, scene_ends=(), over_chapter=()):
         """Refuse a credits set that would leave the player not knowing what to do (see ``credits_rules``): the
         approval is taken back to the owner's list with the reason instead of reaching Plex. Only the credits that
         are being written are looked at: they replace every credits marker Plex holds for the episode. Credits that
-        end at one of ``scene_ends`` end where the owner said a scene follows."""
+        end at one of ``scene_ends`` end where the owner said a scene follows; credits inside one of the
+        ``over_chapter`` spans are ones the owner set knowing the chapters call part of them story."""
         spans = [(start, end) for kind, start, end in projection or () if kind == "credits"]
         if not spans or version is None:
             return
@@ -613,6 +622,7 @@ class ReprisePublisher:
             marks,
             owner_confirmed=owner_confirmed,
             scene_follows=max(end for _, end in spans) in scene_ends,
+            chapter_says_story=all(any(a <= start and end <= b for a, b in over_chapter) for start, end in spans),
         )
         if found:
             raise PublicationRefused(" ".join(p.sentence for p in found))

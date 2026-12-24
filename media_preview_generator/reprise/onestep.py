@@ -31,7 +31,7 @@ from .approvals import (
     _send_one,
     decide,
 )
-from .models import AUTO_ACTOR, ReviewRefused, is_owner_span, scene_follows
+from .models import AUTO_ACTOR, ReviewRefused, chapter_says_story, is_owner_span, scene_follows
 from .policy import final_credits_end, span_limit
 from .report import TOLERANCE_MS
 from .store import SUGGESTION_ACKNOWLEDGMENT, RevisionConflict
@@ -77,13 +77,19 @@ def _check(service, version_id, kind, expected_revision):
     return version
 
 
+def _said_span(r):
+    """``[start, end, a scene follows]`` of an owner span, and a fourth ``True`` when it was set over what the chapters
+    call story (absent otherwise, as in the changes kept before that word existed)."""
+    return [r.start_ms, r.end_ms, scene_follows(r), *([True] if chapter_says_story(r) else [])]
+
+
 def _answer(service, version_id, kind):
     """What the owner's answer for ``kind`` of this file is now: their exact skips, the other skips approved, and
     their "no skip here"."""
     stored = service.store.get_result(version_id)
     ranges = [r for r in (stored.ranges if stored else ()) if r.kind == kind and r.review_status == "approved"]
     return {
-        "spans": sorted([r.start_ms, r.end_ms, scene_follows(r)] for r in ranges if is_owner_span(r)),
+        "spans": sorted(_said_span(r) for r in ranges if is_owner_span(r)),
         "approved": [r.id for r in ranges if r.action == "skip" and not is_owner_span(r)],
         "no_skip": service.store.no_skip([version_id]).get(version_id, {}).get(kind),
     }
@@ -106,7 +112,7 @@ def _restore(service, kind, before):
         for r in stored.ranges:
             if r.kind != kind or r.action != "skip":
                 continue
-            span = (r.start_ms, r.end_ms, scene_follows(r))
+            span = tuple(_said_span(r))
             if is_owner_span(r):
                 if r.review_status == "approved":
                     if span in wanted:
@@ -292,21 +298,27 @@ def _response(service, change, state, why):
 # ── the three requests ───────────────────────────────────────────────────────────────────────────────────────────
 
 
-def set_skip(service, version_id, kind, start_ms, end_ms, *, scene_follows=False, expected_revision=None):
+def set_skip(
+    service,
+    version_id,
+    kind,
+    start_ms,
+    end_ms,
+    *,
+    scene_follows=False,
+    chapter_says_story=False,
+    expected_revision=None,
+):
     """Set the owner's own skip for this episode, on every copy of it, and send it."""
     version = _check(service, version_id, kind, expected_revision)
     if type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms <= version.duration_ms:
         raise Refused(400, "invalid", "Say where the skip starts and ends, inside the episode.")
     said = bool(scene_follows) and kind == "credits"
+    over = bool(chapter_says_story) and kind == "credits"
     if limit := span_limit(kind, start_ms, end_ms, version.duration_ms, owner=True):
         raise Refused(422, "refused", limit[0].upper() + limit[1:] + ".")
-    if kind == "credits" and not said and _needs_scene(version, end_ms):
-        raise Refused(
-            422,
-            "near_end",
-            "These credits stop just before the end. Does a scene follow them?",
-            ask="scene_follows",
-        )
+    if kind == "credits":
+        _ask(version, start_ms, end_ms, said, over)
     copies = [version_id, *service.store.other_copies(version_id)]
     before = {v: _answer(service, v, kind) for v in copies}
     mark = service.publisher.journal_mark() if service.publisher else 0
@@ -320,6 +332,7 @@ def set_skip(service, version_id, kind, start_ms, end_ms, *, scene_follows=False
             start_ms=start_ms,
             end_ms=end_ms,
             scene_follows=said,
+            chapter_says_story=over,
         )
     except RevisionConflict as exc:
         raise _changed() from exc
@@ -329,16 +342,33 @@ def set_skip(service, version_id, kind, start_ms, end_ms, *, scene_follows=False
     return _response(service, change, *_push(service, change))
 
 
-def _needs_scene(version, end_ms):
-    """Whether credits ending here stop short of the end by so little that only a scene after them explains it."""
-    if credits_rules.stops_short(end_ms, version.duration_ms) is False:
-        return False
+def _ask(version, start_ms, end_ms, said_scene_follows, said_over_chapter):
+    """Ask for the owner's word where only that can tell these credits are right: a scene that follows credits stopping
+    just short of the end, and story the file's chapters put inside them. One question per answer, so a skip that needs
+    both words is asked twice."""
     from ..gpu.ffmpeg_capabilities import ffmpeg_binary
     from .media import paired_ffprobe
 
     marks = chapters.read(paired_ffprobe(ffmpeg_binary()), version.canonical_path)
-    end = final_credits_end("credits", end_ms, version.duration_ms, True, marks)
-    return end < version.duration_ms and credits_rules.stops_short(end, version.duration_ms, marks)
+    end = final_credits_end("credits", end_ms, version.duration_ms, not said_scene_follows, marks)
+    if (
+        not said_scene_follows
+        and end < version.duration_ms
+        and credits_rules.stops_short(end, version.duration_ms, marks)
+    ):
+        raise Refused(
+            422,
+            "near_end",
+            "These credits stop just before the end. Does a scene follow them?",
+            ask="scene_follows",
+        )
+    if not said_over_chapter and credits_rules.skips_story(start_ms, end, version.duration_ms, marks):
+        raise Refused(
+            422,
+            "chapter_story",
+            "The file's chapters call part of this story: skip it anyway?",
+            ask="chapter_says_story",
+        )
 
 
 def remove_skip(service, version_id, kind, *, expected_revision=None):

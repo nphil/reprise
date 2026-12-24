@@ -42,6 +42,7 @@ def problems(
     *,
     owner_confirmed: bool = False,
     scene_follows: bool = False,
+    chapter_says_story: bool = False,
 ) -> list[Problem]:
     """The reasons this set of credits spans (``(start_ms, end_ms)`` each, as Plex would hold them) would leave a player
     in an ambiguous state, in plain words; empty when it is fine. ``marks`` are the file's chapters (empty when it has
@@ -49,7 +50,9 @@ def problems(
     approved these very spans. Then a credits stretch that stops short of the end of a file *without chapters* is let
     through (a few files really end on a closing shot over which nothing skips by itself, and nothing in the file says
     so); an automatic send never gets this. ``scene_follows``: the owner said a scene comes after these credits, so
-    stopping short of the end is what they meant, chapters or not; every other rule still holds."""
+    stopping short of the end is what they meant, chapters or not; every other rule still holds.
+    ``chapter_says_story``: the owner set these credits knowing the chapters call part of them story, so the chapter
+    titles do not refuse them; every other rule still holds."""
     ordered = sorted(spans)
     joined: list[list[int]] = []
     for start, end in ordered:  # pieces that touch exactly are one marker
@@ -87,7 +90,7 @@ def problems(
                     "with no story after them, so nothing would skip them by itself. They must run to the end.",
                 )
             )
-        if any(min(end, b) - max(start, a) > STORY_OVERLAP_MS for a, b in story):
+        if not chapter_says_story and _covers(start, end, story):
             found.append(
                 Problem(
                     OVER_STORY,
@@ -96,6 +99,17 @@ def problems(
                 )
             )
     return found
+
+
+def _covers(start_ms: int, end_ms: int, story: Sequence[tuple[int, int]]) -> bool:
+    return any(min(end_ms, b) - max(start_ms, a) > STORY_OVERLAP_MS for a, b in story)
+
+
+def skips_story(start_ms: int, end_ms: int, duration_ms: int, marks: Sequence[tuple[str, int, int]]) -> bool:
+    """Whether the owner's own credits skip would cover what the file's chapters call story: their own skip that does
+    needs their word that they mean it."""
+    story = chapters.story_after(marks, duration_ms, numbered_is_story=False) if marks else []
+    return _covers(start_ms, end_ms, story)
 
 
 def _stops_short(end_ms: int, duration_ms: int, story: Sequence[tuple[int, int]]) -> bool:
