@@ -933,7 +933,7 @@ def _build_multi_server_registry():
     except Exception as exc:
         logger.warning(
             "Could not read media_servers when running multi-server scan ({}: {}). "
-            "Open Settings, Plex and sources and verify at least one enabled server is configured.",
+            "Open Settings, Servers and sources and verify at least one enabled server is configured.",
             type(exc).__name__,
             exc,
         )
@@ -943,7 +943,7 @@ def _build_multi_server_registry():
     except Exception as exc:
         logger.warning(
             "Could not build the media-server registry for multi-server scan ({}: {}). "
-            "Open Settings, Plex and sources and verify each server has valid auth and a reachable URL.",
+            "Open Settings, Servers and sources and verify each server has valid auth and a reachable URL.",
             type(exc).__name__,
             exc,
         )
@@ -1519,7 +1519,7 @@ def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int) -
         logger.warning(
             "All {} item(s) finished with the file not found locally — no previews were generated this run. "
             "This almost always means your path mappings are wrong: Plex reports the file at one path, but this "
-            "app can't see it at that path. Open Settings, Plex and sources, Folders and add a row that translates Plex's "
+            "app can't see it at that path. Open Settings, Servers and sources, Folders and add a row that translates Plex's "
             "path to the local path this app sees. The Plex server itself is fine — only file access is broken.",
             not_found,
         )
@@ -1649,7 +1649,7 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
                 hints[upath] = (
                     f"Path mapping '{webhook_pfx}' → '{server_pfx}' is configured on a different "
                     "server but the owning server is missing it — add the mapping there too in "
-                    "Settings, Plex and sources, Folders"
+                    "Settings, Servers and sources, Folders"
                 )
             else:
                 hints[upath] = (
@@ -1678,7 +1678,7 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
                 f"Webhook sent '{upath_norm}' but no configured library matches it. "
                 f"If this came from Sonarr/Radarr/Tdarr, they see your media at a different path "
                 f"than {owner_name} reports (e.g. '{example_loc}'). Add '{webhook_root}' and the folder Reprise "
-                "reads it from in Settings, Plex and sources, Folders."
+                "reads it from in Settings, Servers and sources, Folders."
             )
 
     return hints

@@ -359,7 +359,7 @@ class TestOldTokenBecomesTheWebhookSecret:
 
         assert webhook(app.test_client(), "whatever-the-sender-has").status_code == 401
         remade = _settings_file(tmp_path)["webhook_secret"]
-        assert len(remade) >= 32, "so the owner can copy it from Settings, Plex and sources"
+        assert len(remade) >= 32, "so the owner can copy it from Settings, Servers and sources"
         assert webhook(app.test_client(), remade).status_code == 200
 
     def test_scripts_keep_using_it_as_the_api_header(self, app, tmp_path):

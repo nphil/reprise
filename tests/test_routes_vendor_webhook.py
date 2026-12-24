@@ -138,7 +138,7 @@ class TestVendorWebhookInfo:
             "Plugin steps MUST instruct the user to add the X-Auth-Token header"
         )
         assert any(
-            "[YOUR WEBHOOK SECRET]" in step and "Settings, Plex and sources, Sources" in step
+            "[YOUR WEBHOOK SECRET]" in step and "Settings, Servers and sources, Sources" in step
             for step in data["plugin"]["config_steps"]
         ), "Plugin steps must name the webhook secret and where to copy it from in Reprise"
         assert not any("Automation → Triggers" in step for step in data["plugin"]["config_steps"])

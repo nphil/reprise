@@ -36,7 +36,7 @@ function build() {
   return episodes;
 }
 /** What `?as=` or `start({as})` can make of it. */
-const SITUATIONS = ['well', 'asks', 'trouble', 'empty', 'unconnected', 'first', 'account', 'signin', 'down'];
+const SITUATIONS = ['well', 'asks', 'trouble', 'empty', 'unconnected', 'first', 'account', 'signin', 'down', 'more'];
 
 export function start({ port = 0, address = '127.0.0.1' } = {}) {
   const episodes = build();
@@ -59,6 +59,43 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
   let paused = false;
   const undos = new Map();
   const settings = { send: 'auto', whole: true, online: true, introdb_key: false, vision: { enabled: true, base_url: 'http://192.168.1.20:8080/v1', model: 'small-vision' }, plex: { id: 'pretend', name: 'Living room', url: 'http://192.168.1.10:32400', verify_ssl: true, libraries: [{ id: '1', name: 'Shows', on: true }, { id: '2', name: 'Films', on: true }, { id: '3', name: 'Home videos', on: false }], folders: [{ plex: '/tv', here: '/media/tv' }, { plex: '/movies', here: '/media/movies' }] }, watching: 'transcodes', gpu: true, alerts: true, phone: { enabled: true, quiet_from: '22:00', quiet_until: '08:00' } };
+  const rows = (...names) => names.map((name, i) => ({ id: String(i + 1), name, on: true }));
+  /** The five things beside skips: nothing on, or with `?as=more` some of everything. */
+  const beside = (all) => ({
+    previews: { servers: [{ id: 'pretend', name: 'Living room', on: all }, ...(all ? [{ id: 'jf', name: 'Attic', on: true }] : [])], chapters: false, every: 10, quality: 4, hdr: 'hable' },
+    loudness: { on: all, libraries: rows('Shows', 'Films') },
+    scans: all ? [{ id: 's1', on: true, previews: true, loudness: false, new_only: false, time: '02:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], own: null, stop: '07:00', next: null }] : [],
+    helpers: all ? [{ id: 'h1', name: 'Basement', url: 'http://192.168.1.30:8787', on: true, state: 'ready', reason: '', works: true, files: 2, folders: [{ app_prefix: '/media/tv', node_prefix: 'D:\\Shows' }], writes: false, writing: false }, { id: 'h2', name: 'Study', url: 'http://192.168.1.31:8787', on: true, state: 'offline', reason: 'Nothing answers at that address.', works: true, files: 1, folders: [], writes: true, writing: true }] : [],
+    others: all ? [{ id: 'jf', type: 'jellyfin', name: 'Attic', url: 'https://jellyfin.example', on: true, verify_ssl: true, libraries: rows('Shows', 'Films'), folders: [] }] : [],
+  });
+  let extras = beside(false);
+  let besides = [];
+  let wrong = 2;
+  const turn = (list, change) => list.forEach((r) => change && r.id in change && (r.on = change[r.id]));
+  function changeExtras(method, path, b) {
+    const [, part, id] = path.split('/');
+    if (!part) {
+      const { servers, ...p } = b.previews ?? {};
+      const { libraries, ...l } = b.loudness ?? {};
+      turn(extras.previews.servers, servers);
+      turn(extras.loudness.libraries, libraries);
+      Object.assign(extras.previews, p);
+      Object.assign(extras.loudness, l);
+    } else if (part === 'make') besides = [{ id: 'b1', name: b.what === 'loudness' ? 'Loudness' : 'Preview pictures', about: '', state: 'working', share: 0.2 }];
+    else {
+      const list = part === 'servers' ? 'others' : part;
+      if (method === 'DELETE') extras[list] = extras[list].filter((r) => r.id !== id);
+      else if (method === 'PATCH') {
+        const row = extras[list].find((r) => r.id === id);
+        const { libraries, ...rest } = b;
+        if (libraries) turn(row.libraries, libraries);
+        Object.assign(row, rest);
+      } else if (part === 'scans') extras.scans.push({ ...beside(true).scans[0], id: `s${Date.now()}`, stop: '', ...b });
+      else if (part === 'helpers') extras.helpers.push({ ...beside(true).helpers[0], id: `h${Date.now()}`, name: 'Workshop', files: 1 });
+      else extras.others.push({ ...beside(true).others[0], id: `o${Date.now()}`, type: b.type, name: 'Den', url: b.url });
+    }
+    return extras;
+  }
   let quiet = { enabled: true, windows: [{ start: '18:00', end: '23:30', days: ['mon', 'tue', 'wed', 'thu', 'fri'] }, { start: '10:00', end: '23:30', days: ['sat', 'sun'] }] };
   const expert = { workers: 1, gpu_memory: 2048, gpu_memory_range: [256, 16384], gpu_name: 'Intel graphics', log_level: 'INFO', plex_folder: '/plex' };
   const abilities = [['story', 'Story after the credits', 'On: 121 checked, 121 agreed, 0 wrong since it turned on.', true], ['exact', "Exact version of Plex's skip", 'Watching only: 12 checked, 12 agreed, 0 wrong (12/30 needed).', false]].map(([name, title, text, on]) => ({ name, title, text, on }));
@@ -94,7 +131,8 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       const season = q.has('season') ? Number(q.get('season')) : 1;
       return { id: all[0].show_id, name: all[0].show, poster: all[0].poster, first: first.has(all[0].show), season, seasons: numbers.map((number) => ({ number, questions: all.filter((e) => e.season === number).reduce((n, e) => n + open(e).length, 0) })), episodes: all.filter((e) => e.season === season).map((e) => ({ ...e, questions: open(e).length })) };
     },
-    '/api/app/activity': () => ({ now: paused ? { held: 'you', until: null, episode: null, share: null, waiting: 212 } : as === 'empty' ? { held: null, until: null, episode: null, share: null, waiting: 0 } : { held: null, until: null, episode: at('copper-valley', 1, 2), share: 0.42, waiting: 212 }, problems, done: as === 'empty' ? [] : done }),
+    '/api/app/activity': () => ({ now: paused ? { held: 'you', until: null, episode: null, share: null, waiting: 212, besides } : as === 'empty' ? { held: null, until: null, episode: null, share: null, waiting: 0, besides } : { held: null, until: null, episode: at('copper-valley', 1, 2), share: 0.42, waiting: 212, besides }, problems, done: as === 'empty' ? [] : done }),
+    '/api/app/extras': () => extras,
     '/api/app/settings': () => (as === 'unconnected' ? { ...settings, plex: null } : settings),
     '/api/app/settings/expert': () => ({ ...expert, abilities, jobs: ['Whole library', 'New files', 'Harbour Lights'].map((name, i) => ({ id: `j${i}`, name, status: i === 1 ? 'failed' : 'completed', at: new Date(Date.now() - (i + 1) * 5400000).toISOString(), files: 12 * i, error: i === 1 ? 'Plex did not answer' : null })) }),
     '/api/quiet-hours': () => quiet,
@@ -162,6 +200,8 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       if (!extname(path) && SITUATIONS.includes(u.searchParams.get('as'))) {
         as = u.searchParams.get('as');
         paused = false;
+        extras = beside(as === 'more');
+        besides = as === 'more' ? [{ id: 'b1', name: 'Preview pictures', about: 'Shows', state: 'working', share: 0.31 }, { id: 'b2', name: 'Loudness', about: 'Films', state: 'waiting', share: null }] : [];
         problems = as === 'trouble' ? [PROBLEM, { id: 'plex', title: 'Plex does not answer', text: 'Nothing goes to Plex until it does. What you save is kept.', do: null, episode: null }] : [];
       }
       const name = extname(path) ? path : 'index.html';
@@ -175,12 +215,27 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     if (req.method !== 'GET') {
       await new Promise((r) => setTimeout(r, 120));
       const body = text ? JSON.parse(text) : {};
+      if (path.startsWith('/api/app/extras')) return json(changeExtras(req.method, path.slice('/api/app/extras'.length), body));
+      if (path.startsWith('/api/jobs/')) {
+        const [, , , id, what] = path.split('/');
+        besides = what === 'cancel' ? besides.filter((x) => x.id !== id) : besides.map((x) => (x.id === id ? { ...x, state: what === 'pause' ? 'paused' : 'working' } : x));
+        return json({});
+      }
+      if (path.startsWith('/api/nodes/')) {
+        const h = extras.helpers.find((n) => path.endsWith(n.id));
+        if ('enabled' in body) Object.assign(h, { on: body.enabled, state: body.enabled ? 'ready' : 'disabled' });
+        if (body.path_mappings) h.folders = body.path_mappings;
+        return json({});
+      }
+      if (path.endsWith('/health-check/apply') || path.endsWith('/run')) return json(((wrong = 0), {}));
+      if (req.method === 'DELETE' && path.startsWith('/api/servers/')) return json(((extras.others = extras.others.filter((o) => !path.endsWith(o.id))), {}));
       if (path.startsWith('/api/app/episode')) return json(null);
       if (req.method === 'DELETE' && path.startsWith('/api/reprise/clients/')) { keys = keys.filter((k) => !path.endsWith(k.id)); return json({}); }
       if (req.method === 'DELETE' && path === '/api/webhooks/history') { messages = []; return json({}); }
       return json(change[path] ? change[path](body) : path.endsWith('/refresh-libraries') || path === '/api/account/password' || path === '/api/auth/logout' || path === '/api/settings/backups/restore' || path === '/api/app/plex/renew' || path === '/api/app/leave/undo' ? {} : null);
     }
     if (get[path]) return json(get[path](u.searchParams));
+    if (path.endsWith('/health-check')) return json({ fixable_count: wrong });
     if (path.startsWith('/api/plex/auth/pin/')) return json({ authenticated: true });
     const [, id = '', what = ''] = path.match(/^\/api\/(?:app\/(?:episode|edge)|reprise\/media)\/([^/]+)\/?(.*)$/) ?? [];
     const e = episodes.get(id);

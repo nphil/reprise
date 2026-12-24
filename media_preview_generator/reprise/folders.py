@@ -109,12 +109,12 @@ def folder_sentence(folder: dict[str, Any]) -> str:
         return (
             f"{where}: Plex calls this folder {plex_path}. Reprise looks for the same path and finds nothing there. "
             f"Share it with Reprise at {plex_path}, read-only, or add a path mapping to where you did share it "
-            "in Settings, Plex and sources, Folders."
+            "in Settings, Servers and sources, Folders."
         )
     if folder["mount_issue"] is None:
         return (
             f"{where}: Reprise looks for {plex_path} at {local}. {mount} is shared, but that folder isn't inside it. "
-            "Check the folder name and the path mapping in Settings, Plex and sources, Folders."
+            "Check the folder name and the path mapping in Settings, Servers and sources, Folders."
         )
     return (
         f"{where}: Plex calls this folder {plex_path}. Reprise looks for it at {local} and finds nothing there. "

@@ -1631,7 +1631,7 @@ class TestBudgetExhaustedJobWarning:
         for p in (media, *others):
             _run(ctx, p, {})
         assert pipeline.budget_exhausted_warnings(ctx) == [
-            f"{detail}: 3 files were checked without it. Check the TheIntroDB API key in Settings, Plex and sources, Sources."
+            f"{detail}: 3 files were checked without it. Check the TheIntroDB API key in Settings, Servers and sources, Sources."
         ]
 
     @pytest.mark.parametrize(
@@ -1780,7 +1780,7 @@ class TestRealTheIntroDbRefusals:
         for path in (media, other):
             _run(ctx, path, {})
         assert pipeline.budget_exhausted_warnings(ctx) == [
-            f"{detail}: 2 files were checked without it. Check the TheIntroDB API key in Settings, Plex and sources, Sources."
+            f"{detail}: 2 files were checked without it. Check the TheIntroDB API key in Settings, Servers and sources, Sources."
         ]
 
 

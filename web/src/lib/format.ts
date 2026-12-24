@@ -46,3 +46,5 @@ export function asking(q: Pick<Question, 'kind' | 'asks'>): string {
   if (q.asks === 'change') return `Is this ${q.kind === 'intro' ? 'intro' : 'credits skip'} better?`;
   return q.kind === 'intro' ? 'Is this the intro?' : 'Are these the credits?';
 }
+
+export const DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']] as const;

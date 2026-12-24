@@ -404,7 +404,7 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
         f"<ul class='mb-1'>{rows}</ul>"
         "<p class='mb-0 small text-muted'>This usually means the volume isn’t mounted (stale "
         "bind-mount / unmounted network share). Recreate the container after the share is mounted, "
-        "or use slave bind-mount propagation, then re-check Settings, Plex and sources.</p>"
+        "or use slave bind-mount propagation, then re-check Settings, Servers and sources.</p>"
     )
     return {
         "id": MEDIA_MOUNT_UNHEALTHY_ID,

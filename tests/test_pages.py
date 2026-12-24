@@ -87,6 +87,8 @@ class TestAddresses:
             ("/logs", "/settings/expert?part=log"),
             ("/webhook-activity", "/settings/expert?part=messages"),
             ("/automation", "/settings/plex?part=sources"),
+            ("/schedules", "/settings/scans"),
+            ("/nodes", "/settings/helpers"),
             ("/login", "/"),
             ("/welcome", "/"),
         ],

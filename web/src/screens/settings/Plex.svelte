@@ -1,17 +1,19 @@
 <script lang="ts">
   import { post } from '../../lib/api';
   import { route } from '../../lib/router.svelte';
-  import type { Settings } from '../../lib/types';
+  import type { Extras, Settings, Tell } from '../../lib/types';
   import { task } from '../../lib/use.svelte';
   import Connect from '../../ui/Connect.svelte';
   import Copy from '../../ui/Copy.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
   import Layer from '../../ui/Layer.svelte';
+  import Pairs from '../../ui/Pairs.svelte';
   import Parts from '../../ui/Parts.svelte';
   import Switch from '../../ui/Switch.svelte';
+  import Others from './Others.svelte';
 
-  let { s, put, again }: { s: Settings; put: (change: Record<string, unknown>) => Promise<void>; again: () => void } = $props();
+  let { s, put, again, x, tell, fresh }: { s: Settings; put: (change: Record<string, unknown>) => Promise<void>; again: () => void; x: Extras | null; tell: Tell; fresh: () => void } = $props();
   const plex = $derived(s.plex);
   const part = $derived(new URLSearchParams(route.search).get('part') ?? 'plex');
   const work = task();
@@ -22,30 +24,17 @@
   const reveal = () => work.run('secret', async () => void (secret = (await post<{ secret: string }>('/api/webhook-secret/reveal')).secret));
   const renew = () => work.run('secret', async () => void (secret = (await post<{ secret: string }>('/api/webhook-secret/regenerate')).secret));
   const look = () => work.run('look', async () => (await post(`/api/servers/${plex!.id}/refresh-libraries`), again()));
-
-  // A folder pair he is still typing stays here until both sides are filled in.
-  let extra = $state<{ plex: string; here: string } | null>(null);
-  const pairs = $derived([...(plex?.folders ?? []), ...(extra ? [extra] : [])]);
-  async function folder(i: number, change: Partial<{ plex: string; here: string }>) {
-    const next = pairs.map((p, j) => (j === i ? { ...p, ...change } : { ...p }));
-    if (!next[i]!.plex || !next[i]!.here) return void (extra = next[i]!);
-    await put({ plex: { folders: next } });
-    if (i >= (plex?.folders.length ?? 0) - 1) extra = null;
-  }
-  const drop = (i: number) => (i >= plex!.folders.length ? void (extra = null) : void work.run(`drop${i}`, () => put({ plex: { folders: plex!.folders.filter((_, j) => j !== i) } })));
 </script>
 
 {#if !plex}
   <Connect done={(list) => ((missing = list), again())} />
 {:else}
-  <Parts parts={[['plex', 'Plex'], ['folders', 'Folders'], ['sources', 'Sources']]} open={part} />
+  <Parts parts={[['plex', 'Plex'], ['folders', 'Folders'], ['sources', 'Sources'], ['others', 'More servers']]} open={part} />
   {#each missing as line (line)}<p class="bad"><Icon name="folder" />{line}</p>{/each}
   {#if part === 'folders'}
-    {#each pairs as p, i (i)}
-      <div class="pairs"><Field label="In Plex" value={p.plex} placeholder="/tv" set={(v) => folder(i, { plex: v })} /><Field label="Here" value={p.here} placeholder="/media/tv" set={(v) => folder(i, { here: v })} />
-        <button class="icon" type="button" aria-label="Remove {p.plex || 'this folder'}" disabled={!!work.busy} onclick={() => drop(i)}><Icon name="trash-2" /></button></div>
-    {:else}<p class="empty">Plex and Reprise see the same folders.</p>{/each}
-    {#if !extra}<button class="btn" type="button" onclick={() => (extra = { plex: '', here: '' })}><Icon name="plus" />Add a folder</button>{/if}
+    <Pairs list={plex.folders} there="In Plex" hints={['/tv', '/media/tv']} none="Plex and Reprise see the same folders." save={(folders) => put({ plex: { folders } })} />
+  {:else if part === 'others'}
+    {#if x}<Others {x} {tell} again={fresh} />{/if}
   {:else if part === 'sources'}
     <h3>Online</h3>
     <Switch label="Look up times online" on={s.online} set={(online) => put({ online })} />

@@ -143,7 +143,7 @@ def _disabled_response(target: dict, *, include_readiness_envelope: bool = False
     frontend's pre-gate still gets a non-blank panel.
     """
     name = str(target.get("name") or "").strip() or "This server"
-    msg = f"{name} is disabled. Re-enable it on Settings, Plex and sources to run checks."
+    msg = f"{name} is disabled. Re-enable it on Settings, Servers and sources to run checks."
     body: dict[str, Any] = {
         "ok": False,
         "disabled": True,
@@ -207,7 +207,7 @@ def _probe_for_identity(entry: dict) -> str | None:
         logger.info(
             "Could not auto-discover the server identity for {} — connection probe failed ({}: {}). "
             "Webhooks for this server will rely on the vendor-type fallback. "
-            "Verify the URL + credentials in Settings, Plex and sources if this matters for your setup.",
+            "Verify the URL + credentials in Settings, Servers and sources if this matters for your setup.",
             cfg.name or cfg.id,
             type(exc).__name__,
             exc,
@@ -604,7 +604,7 @@ def list_servers() -> Any:
 
     Returns the persisted ``media_servers`` array verbatim except that
     auth credentials are masked. The UI uses this to render the per-server
-    cards on Settings, Plex and sources; the legacy Settings page still reads the
+    cards on Settings, Servers and sources; the legacy Settings page still reads the
     flat ``plex_*`` keys derived from ``media_servers[0]`` for back-compat.
     """
     settings = get_settings_manager()
@@ -613,7 +613,7 @@ def list_servers() -> Any:
         logger.warning(
             "The 'media_servers' entry in settings.json isn't in the expected format "
             "(should be a list of servers, found a single value of type {!r}). "
-            "Treating it as empty — your previously-added servers will not appear on Settings, Plex and sources "
+            "Treating it as empty — your previously-added servers will not appear on Settings, Servers and sources "
             "until the setting is fixed. Easiest fix: re-add the servers via the UI; "
             "advanced fix: edit settings.json so 'media_servers' is a JSON array and restart the app.",
             type(raw_servers).__name__,
@@ -630,7 +630,7 @@ def list_servers() -> Any:
             logger.warning(
                 "Hiding one configured media server because its type isn't recognised ({}). "
                 "Other configured servers still appear normally. "
-                "Open Settings, Plex and sources and either correct the type "
+                "Open Settings, Servers and sources and either correct the type "
                 "(must be one of: plex, emby, jellyfin) or delete the entry.",
                 exc,
             )
@@ -749,7 +749,7 @@ def refresh_server_libraries(server_id: str):
         logger.warning(
             "Refresh Libraries: could not build a client for media server {!r} ({}: {}). "
             "Other servers still refresh normally. "
-            "Verify the URL, type, and credentials in Settings, Plex and sources; "
+            "Verify the URL, type, and credentials in Settings, Servers and sources; "
             "use 'Test Connection' there to confirm the server is reachable.",
             target_cfg.name or server_id,
             type(exc).__name__,
@@ -765,9 +765,9 @@ def refresh_server_libraries(server_id: str):
         logger.warning(
             "Refresh Libraries: media server {!r} returned an error when asked for its library list "
             "({}: {}). The cached library list isn't being updated this time — the existing list "
-            "stays in place, so jobs and Settings, Plex and sources keep working. "
+            "stays in place, so jobs and Settings, Servers and sources keep working. "
             "Verify the server is reachable and credentials haven't expired; "
-            "use 'Test Connection' under Settings, Plex and sources to confirm.",
+            "use 'Test Connection' under Settings, Servers and sources to confirm.",
             target_cfg.name or server_id,
             type(exc).__name__,
             exc,

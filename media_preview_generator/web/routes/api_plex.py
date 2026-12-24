@@ -332,7 +332,7 @@ def test_plex_connection():
         logger.error(
             "Plex connection test: SSL certificate verification failed for {} ({}: {}). "
             "If you're using a self-signed certificate or an internal CA, uncheck 'Verify SSL' "
-            "in Settings, Plex and sources; otherwise check that Plex's certificate is valid and trusted.",
+            "in Settings, Servers and sources; otherwise check that Plex's certificate is valid and trusted.",
             plex_url,
             type(e).__name__,
             e,

@@ -477,7 +477,7 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
         else:
             logger.warning(
                 "Media mount {!r} does not exist inside this container — check the volume mount "
-                "and the path mapping under Settings, Plex and sources.",
+                "and the path mapping under Settings, Servers and sources.",
                 issue["path"],
             )
     return issues

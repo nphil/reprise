@@ -1719,7 +1719,7 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
         files were checked without it. It resets at 00:00 UTC; run Find markers again manually or with a schedule
         after that (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
-        (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in Settings, Plex and sources, Sources."
+        (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in Settings, Servers and sources, Sources."
     """
     with ctx._budget_lock:
         exhausted = dict(ctx._budget_exhausted)
@@ -1739,7 +1739,7 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
         label = _ONLINE_LABELS[source]
         warnings.append(
             f"{detail}: {_files_were(count)} checked without it. Check the {label} API key in "
-            "Settings, Plex and sources, Sources."
+            "Settings, Servers and sources, Sources."
         )
     return warnings
 
@@ -2392,7 +2392,7 @@ def _consent_problem(ctx: PipelineContext, cfg: ServerConfig, path: str) -> str 
     if live is None:
         return "This server was removed"
     if not live.enabled:
-        return "This server is turned off in Settings, Plex and sources"
+        return "This server is turned off in Settings, Servers and sources"
     if not load_server(live.markers, live.type.value).enabled:
         return "Intro & Credits is off for this server"
     if live.exclude_paths and is_path_excluded(path, live.exclude_paths):

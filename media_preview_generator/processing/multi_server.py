@@ -253,7 +253,7 @@ def _adapter_for_server(
         if not plex_config_folder:
             logger.warning(
                 "Cannot publish Plex previews for server {!r}: its Plex config folder is not set. "
-                "Open Settings, Plex and sources, edit this server, and set the Plex config folder "
+                "Open Settings, Servers and sources, edit this server, and set the Plex config folder "
                 "(the directory containing 'Media/localhost/...'). Other configured servers continue "
                 "working normally.",
                 server_config.name,
@@ -280,7 +280,7 @@ def _adapter_for_server(
 
     logger.warning(
         "Server {!r} is configured for an unknown preview format ({!r}); skipping it. "
-        "Edit this server in Settings, Plex and sources and choose a supported format "
+        "Edit this server in Settings, Servers and sources and choose a supported format "
         "(plex_bundle, emby_sidecar, jellyfin_trickplay). Other servers continue working.",
         server_config.name,
         adapter_name,
@@ -1017,7 +1017,7 @@ def _missing_on_disk_message(canonical_path: str, sibling_candidates: list[str])
     else:
         base += (
             " If the file is supposed to be there, check that the media volume is mounted inside "
-            "this container and the path mapping under Settings, Plex and sources."
+            "this container and the path mapping under Settings, Servers and sources."
         )
     base += " The rest of the queue is unaffected."
     return base
@@ -1535,7 +1535,7 @@ def _publish_one(
         logger.warning(
             "Could not work out where to save previews for media server {!r}: {}. "
             "This usually means the server is unreachable or its API rejected our request — "
-            "check the server's status, network connectivity, and credentials in Settings, Plex and sources.",
+            "check the server's status, network connectivity, and credentials in Settings, Servers and sources.",
             server.name,
             exc,
         )

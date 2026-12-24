@@ -31,6 +31,7 @@ from ..auth import (
 )
 from ..settings_manager import get_settings_manager
 from ._helpers import limiter
+from .api_extras import add_extras, folders_of, server_payload
 from .api_plex import account_servers
 from .api_reprise import _body, _query_int, owner_only
 from .api_servers import add_server, change_server
@@ -236,6 +237,8 @@ def create_app_blueprint(service):
             item["remote_paths"] = list(item["remote_paths"])
         now = _plex_server(settings)
         output = dict((now or {}).get("output") or {})
+        if not now:
+            output["preview_thumbnails"] = False  # skips are what it is for; the pictures are one switch in Settings
         if not output.get("plex_config_folder") and os.path.isdir(folders.SUGGESTED_PLEX_FOLDER):
             output["plex_config_folder"] = folders.SUGGESTED_PLEX_FOLDER
         if now is None:
@@ -446,13 +449,7 @@ def create_app_blueprint(service):
                     {"id": str(item["id"]), "name": item.get("name", ""), "on": bool(item.get("enabled"))}
                     for item in plex.get("libraries") or []
                 ],
-                "folders": [
-                    {
-                        "plex": pair.get("remote_prefix") or pair.get("plex_prefix") or "",
-                        "here": pair.get("local_prefix", ""),
-                    }
-                    for pair in plex.get("path_mappings") or []
-                ],
+                "folders": folders_of(plex),
             },
             "watching": automatic["pause_mode"] if automatic["pause_while_watching"] else "never",
             "gpu": bool(acceleration.status().get("enabled")),
@@ -496,6 +493,7 @@ def create_app_blueprint(service):
             jobs=screens.jobs(service),
         )
 
+    add_extras(bp, owner)
     return bp
 
 
@@ -573,28 +571,7 @@ def _set_plex(service, value):
     if not isinstance(value, dict) or set(value) - {"url", "verify_ssl", "libraries", "folders", "database"}:
         raise ValueError("That can't be changed here.")
     plex = _plex_server(get_settings_manager()) or {}
-    payload = {k: value[k] for k in ("url", "verify_ssl") if k in value}
-    if "libraries" in value:
-        wanted = value["libraries"]
-        payload["libraries"] = [
-            {**item, "enabled": bool(wanted.get(str(item["id"]), item.get("enabled")))}
-            for item in plex.get("libraries") or []
-        ]
-    if "folders" in value:
-        lost = next((p["here"] for p in value["folders"] if p.get("here") and not os.path.isdir(p["here"])), None)
-        if lost:
-            raise ValueError(f"Reprise can't see {lost}.")
-        saved = {p.get("remote_prefix") or p.get("plex_prefix"): p for p in plex.get("path_mappings") or []}
-        payload["path_mappings"] = [
-            {**saved.get(pair["plex"], {}), "plex_prefix": pair["plex"], "local_prefix": pair["here"]}
-            | (
-                {"remote_prefix": pair["plex"]}
-                if "remote_prefix" in saved.get(pair["plex"], {"remote_prefix": ""})
-                else {}
-            )
-            for pair in value["folders"]
-            if pair.get("plex") and pair.get("here")
-        ]
+    payload = server_payload(plex, value)
     if "database" in value:
         payload["output"] = {**(plex.get("output") or {}), "plex_config_folder": str(value["database"]).strip()}
     _change_plex(service, payload)
@@ -607,15 +584,20 @@ def _set_workers(service, value):
     now = _workers(settings)
     if now is None or type(value) is not int or not 1 <= value <= 64:
         raise ValueError("Pick a number from 1 to 64.")
-    group = settings.worker_groups[0]
+    group = _own_groups(settings)[0]
     if value != now:
         scale_saved_group(group["id"], delta=value - now)
     reconcile_group_settings(settings)
 
 
+def _own_groups(settings):
+    """The groups that work on this machine; what a helper machine does is set on its own page."""
+    return [g for g in settings.worker_groups if any(not m.get("node") for m in g["members"])]
+
+
 def _workers(settings):
     """How many files are read at once, when that is one number; None when an earlier setup splits it over groups."""
-    groups = settings.worker_groups
+    groups = _own_groups(settings)
     if len(groups) != 1 or len(groups[0]["members"]) != 1:
         return None
     return groups[0]["members"][0]["count"] if groups[0]["enabled"] else 0

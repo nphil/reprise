@@ -57,6 +57,12 @@
     {/if}
     {#if !now.held && now.share !== null}<span class="bar"><i style:transform="scaleX({now.share})"></i></span>{/if}
   </section>
+  {#each now.besides as b (b.id)}
+    <section class="nowb"><span class="t"><b>{b.name}</b><small>{b.state === 'paused' ? 'Paused' : now.held || b.state === 'waiting' ? 'Waits its turn' : b.about && b.about !== b.name ? b.about : 'Working'}</small></span>
+      <span class="keys"><button class="btn" type="button" disabled={!!hold.busy} onclick={() => hold.run(b.id, () => post(`/api/jobs/${b.id}/${b.state === 'paused' ? 'resume' : 'pause'}`)).then(page.again)}><Icon name={b.state === 'paused' ? 'play' : 'pause'} />{b.state === 'paused' ? 'Carry on' : 'Pause'}</button>
+        <button class="btn" type="button" disabled={!!hold.busy} onclick={() => hold.run(b.id, () => post(`/api/jobs/${b.id}/cancel`)).then(page.again)}><Icon name="x" />Stop</button></span>
+      {#if b.share !== null}<span class="bar"><i style:transform="scaleX({b.share})"></i></span>{/if}</section>
+  {/each}
   {#if hold.failed}<p class="bad" role="alert"><Icon name="triangle-alert" />{hold.failed}</p>{/if}
   <div class="problems"><Problems list={a.problems} again={page.again} /></div>
   {#each days.slice(0, shown) as [name, items] (name)}

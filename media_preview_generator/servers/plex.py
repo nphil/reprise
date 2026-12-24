@@ -397,7 +397,7 @@ class PlexServer(MediaServer):
             logger.warning(
                 "Could not list libraries on Plex server {!r} after retries: {}. "
                 "Plex may be offline, restarting, or the token may have expired — "
-                "test the connection in Settings, Plex and sources.",
+                "test the connection in Settings, Servers and sources.",
                 self.name,
                 exc,
             )
@@ -1655,7 +1655,7 @@ class PlexServer(MediaServer):
         if target is None:
             logger.warning(
                 "Plex library with id {} no longer exists on the server — it may have been "
-                "deleted or renamed. Open Settings, Plex and sources, click 'Refresh libraries' "
+                "deleted or renamed. Open Settings, Servers and sources, click 'Refresh libraries' "
                 "on this Plex entry, and re-tick the libraries you want to process.",
                 library_id,
             )

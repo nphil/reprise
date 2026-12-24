@@ -115,7 +115,7 @@ _USER_FACING_NOTES: dict[int, str] = {
     21: "Your worker counts are now worker groups. Existing availability and pauses are preserved.",
     7: (
         "Your Plex configuration was upgraded to the new multi-server format. "
-        "You can now add Jellyfin or Emby alongside Plex from Settings, Plex and sources — "
+        "You can now add Jellyfin or Emby alongside Plex from Settings, Servers and sources — "
         "your existing Plex setup is unchanged."
     ),
     11: (
@@ -128,7 +128,7 @@ _USER_FACING_NOTES: dict[int, str] = {
         "Jellyfin and Emby. Existing Plex Direct webhooks keep working as-is — "
         "routing matches on Plex's own machine identifier, not on the renamed id. "
         "If you'd like the URL on plex.tv to use the new cleaner form, open "
-        "Settings, Plex and sources and click Re-register. Optional, not required."
+        "Settings, Servers and sources and click Re-register. Optional, not required."
     ),
     14: (
         "Your Recently Added schedules now follow the new Incoming job priority "
@@ -1150,7 +1150,7 @@ def _migrate_to_v8(sm) -> list:
         notes.append(
             f"v8: {len(media_servers)} servers configured — global path_mappings ({len(global_path_mappings)}) "
             f"and exclude_paths ({len(global_exclude_paths)}) kept at top level. "
-            "Open Settings, Plex and sources and assign each rule explicitly to its target server."
+            "Open Settings, Servers and sources and assign each rule explicitly to its target server."
         )
         if legacy_pre_v6_present:
             sm.apply_changes(deletes=["plex_videos_path_mapping", "plex_local_videos_path_mapping"])

@@ -591,7 +591,7 @@ class TestMultiServerGuards:
         # Names the received root so the user knows exactly what to enter.
         assert "/tv" in joined, f"hint missing received root '/tv'; got {hints!r}"
         # Points at the specific field that fixes it, by server name.
-        assert "Settings, Plex and sources, Folders" in joined, f"hint missing the setting; got {hints!r}"
+        assert "Settings, Servers and sources, Folders" in joined, f"hint missing the setting; got {hints!r}"
         assert "Plex" in joined, f"hint should name the owning server; got {hints!r}"
         # Single-server matrix cell: with one configured server the named
         # owner is unambiguous. Which server is named when several own

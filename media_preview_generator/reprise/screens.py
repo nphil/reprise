@@ -395,7 +395,17 @@ def problems(service):
     if autopilot is None:
         return []
     held = _held_jobs(service)
-    found = []
+    found = [
+        {
+            "id": f"job:{job.id}",
+            "title": f"{BESIDES[job.kind]} stopped",
+            "text": job.error or "It broke off before it was finished.",
+            "do": None,
+            "episode": None,
+        }
+        for job in service.job_manager.get_all_jobs()
+        if job.kind in BESIDES and job.status.value == "failed" and not (job.config or {}).get("parent_job_id")
+    ][-SHOWN_FAILURES:]
     if held:
         found.append(
             {
@@ -425,6 +435,9 @@ def _held_jobs(service):
 def settle(service, problem_id):
     """The owner dealt with a problem: carry on with the work that was held, or take a seen notice off the list."""
     concerns = service.autopilot.concerns
+    if problem_id.startswith("job:"):
+        service.job_manager.delete_job(problem_id.partition(":")[2])
+        return
     if problem_id != "paused":
         concerns.resolve(problem_id, quiet=True)
         return
@@ -434,8 +447,9 @@ def settle(service, problem_id):
 
 
 def work(service, now=None):
-    """What Reprise is doing: ``{"held", "until", "episode", "share", "waiting"}``. ``held`` says who stopped it
-    (``you``, ``quiet``: the hours he keeps free, or ``watching``), ``episode`` the one it looks at now."""
+    """What Reprise is doing: ``{"held", "until", "episode", "share", "waiting", "besides"}``. ``held`` says who stopped
+    it (``you``, ``quiet``: the hours he keeps free, or ``watching``), ``episode`` the one it looks at now, and
+    ``besides`` the other work that is under way or waits its turn."""
     settings, autopilot = service.registry.settings, service.autopilot
     reasons = settings.processing_pause_reasons
     held = next((word for reason, word in HELD.items() if reason in reasons), None)
@@ -451,9 +465,22 @@ def work(service, now=None):
         "episode": _head(version_id, *where[version_id]) if version_id in where else None,
         "share": round(running.progress.percent / 100, 3) if running else None,
         "waiting": autopilot.status()["queue_length"],
+        "besides": [
+            {
+                "id": job.id,
+                "name": BESIDES[job.kind],
+                "about": job.library_name or "",
+                "state": "paused" if job.paused else "working" if job.status.value == "running" else "waiting",
+                "share": round(job.progress.percent / 100, 3) if job.status.value == "running" else None,
+            }
+            for job in service.job_manager.get_all_jobs()
+            if job.kind in BESIDES and job.status.value in ("running", "pending")
+        ],
     }
 
 
+BESIDES = {"previews": "Preview pictures", "loudness": "Loudness"}
+SHOWN_FAILURES = 5
 HELD = {"manual": "you", "quiet_hours": "quiet", "plex_playing": "watching"}
 
 

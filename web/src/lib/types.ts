@@ -137,6 +137,8 @@ export interface Work {
   episode: Episode | null;
   share: number | null;
   waiting: number;
+  /** Preview pictures and loudness, under way or waiting their turn. */
+  besides: { id: string; name: string; about: string; state: 'working' | 'waiting' | 'paused'; share: number | null }[];
 }
 export interface Activity {
   now: Work;
@@ -144,13 +146,66 @@ export interface Activity {
   done: Done[];
 }
 
+/** One folder under two names. */
+export interface Pair {
+  plex: string;
+  here: string;
+}
+interface Row {
+  id: string;
+  name: string;
+  on: boolean;
+}
+export interface Scan {
+  id: string;
+  on: boolean;
+  previews: boolean;
+  loudness: boolean;
+  new_only: boolean;
+  time: string | null;
+  days: string[] | null;
+  /** A timetable a script made, that is not one time a day. */
+  own: string | null;
+  stop: string;
+  next: string | null;
+}
+export interface Helper {
+  id: string;
+  name: string;
+  url: string;
+  on: boolean;
+  state: string;
+  reason: string;
+  works: boolean;
+  files: number;
+  folders: { app_prefix: string; node_prefix: string }[];
+  writes: boolean;
+  writing: boolean;
+}
+export interface Other extends Row {
+  type: 'emby' | 'jellyfin';
+  url: string;
+  verify_ssl: boolean;
+  libraries: Row[];
+  folders: Pair[];
+}
+/** GET /api/app/extras, and the answer to every change of it */
+export interface Extras {
+  previews: { servers: Row[]; chapters: boolean | null; every: number; quality: number; hdr: string };
+  loudness: { on: boolean; libraries: Row[] } | null;
+  scans: Scan[];
+  helpers: Helper[];
+  others: Other[];
+}
+export type Tell = (method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown) => Promise<void>;
+
 export interface PlexServer {
   id: string;
   name: string;
   url: string;
   verify_ssl: boolean;
   libraries: { id: string; name: string; on: boolean }[];
-  folders: { plex: string; here: string }[];
+  folders: Pair[];
 }
 export interface Settings {
   send: Sending;

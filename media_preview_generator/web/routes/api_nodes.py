@@ -503,7 +503,11 @@ def _already_added(twin: dict) -> tuple[Any, int]:
 @api_token_required
 def create_node():
     """Add a node. 409 when the node answering at that address is already added."""
-    data = _json_body()
+    return add_node(_json_body())
+
+
+def add_node(data):
+    """Check and save one new node; the answer and its status."""
     sm = get_settings_manager()
     record, err = validate_node({**data, "node_uid": None}, existing=None, others=sm.nodes)
     if record is None:
