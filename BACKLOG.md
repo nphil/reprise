@@ -120,6 +120,9 @@ Nothing.
 26. **Remove the old Intro & Credits finder.** Nothing starts it by itself any more (`markers/job_runner._end_unasked`),
     but manual runs, its job kind, the schedule choice and the Check servers code are still there. Reprise still calls
     parts of `markers/` directly; those stay.
+27. **HDR episodes show dim pictures while you fix a skip.** The pictures and the Play clip take the HDR values as they
+    are, so a dark scene of a 4K episode is hard to make out. Bring them to normal brightness once they are small
+    (`Frames._read_small`, `jump_preview._render`); the light and dark check (`_DARK`) then reads the same values.
 
 ## Owner decisions pending
 
