@@ -426,6 +426,29 @@ def test_a_page_never_reads_a_change_half_made(client, lab, held, monkeypatch):
     assert page["seen"]["intro"] == onestep.seen(lab.service, ep.vid, "intro")
 
 
+def test_what_plex_said_while_the_episode_was_changed_is_not_shown(client, lab, held, monkeypatch):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+    intro(client, ep)
+    asked = []
+
+    def plex(_service, _asked):
+        asked.append(1)
+        start = 5_000
+        if len(asked) == 1:  # on another page, both while this one waits for Plex
+            take_back(client, intro(client, ep, 8_000, 23_000))
+            start = 8_000
+        return {ep.vid: [{"kind": "intro", "start_ms": start, "end_ms": start + 15_000}]}, {}, set()
+
+    monkeypatch.setattr(approvals, "_plex_view", plex)
+
+    page = screens.episode(lab.service, ep.vid)
+
+    assert [(s["start_ms"], s["end_ms"]) for s in page["skips"] if s["kind"] == "intro"] == [(5_000, 20_000)]
+    assert len(asked) == 2 and page["seen"]["intro"] == onestep.seen(lab.service, ep.vid, "intro")
+
+
 def test_a_removal_settled_late_does_not_say_none_over_a_newer_skip(client, lab, held):
     ep = lab.episode(1)
     intro(client, ep)

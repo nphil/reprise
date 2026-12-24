@@ -121,11 +121,20 @@ def _his(known, version_id, kind):
 
 def episode(service, version_id):
     """One episode as its page shows it, with the name of the answer it shows (``onestep.seen``). Both are read in one
-    turn, so a page never shows less than a change made on it would replace."""
-    with service.store.locked():
-        known = _known(service.store, [version_id])
-        seen = {kind: onestep.seen(service, version_id, kind) for kind in KINDS}
-    return {**episodes(service, [version_id], live=True, known=known)[version_id], "seen": seen}
+    turn, so a page never shows less than a change made on it would replace. Plex is asked after that turn: when the
+    episode was changed meanwhile, what Plex said may be about another skip, and all of it is read again."""
+    for live in (True, True, False):
+        with service.store.locked():
+            known = _known(service.store, [version_id])
+            seen = {kind: onestep.seen(service, version_id, kind) for kind in KINDS}
+        found = episodes(service, [version_id], live=live, known=known)[version_id]
+        if _revisions(known) == _revisions(_known(service.store, [version_id])):
+            break
+    return {**found, "seen": seen}
+
+
+def _revisions(known):
+    return {i: result.result_revision for i, (_, result) in known.results.items()}
 
 
 def episodes(service, version_ids, *, live=False, known=None):
