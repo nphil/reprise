@@ -10,7 +10,7 @@
 - **Preview pictures, loudness, scheduled scans, helper machines, Emby and Jellyfin** each have one place in Settings and show in Activity while they run.
 - **Fixed: a newly connected Plex started making preview pictures without being asked.**
 - **Fixed: a helper machine hid this machine's own number of files at once.**
-
+- **Your exact credits skip wins over a chapter title.** When a file's chapters call part of your skip a scene (What We Do in the Shadows 6x4 and 6x7, where one "Post-Credits Scene" chapter also holds the rest of the names), you are now asked once whether to skip it anyway, instead of being refused. Your answer is kept with the skip and nothing widens it. What Reprise sends by itself follows the same rules as before.
 - **The old intro and credits finder no longer starts by itself.** Every new episode or film also started the older finder, whose results can no longer be sent to Plex, so it only used up the server. New files, scans and schedules no longer start it, jobs of it still waiting end at once with "Not run", and its daily "Check servers" run is gone. Reprise analyzes new files exactly as before. You can still start it by hand.
 - **Change a skip and it is in Plex, in one step.** A new way for the screens to set one episode's intro or credits, or say it has none, and send it in the same go, with one-tap undo.
 - **A change that cannot be sent right away is no longer forgotten.** If someone is watching or Plex is busy, Reprise keeps it and sends it by itself, before anything else it sends, even when automatic sending is off.

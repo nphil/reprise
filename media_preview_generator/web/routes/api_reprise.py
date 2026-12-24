@@ -467,13 +467,15 @@ def create_reprise_blueprint(service):
     @owner
     def skips_set():
         """Set this episode's intro or credits skip and send it, in one step: ``start_ms`` and ``end_ms`` (with
-        ``scene_follows`` when a scene comes after the credits), or ``none: true`` for no skip of that kind."""
+        ``scene_follows`` when a scene comes after the credits, ``chapter_says_story`` when the credits cover what the
+        file's chapters call story), or ``none: true`` for no skip of that kind."""
 
         def action():
             common = {"media_version_id", "kind", "expected_revision"}
             data = request.get_json(silent=True)
             none = isinstance(data, dict) and "none" in data
-            extra = {"none"} if none else {"start_ms", "end_ms", "scene_follows"}
+            words = ("scene_follows", "chapter_says_story")
+            extra = {"none"} if none else {"start_ms", "end_ms", *words}
             required = {"media_version_id", "kind"} | (extra if none else {"start_ms", "end_ms"})
             data = _body(common | extra, required)
             revision = data.get("expected_revision")
@@ -482,7 +484,7 @@ def create_reprise_blueprint(service):
                 or not isinstance(data["kind"], str)
                 or (revision is not None and type(revision) is not int)
                 or (none and data["none"] is not True)
-                or type(data.get("scene_follows", False)) is not bool
+                or any(type(data.get(word, False)) is not bool for word in words)
             ):
                 raise ValueError("Invalid request")
             version_id, kind = data["media_version_id"], data["kind"]
@@ -495,6 +497,7 @@ def create_reprise_blueprint(service):
                 data["start_ms"],
                 data["end_ms"],
                 scene_follows=data.get("scene_follows", False),
+                chapter_says_story=data.get("chapter_says_story", False),
                 expected_revision=revision,
             )
 
@@ -525,6 +528,7 @@ def create_reprise_blueprint(service):
                 "copies",
                 "change_id",
                 "scene_follows",
+                "chapter_says_story",
             },
             {"media_version_id", "expected_revision", "kind", "decision"},
         )
@@ -552,6 +556,7 @@ def create_reprise_blueprint(service):
             or not isinstance(data.get("span_id"), str | None)
             or not isinstance(data.get("change_id"), str | None)
             or type(data.get("scene_follows", False)) is not bool
+            or type(data.get("chapter_says_story", False)) is not bool
         ):
             raise ValueError("Invalid request")
         return jsonify(
@@ -569,6 +574,7 @@ def create_reprise_blueprint(service):
                     copies=copies if data["decision"] == "restore" else None,
                     change_id=data.get("change_id"),
                     scene_follows=data.get("scene_follows", False),
+                    chapter_says_story=data.get("chapter_says_story", False),
                 )
             )
         )
