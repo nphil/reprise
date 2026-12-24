@@ -9,6 +9,8 @@
 - **Settings you can read.** A name, a value, and every option does what it says. What nobody could judge is gone from the screens; your saved values still count.
 - **Preview pictures, loudness, scheduled scans, helper machines, Emby and Jellyfin** each have one place in Settings and show in Activity while they run.
 - **4K episodes show their pictures in seconds, also on a busy server.** The graphics card reads them now and makes the **Play** clip too. Before, a busy server could take 40 seconds, or give up. Pictures on their way pulse; ones that do not come are asked for again, then say so.
+- **A file that was converted after Plex read it is taken in too.** Plex keeps such a file's old audio tracks, and Reprise used to leave it out for good; now it has Plex read the file again.
+- **Films and episodes you remove from Plex leave the Library too**, six hours later. They used to stay in the list, without a poster and with nothing to open.
 - **Activity opens at once**, instead of after a second or more.
 - **A wrong clock shows.** Where Reprise's clock is not yours (its container has no time zone), the quiet hours and the hours without questions say what time Reprise thinks it is.
 - **A log you can read.** Reprise's own rounds, every minute, no longer fill it.

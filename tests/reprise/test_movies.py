@@ -107,6 +107,9 @@ class World:
         self.sections = {"1": ["4", []], "2": ["1", []]}
         self.external_ids = {}
         self.requests = []
+        self.changed = {}  # films and episodes whose old audio tracks Plex still lists -> whether it can read them now
+        self.read_again = []
+        self.playing = []
 
     def _add(self, section, key, path, title, extra, markers):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -135,6 +138,8 @@ class World:
             "key": f"/library/parts/{key}/file",
             "Stream": [{"streamType": 2, "id": number + 3000, "index": 1}],
         }
+        if key in self.changed:
+            part["Stream"].append({"streamType": 2, "id": number + 4000, "index": 2})
         media = [{"id": number + 1000, "duration": DURATION_MS, "Part": [part]}]
         return {"ratingKey": key, "title": item["title"], **item["extra"], "Media": media}
 
@@ -177,6 +182,8 @@ def film_library(tmp_path, monkeypatch, clip):
             path = parsed.path
             if path == "/":
                 result = {"machineIdentifier": "machine"}
+            elif path == "/status/sessions":
+                result = {"Metadata": world.playing}
             elif path.startswith("/library/sections/") and path.endswith("/all"):
                 section = path.split("/")[3]
                 params = {name: values[0] for name, values in parse_qs(parsed.query).items()}
@@ -192,6 +199,15 @@ def film_library(tmp_path, monkeypatch, clip):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_PUT(self):
+            key = self.path.split("/")[3]
+            assert self.path == f"/library/metadata/{key}/analyze"
+            world.read_again.append(key)
+            if ready := world.changed[key]:
+                del world.changed[key]
+            self.send_response(200 if ready else 503)
+            self.end_headers()
 
     plex = ThreadingHTTPServer(("127.0.0.1", 0), PlexFixture)
     thread = threading.Thread(target=plex.serve_forever, daemon=True)
@@ -413,6 +429,31 @@ def test_scanning_a_film_library_registers_each_film_with_its_title_and_no_show(
         "remote_part_path": str(without_year),
         "candidates": [],
     }
+
+
+def test_plex_reads_a_file_again_when_it_still_lists_audio_tracks_that_were_taken_out(film_library):
+    world = film_library.world
+    paths = [world.add_film(key, title, year=2001) for key, title in (("201", "Changed"), ("202", "Same"))]
+    world.changed["201"] = True
+    scanned = film_library.service._scan_library("server", "2")
+    assert (scanned["registered"], scanned["skipped"], world.read_again) == (2, 0, ["201"])
+    assert set(registered(film_library)) == {str(path) for path in paths}
+
+
+@pytest.mark.parametrize("why", ["Plex is too busy", "somebody plays it"])
+def test_a_film_plex_cannot_read_again_now_is_left_for_a_later_look(film_library, why):
+    world = film_library.world
+    path = world.add_film("201", "Changed", year=2001)
+    busy = why == "Plex is too busy"
+    world.changed["201"], world.playing = not busy, [] if busy else [{"ratingKey": "201"}]
+    scanned = film_library.service._scan_library("server", "2")
+    assert scanned["registered"] == 0 and world.read_again == (["201"] if busy else [])
+    assert scanned["skipped_items"] == [
+        {"episode": "Changed", "reason": "Plex's list of its audio tracks doesn't match the file"}
+    ]
+    world.changed["201"], world.playing = True, []
+    assert film_library.service._scan_library("server", "2")["registered"] == 1
+    assert set(registered(film_library)) == {str(path)}
 
 
 def test_a_film_keeps_only_plexs_credits_marker_and_drops_an_intro_marker(film_library):

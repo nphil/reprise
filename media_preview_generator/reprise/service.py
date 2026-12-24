@@ -240,6 +240,10 @@ def _mapping_fingerprint(config, library):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class _OtherAudio(ValueError):
+    """Plex lists other audio tracks for a file than the file has."""
+
+
 def _probe(path, streams, *, cancel_check=None, pause_check=None, ffmpeg_path=None):
     from ..markers.freeze import Freeze
     from .media import Cancelled, paired_ffprobe
@@ -295,7 +299,7 @@ def _probe(path, streams, *, cancel_check=None, pause_check=None, ffmpeg_path=No
         or len({x["index"] for x in mapped}) != len(mapped)
         or {x["index"] for x in mapped} != audio
     ):
-        raise ValueError("Plex audio tracks do not match the local file")
+        raise _OtherAudio("Plex audio tracks do not match the local file")
     start = float(info.get("format", {}).get("start_time", 0) or 0)
     return json.dumps(
         {"audio_streams": mapped, "start_time_ms": round(start * 1000), "streams": info.get("streams", [])},
@@ -758,8 +762,8 @@ class RepriseService:
                     before = os.stat(path)
                     if size != before.st_size:
                         raise ValueError("Plex part size differs from local file")
-                    signature = _probe(
-                        path, part.get("Stream", []), cancel_check=cancel, pause_check=freeze, ffmpeg_path=ffmpeg_path
+                    signature = self._streams(
+                        server, item, part, path, cancel_check=cancel, pause_check=freeze, ffmpeg_path=ffmpeg_path
                     )
                     version = media_version(path, duration, signature)
                     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
@@ -853,6 +857,33 @@ class RepriseService:
             "listed": {key: media for key, media in listed.items() if key in touched and key not in unreadable},
             "config_signature": config_signature,
         }
+
+    def _streams(self, server, item, part, path, **probe):
+        """The file's streams, with Plex's own ids of its audio tracks. Plex keeps the old list of a file that was
+        changed in place (a converter took a language out, say), so Plex reads a file whose list doesn't fit again."""
+        try:
+            return _probe(path, part.get("Stream", []), **probe)
+        except _OtherAudio:
+            streams = self._read_again(server, item, part)
+            if streams is None:
+                raise
+        return _probe(path, streams, **probe)
+
+    @staticmethod
+    def _read_again(server, item, part):
+        """Have Plex read one file again: its streams as Plex lists them now, or None while somebody plays it or when
+        Plex didn't answer in time (it reads the file all the same, so a later look finds the new list)."""
+        key = str(item["ratingKey"])
+        try:
+            playing = server._plex_http("get", "/status/sessions").json()["MediaContainer"].get("Metadata", [])
+            if any(str(row.get("ratingKey")) == key for row in playing):
+                return None
+            logger.info("Reprise has Plex read {} again: its audio tracks changed", _episode_label(item))
+            server._plex_http("put", f"/library/metadata/{key}/analyze")
+            (now,) = server._plex_http("get", f"/library/metadata/{key}").json()["MediaContainer"]["Metadata"]
+        except OSError:
+            return None
+        return {own["id"]: own.get("Stream") for media in now["Media"] for own in media["Part"]}.get(part["id"])
 
     def _bindings(self, version_id):
         return self.store.get_bindings(version_id)

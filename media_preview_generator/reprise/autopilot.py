@@ -103,6 +103,7 @@ def offered():
 
 
 RECONCILE_EVERY_S = 30 * 60  # the safety net that finds what a webhook missed
+GONE_AFTER_S = 6 * 3600  # what Plex has not listed for this long is gone, not away with a drive for a moment
 HEALTH_EVERY_S = 5 * 60
 NUDGE_WAIT_S = 60  # a webhook is followed by a look at Plex after this long (Plex needs a moment to scan the file)
 NUDGE_RETRY_S = 120
@@ -556,8 +557,8 @@ class Autopilot:
         return found
 
     def reconcile(self, now=None):
-        """Compare Plex's listing of every enabled library with what Reprise has read and queue what is new or
-        changed. Returns how many files were queued. Plex is only read."""
+        """Compare Plex's listing of every enabled library with what Reprise has read: queue what is new or changed and
+        let go of what Plex no longer has. Returns how many files were queued. Plex is only read."""
         now = self._clock() if now is None else now
         self.state.put("reconcile_started", now)
         names, queued, looked = set(), 0, 0
@@ -589,6 +590,9 @@ class Autopilot:
         self._remember_plays(cfg.id, library, rows)
         self._remember_anime(cfg, library)
         known = service.store.bound_parts(cfg.id, str(library.id))
+        self._let_go(
+            cfg.id, library, {key for key, _, _ in known} - {str(row.get("ratingKey", "")) for row in rows}, now
+        )
         waiting = service.queued_candidate_paths()
         wanted = []
         for row in rows:
@@ -612,6 +616,20 @@ class Autopilot:
                     continue
                 wanted.append((path, key, count > 0))
         return self._queue_files(cfg, library, wanted, now)
+
+    def _let_go(self, server_id, library, absent, now):
+        """Take the episodes and films Plex no longer lists (``absent``, their rating keys) out of Reprise's own list.
+        What the owner decided about the files stays, for when Plex has them again."""
+        name = f"absent:{server_id}:{library.id}"
+        seen = self.state.get(name, {})
+        since = {key: seen.get(key, now) for key in absent}
+        gone = [key for key, at in since.items() if now - at >= GONE_AFTER_S]
+        if gone:
+            removed = self.service.store.drop_unlisted_media(server_id, str(library.id), dict.fromkeys(gone, ()))
+            logger.info("Reprise let go of {} file(s) that are no longer in Plex ({})", removed, library.name)
+            since = {key: at for key, at in since.items() if key not in gone}
+        if since != seen:
+            self.state.put(name, since)
 
     def _remember_plays(self, server_id, library, rows):
         """Keep how much each show was watched (Plex's own counts), which orders the backfill."""

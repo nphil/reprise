@@ -28,6 +28,7 @@ from media_preview_generator.reprise.autopilot import (
     CROSS_CHECK_TRIES,
     DISK_OK_BYTES,
     FILES_PER_JOB,
+    GONE_AFTER_S,
     HEALTH_EVERY_S,
     KEEP_TRIES_S,
     LARGE_BATCH,
@@ -426,6 +427,25 @@ def test_a_new_file_is_queued_once_and_not_again_straight_away(env, queued):
     assert queued == [expected(episode)]
     assert env.autopilot.reconcile(START + 300) == 0
     assert len(queued) == 1
+
+
+def test_what_plex_no_longer_has_leaves_the_library_but_not_after_a_short_absence(env, queued):
+    episodes = [add_episode(env, f"{n}.mkv", episode=n) for n in (1, 2)]
+    stays, goes = (bind(env, episode) for episode in episodes)
+
+    def look(now, *listed):
+        env.plex.rows["1"] = [episodes[n - 1].row for n in listed]
+        env.autopilot.reconcile(now)
+
+    look(START, 1)
+    look(START + GONE_AFTER_S - 60, 1, 2)  # back before the time was up: it starts again when it goes once more
+    look(START + GONE_AFTER_S, 1)
+    look(START + 2 * GONE_AFTER_S - 60, 1)
+    assert env.store.get_bindings(goes.id)
+
+    look(START + 2 * GONE_AFTER_S, 1)
+    assert not env.store.get_bindings(goes.id)
+    assert env.store.get_bindings(stays.id)
 
 
 def test_a_file_already_waiting_in_a_job_is_not_queued_again(env):
