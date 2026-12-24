@@ -102,7 +102,7 @@ def _known(store, ids):
             results=store.read_results(files),
             removed=store.no_skip(files),
             where=store.places(ids),
-            written=store.written_spans_by_episode(ids),
+            written=store.last_written(ids),
             under_way=_under_way(store, ids),
         )
 
@@ -159,7 +159,7 @@ def episodes(service, version_ids, *, live=False, known=None):
         last_read = [c for c in meta.get("candidates") or [] if c.get("source") == "plex"]
         skips = []
         for kind in KINDS:
-            wrote = _longest([{"start_ms": s, "end_ms": e} for k, s, e in known.written.get(i, ()) if k == kind])
+            wrote = _longest([{"start_ms": s, "end_ms": e} for s, e in known.written.get(i, {}).get(kind, ())])
             own, gone = _his(known, i, kind)
             if i in served and kind not in hidden.get(i, ()):
                 plex = [m for m in served[i] if m["kind"] == kind]

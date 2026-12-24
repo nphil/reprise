@@ -23,6 +23,16 @@ def test_a_change_plex_does_not_have_yet_is_shown_as_he_set_it(client, lab, held
     assert skip == {"kind": "intro", "start_ms": 5_500, "end_ms": 20_500, "state": "waiting"}
 
 
+def test_a_skip_made_shorter_since_is_in_plex_also_where_plex_is_not_asked(client, lab, held):
+    ep = lab.episode(1)
+    intro(client, ep, 5_000, 25_000)
+    assert intro(client, ep, 5_000, 20_000).get_json()["state"] == "in_plex"
+
+    (skip,) = [s for s in screens.episodes(lab.service, [ep.vid])[ep.vid]["skips"] if s["kind"] == "intro"]
+
+    assert skip == {"kind": "intro", "start_ms": 5_000, "end_ms": 20_000, "state": "in_plex"}
+
+
 def test_credits_with_a_scene_after_them_say_that_he_said_so(client, lab, held):
     ep = lab.episode(1)
     held["why"] = "Waiting: Reprise is paused while Plex is playing."

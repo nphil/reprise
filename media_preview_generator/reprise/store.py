@@ -1144,9 +1144,23 @@ class RepriseStore:
         return [(kind, start, end) for row in rows if row[0] for kind, start, end in json.loads(row[0])]
 
     def written_spans_by_episode(self, version_ids):
-        """``{version_id: [(kind, start_ms, end_ms)]}`` of what is in force in Plex (applied, not undone) for each of these
+        """``{version_id: [(kind, start_ms, end_ms)]}`` of everything written to Plex and not undone for each of these
         files' episodes, a send for any copy of an episode counting for all of them (see ``written_spans``)."""
         found = {}
+        for version_id, spans in self._projections(version_ids):
+            found.setdefault(version_id, []).extend(spans)
+        return found
+
+    def last_written(self, version_ids):
+        """``{version_id: {kind: [(start_ms, end_ms)]}}``: what the latest of these writes put there of each kind."""
+        found = {}
+        for version_id, spans in self._projections(version_ids):
+            for kind in {span[0] for span in spans}:
+                found.setdefault(version_id, {})[kind] = [(start, end) for k, start, end in spans if k == kind]
+        return found
+
+    def _projections(self, version_ids):
+        """``(version_id, [(kind, start_ms, end_ms)])`` of each write in force for these files' episodes, oldest first."""
         ids = list(version_ids)
         for at in range(0, len(ids), 400):
             chunk = ids[at : at + 400]
@@ -1158,17 +1172,14 @@ class RepriseStore:
                         "FROM reprise_bindings b JOIN reprise_bindings o "
                         "ON o.machine=b.machine AND o.rating_key=b.rating_key AND o.active=1 "
                         "JOIN reprise_publication_changes c ON c.media_version_id=o.version_id AND c.state='applied' "
-                        f"WHERE b.active=1 AND b.version_id IN ({marks})",
+                        f"WHERE b.active=1 AND b.version_id IN ({marks}) ORDER BY c.rowid",
                         chunk,
                     ).fetchall()
                 except sqlite3.OperationalError:  # nothing has ever been sent: the journal does not exist yet
-                    return {}
+                    return
             for row in rows:
                 if row["projection"]:
-                    found.setdefault(row["version_id"], []).extend(
-                        (kind, start, end) for kind, start, end in json.loads(row["projection"])
-                    )
-        return found
+                    yield row["version_id"], [tuple(span) for span in json.loads(row["projection"])]
 
     def episode_keys(self, version_ids):
         """``{version_id: key}`` where files Plex lists under one episode (copies of it) share the key."""
