@@ -57,7 +57,7 @@ For a player or a screen that sets one episode's skip while it is in front of yo
 {"media_version_id": "<id>", "kind": "intro", "none": true}
 ```
 
-The first sets your own skip (`kind` is `intro` or `credits`), with or without an analysis of the episode, replacing whatever skip of that kind it had. `none` says the episode has no skip of that kind: every skip of it is taken out on every copy, Plex's own marker included, and Reprise never sends one there again. `expected_revision` is optional (`0` for an episode with no result yet); when the episode's skips changed since, nothing is done (`409`, `"error": "changed"`).
+The first sets your own skip (`kind` is `intro` or `credits`), with or without an analysis of the episode, replacing whatever skip of that kind it had. `none` says the episode has no skip of that kind: every skip of it is taken out on every copy, Plex's own marker included, and Reprise never sends one there again. `expected_revision` is optional (`0` for an episode with no result yet); when the episode's skips changed since, nothing is done (`409`, `"error": "changed"`). `seen` is optional too and looks at this one skip alone: it names the answer the change is made on top of, as the last change's own `seen` gave it, and a change to another answer is refused the same way.
 
 Credits that end less than 30 seconds before the file does (and are not run to its end), with no chapter naming story after them, are refused with `422` and `"ask": "scene_follows"`: send them again with `"scene_follows": true` when a scene comes after them. That word is stored with the skip, so it is never run on to the end of the file, later checks and re-sends accept it, and no correction moves it further into the scene. Without chapters, `approvals/decide` and a Library review still accept such an end as before.
 
@@ -66,7 +66,7 @@ Credits that cover more than two seconds of what the file's chapters call story 
 It answers
 
 ```json
-{"state": "in_plex", "message": "Saved and in Plex.", "skip": {"kind": "credits", "start_ms": 1290000, "end_ms": 1308000}, "revision": 4, "undo": "<token>"}
+{"state": "in_plex", "message": "Saved and in Plex.", "skip": {"kind": "credits", "start_ms": 1290000, "end_ms": 1308000}, "revision": 4, "seen": "<name>", "undo": "<token>"}
 ```
 
 `skip` is what the episode now holds for that kind, `null` when none. `state` is `in_plex` (written and read back), `waiting` (kept: someone is watching, Plex is busy or another change is being written; `message` says why, and Reprise sends it by itself) or `saved` (sending to Plex is switched off in Settings; it is sent once it is on). A change that could not be sent survives a restart and goes with the next automatic pass (every minute) before anything Reprise sends by itself, whether or not automatic sending is on. Only the last change of a kind of an episode is sent. When Plex will not take a change at all, nothing is saved and the answer is `422` with the reason.

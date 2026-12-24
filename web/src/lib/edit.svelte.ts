@@ -1,4 +1,4 @@
-import { Failed, get, post, troubleOf } from './api';
+import { get, post, troubleOf } from './api';
 import { KINDS, toEnd } from './format';
 import { edge } from './pictures';
 import { answer, settled, unanswer } from './questions.svelte';
@@ -17,8 +17,6 @@ interface Outcome {
  * scene follows them. */
 const TAKEN_TO_THE_END_MS = 5000;
 const spot = (s: Span | null) => s && `${s.start_ms} ${s.end_ms}`;
-/** Whether these are two different skips. Plex keeps one within a few milliseconds of what it was told. */
-const apart = (a: Span | null, b: Span | null) => (a && b ? Math.abs(a.start_ms - b.start_ms) > 1000 || Math.abs(a.end_ms - b.end_ms) > 1000 : a !== b);
 
 /** The episode he is working on: its intro and its credits, each complete on its own, and which of them is shown. */
 export class Edit {
@@ -28,7 +26,7 @@ export class Edit {
   lost = $state('');
   readonly id: string;
   readonly sides: Record<Kind, Side>;
-  /** One request at a time: each save names the revision the one before it left. */
+  /** One request at a time: the server makes one change to an episode after the other. */
   private line: Promise<unknown> = Promise.resolve();
 
   constructor(id: string, kind: Kind | null) {
@@ -69,20 +67,11 @@ export class Edit {
     this.sides[kind].open();
   };
 
-  /** What the server holds now, after `changed` was put back or because something else changed the episode. A skip he is
-   * moving stays as he has it, and he is told when it was changed elsewhere meanwhile; the others follow. One that was
-   * just saved already shows the server's answer (`saved`). */
-  refresh = async (changed: Side | null, saved = false) => {
-    const was = KINDS.map((k) => this.sides[k].from);
+  /** Reads the episode again after something became of `acting`, which looks after itself. The other skip follows what
+   * the server holds, unless its own answer is still on its way. */
+  reread = async (acting: Side) => {
     this.view = await this.fetch();
-    for (const [i, k] of KINDS.entries()) {
-      const side = this.sides[k];
-      if (side === changed) {
-        if (!saved) side.renew();
-      } else if (side.dirty) {
-        if (apart(side.from, was[i]!)) side.overtaken();
-      } else if (spot(side.from) !== spot(was[i]!)) side.reset();
-    }
+    for (const k of KINDS) if (this.sides[k] !== acting && !this.sides[k].busy) this.sides[k].catchUp();
   };
 }
 
@@ -94,6 +83,11 @@ export class Side {
   #end = $state(0);
   /** Where it stood when he took it up; null while there is no skip and he is not putting one in. */
   private base = $state.raw<Span | null>(null);
+  /** The server's name for the answer of his that is shown here. A change is made on top of that answer or refused, so
+   * one he has not seen is never replaced. */
+  private seen = '';
+  /** The skip or question this shows, as the server gave it. */
+  private given: string | null = null;
   /** He is putting in a skip that was not there. */
   adding = $state(false);
   /** He said a scene follows the credits. */
@@ -168,24 +162,12 @@ export class Side {
     return this.unsure.at === this.at ? this.unsure.about : '';
   }
 
-  /** What the server holds after his change, with what was said about it. The pictures stay where the times do. */
-  renew() {
-    const { done } = this;
-    if (spot(this.from) !== spot(this.base)) this.reset();
-    this.done = done;
-  }
-  /** It was changed elsewhere while he was moving it: his times stay, and Save means them. */
-  overtaken() {
-    const { from } = this;
-    this.base = from && { start_ms: from.start_ms, end_ms: from.end_ms };
-    this.adding = !from;
-    this.failed = 'This was changed somewhere else meanwhile. Save puts yours in its place.';
-  }
-
   /** Back to what the server holds, with nothing said about it. */
   reset() {
     const { duration, question } = this;
     let span: Span | null = question ?? this.skip;
+    this.seen = this.edit.view!.seen[this.kind];
+    this.given = spot(span);
     const kept = !question && !!this.skip?.scene;
     this.scene = kept;
     this.short = null;
@@ -212,6 +194,29 @@ export class Side {
     this.failed = '';
     this.unsure = { about: '', at: '' };
     this.story = '';
+  }
+
+  /** The episode was read again: this shows what the server holds, or he is told when it is not what he started from. */
+  catchUp() {
+    const replaced = this.seen !== this.edit.view!.seen[this.kind];
+    if (this.dirty) {
+      if (replaced) this.overtaken();
+    } else if (replaced || this.given !== spot(this.from)) this.reset();
+  }
+  /** His answer was changed on another page. What he moved here stays, and Save then means it; with nothing moved he sees
+   * how it is now. */
+  private overtaken() {
+    const { from, dirty } = this;
+    if (!dirty) {
+      this.reset();
+      this.failed = 'This was changed somewhere else meanwhile. This is how it is now.';
+      return;
+    }
+    this.seen = this.edit.view!.seen[this.kind];
+    this.given = spot(from);
+    this.base = from && { start_ms: from.start_ms, end_ms: from.end_ms };
+    this.adding = !from;
+    this.failed = 'This was changed somewhere else meanwhile. Save puts yours in its place.';
   }
 
   /** Its pictures are fetched when it is first looked at. */
@@ -266,10 +271,15 @@ export class Side {
       .turn(work)
       .then(
         (held) => held !== false,
-        (error: unknown) => {
+        async (error: unknown) => {
           const trouble = troubleOf(error);
           if (trouble.ask === 'scene_follows' || trouble.ask === 'chapter_says_story') this.unsure = { about: trouble.ask, at: this.at };
-          else this.failed = trouble.text;
+          else if (trouble.code !== 'changed') this.failed = trouble.text;
+          else
+            await this.edit.turn(() => this.edit.reread(this)).then(
+              () => this.overtaken(),
+              () => (this.failed = trouble.text),
+            );
           return false;
         },
       )
@@ -277,18 +287,10 @@ export class Side {
     return this.pending;
   }
 
-  /** Refused because something about the episode changed since: where that was not this skip, it is sent once more. */
-  private async send(rest: Record<string, unknown>) {
-    const ask = () => post<Answer>('/api/reprise/skips', { media_version_id: this.edit.id, kind: this.kind, expected_revision: this.edit.view!.revision, ...rest });
-    const was = this.from;
-    try {
-      return await ask();
-    } catch (error) {
-      if (troubleOf(error).status !== 409) throw error;
-      await this.edit.refresh(null);
-      if (!apart(this.from, was)) return ask();
-      throw new Failed({ text: this.failed || 'This was changed somewhere else meanwhile.', status: 409 });
-    }
+  /** What is sent is what he saw when he tapped, on top of the answer shown then, however long it waits for its turn. */
+  private send(rest: Record<string, unknown>) {
+    const body = { media_version_id: this.edit.id, kind: this.kind, seen: this.seen, ...rest };
+    return () => post<Answer>('/api/reprise/skips', body);
   }
 
   /** What the server holds now, after this skip was saved, taken out or put back. */
@@ -296,8 +298,10 @@ export class Side {
     const view = this.edit.view!;
     const { skip } = said;
     const others = view.skips.filter((s) => s.kind !== this.kind);
-    this.edit.view = { ...view, revision: said.revision, skips: skip ? [...others, { ...skip, state: said.state, scene }] : others, questions: view.questions.filter((q) => q.kind !== this.kind) };
+    this.edit.view = { ...view, skips: skip ? [...others, { ...skip, state: said.state, scene }] : others, questions: view.questions.filter((q) => q.kind !== this.kind), seen: { ...view.seen, [this.kind]: said.seen } };
     answer(this.edit.id, this.kind);
+    this.seen = said.seen;
+    this.given = spot(skip);
     this.base = skip && { start_ms: skip.start_ms, end_ms: skip.end_ms };
     this.#start = skip?.start_ms ?? 0;
     this.#end = skip?.end_ms ?? 0;
@@ -313,34 +317,35 @@ export class Side {
         const back = await post<Answer>('/api/reprise/skips/undo', { undo: said.undo });
         (undone ? answer : unanswer)(this.edit.id, this.kind);
         // The answer names only a skip of his own, and Plex can have its own one back now.
-        await this.edit.refresh(this).catch(() => this.take(back));
-        this.finish(back, !undone);
+        await this.edit.reread(this).then(
+          () => this.reset(),
+          () => this.take(back),
+        );
+        this.finish(undone && back.state === 'in_plex' ? { ...back, message: 'Your change is back.' } : back, !undone);
       });
     this.done = { state: said.state, message: said.message, undo, undone };
   }
-  /** Looks again once this is done: something else can have changed the other skip since the page was opened. */
-  private after() {
-    void this.edit.turn(() => this.edit.refresh(this, true)).catch(() => undefined);
-  }
 
   /** Saves what is on the screen. True when the server holds exactly that. */
-  save = () =>
-    this.run(async () => {
-      const sent = { start_ms: this.#start, end_ms: this.#end };
-      const scene = this.scene && sent.end_ms < this.duration;
-      const said = await this.send({ ...sent, ...(scene && { scene_follows: true }), ...(this.story === this.at && { chapter_says_story: true }) });
+  save = () => {
+    const sent = { start_ms: this.#start, end_ms: this.#end };
+    const scene = this.scene && sent.end_ms < this.duration;
+    const send = this.send({ ...sent, ...(scene && { scene_follows: true }), ...(this.story === this.at && { chapter_says_story: true }) });
+    return this.run(async () => {
+      const said = await send();
       this.take(said, scene);
       this.finish(said);
-      this.after();
       return said.skip?.start_ms === sent.start_ms && said.skip.end_ms === sent.end_ms;
     });
-  none = () =>
-    this.run(async () => {
-      const said = await this.send({ none: true });
+  };
+  none = () => {
+    const send = this.send({ none: true });
+    return this.run(async () => {
+      const said = await send();
       this.take(said);
       this.finish(said);
-      this.after();
     });
+  };
   /** "A scene follows": the skip stops before it, where it ended before or else half a minute short. */
   sceneFollows = () => {
     const { duration } = this;
@@ -363,27 +368,32 @@ export class Side {
   };
 
   /** His own skip was fine: the question goes, the skip stays. */
-  keep = () =>
-    this.run(async () => {
-      const { kind } = this;
-      const { id } = this.edit;
-      const { undo } = await post<{ undo: unknown }>('/api/app/leave', { id, kind });
+  keep = () => {
+    const { kind } = this;
+    const { id } = this.edit;
+    const { start_ms, end_ms } = this.question!;
+    return this.run(async () => {
+      const { undo } = await post<{ undo: unknown }>('/api/app/leave', { id, kind, start_ms, end_ms });
       answer(id, kind);
-      await this.edit.refresh(this);
+      await this.edit.reread(this);
+      this.reset();
       const back = () =>
         void this.run(async () => {
           await post('/api/app/leave/undo', { id, undo });
           unanswer(id, kind);
-          await this.edit.refresh(this);
+          await this.edit.reread(this);
+          this.reset();
         });
       this.done = { state: null, message: 'Yours stays.', undo: back };
     });
+  };
 
   /** Take back what Reprise did here by itself. */
   takeBack = (change: string) =>
     this.run(async () => {
       await post('/api/app/take-back', { id: change });
-      await this.edit.refresh(this);
+      await this.edit.reread(this);
+      this.reset();
       this.done = { state: null, message: 'Taken back.', undo: null };
     });
 }

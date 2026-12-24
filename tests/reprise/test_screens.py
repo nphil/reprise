@@ -46,6 +46,20 @@ def test_a_question_he_has_just_answered_is_not_asked_from_an_older_list(client,
     assert screens.questions(lab.service, about=ep.vid) == []
 
 
+def test_only_the_better_place_he_was_shown_is_turned_down(client, lab, held):
+    ep = lab.episode(1)
+    intro(client, ep)
+    his = (5_000, 20_000)
+    lab.store.add_correction(ep.vid, "intro", 9_000, 24_000, his, "x", "y", 1.0)
+    lab.store.add_correction(ep.vid, "intro", 12_000, 27_000, his, "x", "y", 2.0)  # it takes the first one's place
+
+    assert screens.leave(lab.service, ep.vid, "intro", 9_000, 24_000) is None
+    assert lab.store.correction(ep.vid, "intro")["start_ms"] == 12_000
+
+    assert screens.leave(lab.service, ep.vid, "intro", 12_000, 27_000)["decision"] == "reopen_correction"
+    assert lab.store.correction(ep.vid, "intro") is None
+
+
 def test_a_plex_that_does_not_answer_is_waited_for_once_and_not_on_every_page(lab, monkeypatch):
     ep = lab.episode(1)
     monkeypatch.setattr(screens, "PLEX_SLOW_S", 0.1)

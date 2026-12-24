@@ -250,6 +250,30 @@ def test_an_answer_that_changed_since_it_was_read_is_refused(client, lab, held):
     assert times(lab) == [(5_000, 20_000)]
 
 
+def test_a_change_is_made_on_top_of_the_answer_it_names_or_not_at_all(client, lab, held):
+    from media_preview_generator.reprise import screens
+
+    ep = lab.episode(1)
+
+    def shown(kind):
+        return screens.episodes(lab.service, [ep.vid])[ep.vid]["seen"][kind]
+
+    empty = shown("intro")
+    first = intro(client, ep, seen=empty).get_json()
+    assert first["seen"] == shown("intro") != empty
+
+    assert intro(client, ep, 5_000, 20_500, seen=empty).status_code == 409  # half a second is another answer too
+    assert post(client, ep, none=True, seen=empty).status_code == 409
+    assert times(lab) == [(5_000, 20_000)]
+
+    # the credits are an answer of their own
+    assert post(client, ep, "credits", start_ms=70_000, end_ms=DURATION, seen=shown("credits")).status_code == 200
+    again = intro(client, ep, 5_000, 20_500, seen=first["seen"])
+    assert again.status_code == 200 and times(lab) == [(5_000, 20_500)]
+    back = take_back(client, again).get_json()
+    assert back["seen"] == first["seen"] == shown("intro")
+
+
 @pytest.mark.parametrize(
     ("body", "status"),
     [

@@ -13,6 +13,7 @@ the older record.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -93,6 +94,28 @@ def _answer(service, version_id, kind):
         "approved": [r.id for r in ranges if r.action == "skip" and not is_owner_span(r)],
         "no_skip": service.store.no_skip([version_id]).get(version_id, {}).get(kind),
     }
+
+
+def seen(ranges, kind, none):
+    """A name for the owner's answer for ``kind``: their skips among an episode's ``ranges``, and whether they said there
+    is ``none``. The same answer always has the same name. A page sends back the one it shows with a change, so a change
+    is never made on top of an answer it did not show."""
+    skips = [r for r in ranges if r.kind == kind and r.action == "skip" and r.review_status == "approved"]
+    return json.dumps([sorted([*_said_span(r), is_owner_span(r)] for r in skips), none])
+
+
+def _seen_now(service, version_id, kind):
+    stored = service.store.get_result(version_id)
+    return seen(stored.ranges if stored else (), kind, kind in service.store.no_skip([version_id]).get(version_id, {}))
+
+
+def _base(service, version_id, kind, on_top_of):
+    """The revision a change is made on, asked right before it is: refused when the owner's answer is not the one named
+    ``on_top_of`` any more. The revision is read first, so an answer given in between is refused by the store."""
+    revision = _revision(service, version_id)
+    if on_top_of is not None and on_top_of != _seen_now(service, version_id, kind):
+        raise _changed()
+    return revision
 
 
 def _same(answer, other):
@@ -275,7 +298,11 @@ def _response(service, change, state, why):
         state = "waiting"
     if state in ("waiting", "saved") and why:
         service.store.update_owner_change(change["id"], reason=why)
-    spans = _answer(service, version_id, kind)["spans"]
+    stored = service.store.get_result(version_id)
+    ranges = stored.ranges if stored else ()
+    none = kind in service.store.no_skip([version_id]).get(version_id, {})
+    his = [r for r in ranges if r.kind == kind and is_owner_span(r) and r.review_status == "approved"]
+    spans = sorted((r.start_ms, r.end_ms) for r in his)
     if state == "in_plex":
         message = f"Saved. Plex has no {kind} skip here now." if change["pending"] == REMOVE else "Saved and in Plex."
         if change["pending"] == RESTORE:
@@ -290,7 +317,8 @@ def _response(service, change, state, why):
         "state": state,
         "message": message,
         "skip": {"kind": kind, "start_ms": spans[0][0], "end_ms": spans[0][1]} if spans else None,
-        "revision": _revision(service, version_id),
+        "revision": stored.result_revision if stored else 0,
+        "seen": seen(ranges, kind, none),
         "undo": change["id"],
     }
 
@@ -308,6 +336,7 @@ def set_skip(
     scene_follows=False,
     chapter_says_story=False,
     expected_revision=None,
+    on_top_of=None,
 ):
     """Set the owner's own skip for this episode, on every copy of it, and send it."""
     version = _check(service, version_id, kind, expected_revision)
@@ -326,7 +355,7 @@ def set_skip(
         decide(
             service,
             version_id,
-            _revision(service, version_id),
+            _base(service, version_id, kind, on_top_of),
             kind,
             "skip",
             start_ms=start_ms,
@@ -371,9 +400,10 @@ def _ask(version, start_ms, end_ms, said_scene_follows, said_over_chapter):
         )
 
 
-def remove_skip(service, version_id, kind, *, expected_revision=None):
+def remove_skip(service, version_id, kind, *, expected_revision=None, on_top_of=None):
     """ "This episode has no intro (or credits)": no skip of this kind on any copy, and Plex's own one goes too."""
     _check(service, version_id, kind, expected_revision)
+    revision = _base(service, version_id, kind, on_top_of)
     store = service.store
     change_id, now = uuid.uuid4().hex, time.time()
     copies = [version_id, *store.other_copies(version_id)]
@@ -381,6 +411,8 @@ def remove_skip(service, version_id, kind, *, expected_revision=None):
     mark = service.publisher.journal_mark() if service.publisher else 0
     for copy_id in copies:
         stored = store.get_result(copy_id)
+        if copy_id == version_id and (stored.result_revision if stored else 0) != revision:
+            raise _changed()
         sound = bool(stored) and service.analysis_sound(stored)
         rejected = [
             r.id

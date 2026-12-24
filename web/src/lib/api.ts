@@ -40,7 +40,7 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   if (response.ok) return value as T;
   if (response.status === 401) on401.run();
   const said = value as { message?: string; error?: string; ask?: string } | undefined;
-  throw new Failed({ text: said?.message ?? said?.error ?? 'That did not work.', status: response.status, ask: said?.ask });
+  throw new Failed({ text: said?.message ?? said?.error ?? 'That did not work.', status: response.status, ask: said?.ask, code: said?.error });
 }
 
 export const get = <T>(path: string, signal?: AbortSignal) => api<T>('GET', path, undefined, signal);

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 import re
-import threading
 import uuid
 from datetime import datetime, timedelta
 
@@ -269,9 +268,6 @@ def _scans():
     return [_scan(s) for s in get_schedule_manager().get_all_schedules()]
 
 
-_scan_changes = threading.Lock()  # a scan is read, changed and saved whole: two quick changes go one after the other
-
-
 def _lookback_hours(trigger):
     """The longest time between two runs of ``trigger``, and an hour for a run that starts late."""
     first = last = trigger.get_next_fire_time(None, datetime.now().astimezone())
@@ -284,8 +280,9 @@ def _lookback_hours(trigger):
 
 def _save_scan(value, schedule_id=None):
     """Make or change one. What a script set that has no place on the page (a library, an order) stays as it is."""
-    with _scan_changes:
-        _write_scan(get_schedule_manager(), value, schedule_id)
+    manager = get_schedule_manager()
+    with manager.locked():  # read, changed and saved whole: no other change gets in between
+        _write_scan(manager, value, schedule_id)
 
 
 def _write_scan(manager, value, schedule_id):

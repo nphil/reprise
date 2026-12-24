@@ -97,6 +97,7 @@ def episodes(service, version_ids, *, live=False):
     ids = list(dict.fromkeys(version_ids))
     if not ids:
         return {}
+    ranges = {}
     store = service.store
     with one_look():
         results = store.read_results(ids)
@@ -118,6 +119,7 @@ def episodes(service, version_ids, *, live=False):
         meta, duration = where[i][2:]
         last_read = [c for c in meta.get("candidates") or [] if c.get("source") == "plex"]
         result = results[i][1] if i in results else None
+        ranges[i] = result.ranges if result else ()
         skips = []
         for kind in KINDS:
             wrote = _longest([{"start_ms": s, "end_ms": e} for k, s, e in written.get(i, ()) if k == kind])
@@ -129,11 +131,7 @@ def episodes(service, version_ids, *, live=False):
             else:
                 plex = [m for m in last_read if m["kind"] == kind]
             own = next(
-                (
-                    r
-                    for r in (result.ranges if result else ())
-                    if is_owner_span(r) and r.kind == kind and r.review_status == "approved"
-                ),
+                (r for r in ranges[i] if is_owner_span(r) and r.kind == kind and r.review_status == "approved"),
                 None,
             )
             approved = own and {"start_ms": own.start_ms, "end_ms": own.end_ms}
@@ -156,6 +154,8 @@ def episodes(service, version_ids, *, live=False):
             "checked": result is not None and result.analysis_status == "complete",
             "revision": result.result_revision if result else 0,
             "skips": skips,
+            # what a change made on this page is made on top of (see ``onestep.seen``)
+            "seen": {kind: onestep.seen(ranges[i], kind, kind in removed.get(i, {})) for kind in KINDS},
         }
     return found
 
@@ -176,9 +176,24 @@ def _still_asked(store, card):
     just answered."""
     version_id = card["media_version_id"]
     if card.get("type") == "correction":
-        return store.correction(version_id, card["kind"]) is not None
+        return _open_correction(store, version_id, card["kind"], card["start_ms"], card["end_ms"])
     stored = store.get_result(version_id)
     return stored is not None and stored.result_revision == card["revision"]
+
+
+def _open_correction(store, version_id, kind, start_ms, end_ms):
+    """Whether exactly this better place for a skip of his is still offered: a newer one takes an older one's place."""
+    row = store.correction(version_id, kind)
+    return row is not None and (row["start_ms"], row["end_ms"]) == (start_ms, end_ms)
+
+
+def leave(service, version_id, kind, start_ms, end_ms):
+    """He keeps the skip he set himself, and is not offered this other place for it again. Returns what undoes that, or
+    None when it is not what is offered any more."""
+    stored = service.store.get_result(version_id)
+    if stored is None or not _open_correction(service.store, version_id, kind, start_ms, end_ms):
+        return None
+    return approvals.decide(service, version_id, stored.result_revision, kind, "keep_approval")["undo"]
 
 
 def questions(service, view=None, *, about=None):

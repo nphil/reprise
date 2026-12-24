@@ -113,13 +113,15 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
   const PROBLEM = { id: 'paused', title: 'Some work stopped', text: 'Reprise stopped it because it kept breaking off before an episode was finished.', do: 'carry_on', episode: null };
   let problems = [];
 
+  /** The name of what he said about one kind, as the real server gives it: a change made on top of another is refused. */
+  const seen = (e, kind) => JSON.stringify(e.skips.find((s) => s.kind === kind) ?? null);
   const answer = (e, kind, skip, message) => {
     const undo = `u${undos.size + 1}`;
     undos.set(undo, { e, kind, old: e.skips.find((s) => s.kind === kind) ?? null });
     e.skips = [...e.skips.filter((s) => s.kind !== kind), ...(skip ? [skip] : [])].sort((a, b) => a.start_ms - b.start_ms);
     const q = questions.findIndex((x) => x.episode === e && x.kind === kind);
     if (q >= 0) questions.splice(q, 1);
-    return { state: settings.send === 'never' ? 'saved' : 'in_plex', message, skip: skip && { kind, start_ms: skip.start_ms, end_ms: skip.end_ms }, revision: ++e.revision, undo };
+    return { state: settings.send === 'never' ? 'saved' : 'in_plex', message, skip: skip && { kind, start_ms: skip.start_ms, end_ms: skip.end_ms }, revision: ++e.revision, seen: seen(e, kind), undo };
   };
   const seasonOf = (name) => [...episodes.values()].filter((e) => e.show_id === name);
   const open = (e) => (as === 'asks' ? questions.filter((q) => q.episode === e) : []);
@@ -152,7 +154,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
   const change = {
     '/api/reprise/skips': (b) => {
       const e = episodes.get(b.media_version_id);
-      if (b.expected_revision !== undefined && b.expected_revision !== e.revision) return [409, 'This changed in the meantime. Open it again.'];
+      if (b.seen !== undefined && b.seen !== seen(e, b.kind)) return [409, { error: 'changed', message: "This episode's skips changed since you looked. Look again." }];
       if (b.none) return answer(e, b.kind, null, 'Saved. Plex does not skip here now.');
       const film = e.duration_ms;
       let end = b.end_ms;
@@ -272,7 +274,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       return picture(edge(episodes.get(key), Number(moment), !!wide).sheet());
     }
     if (!e) return json(null);
-    if (path.startsWith('/api/app/episode/')) return json({ ...e, questions: open(e).map(({ episode, ...q }) => q), sending: settings.send !== 'never' });
+    if (path.startsWith('/api/app/episode/')) return json({ ...e, seen: { intro: seen(e, 'intro'), credits: seen(e, 'credits') }, questions: open(e).map(({ episode, ...q }) => q), sending: settings.send !== 'never' });
     if (path.startsWith('/api/app/edge/')) {
       const moment = Number(u.searchParams.get('at'));
       const wide = u.searchParams.has('wide');

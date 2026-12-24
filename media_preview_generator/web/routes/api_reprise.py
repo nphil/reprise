@@ -468,10 +468,11 @@ def create_reprise_blueprint(service):
     def skips_set():
         """Set this episode's intro or credits skip and send it, in one step: ``start_ms`` and ``end_ms`` (with
         ``scene_follows`` when a scene comes after the credits, ``chapter_says_story`` when the credits cover what the
-        file's chapters call story), or ``none: true`` for no skip of that kind."""
+        file's chapters call story), or ``none: true`` for no skip of that kind. ``seen`` names the answer the change is
+        made on top of; it is refused when that is not the answer any more."""
 
         def action():
-            common = {"media_version_id", "kind", "expected_revision"}
+            common = {"media_version_id", "kind", "expected_revision", "seen"}
             data = request.get_json(silent=True)
             none = isinstance(data, dict) and "none" in data
             words = ("scene_follows", "chapter_says_story")
@@ -483,13 +484,15 @@ def create_reprise_blueprint(service):
                 not isinstance(data["media_version_id"], str)
                 or not isinstance(data["kind"], str)
                 or (revision is not None and type(revision) is not int)
+                or not isinstance(data.get("seen"), str | None)
                 or (none and data["none"] is not True)
                 or any(type(data.get(word, False)) is not bool for word in words)
             ):
                 raise ValueError("Invalid request")
             version_id, kind = data["media_version_id"], data["kind"]
+            since = {"expected_revision": revision, "on_top_of": data.get("seen")}
             if none:
-                return onestep.remove_skip(service, version_id, kind, expected_revision=revision)
+                return onestep.remove_skip(service, version_id, kind, **since)
             return onestep.set_skip(
                 service,
                 version_id,
@@ -498,7 +501,7 @@ def create_reprise_blueprint(service):
                 data["end_ms"],
                 scene_follows=data.get("scene_follows", False),
                 chapter_says_story=data.get("chapter_says_story", False),
-                expected_revision=revision,
+                **since,
             )
 
         return one_step(action)

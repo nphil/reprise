@@ -3,6 +3,8 @@ export interface Trouble {
   text: string;
   /** What has to be said before it can be done. */
   ask?: string;
+  /** The server's short word for it: `changed` when something newer is there. */
+  code?: string;
   status: number;
 }
 
@@ -52,6 +54,8 @@ export interface Question extends Span {
 }
 /** GET /api/app/episode/<id> */
 export interface EpisodePage extends Episode {
+  /** The server's name for his answer about each kind; a change is made on top of the one shown. */
+  seen: Record<Kind, string>;
   questions: Omit<Question, 'episode'>[];
   /** Whether anything goes to Plex at all. */
   sending: boolean;
@@ -88,6 +92,7 @@ export interface Answer {
   message: string;
   skip: (Span & { kind: Kind }) | null;
   revision: number;
+  seen: string;
   undo: string;
 }
 

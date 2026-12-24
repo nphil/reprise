@@ -523,13 +523,34 @@ def test_a_skip_changed_on_another_page_is_not_overwritten_unseen(shows):
     _start(page).press("ArrowRight")
     _key(page, "Save").click()
     _saved(page)
-    assert _stored(store, first) == {"intro": (5000, 90_000, False), "credits": theirs}
     _tab(page, "Credits").click()
+    _key(page, "Save").click()
     expect(page.locator("footer.do .bad")).to_contain_text("changed somewhere else")
     expect(_start(page)).to_have_attribute("aria-valuenow", str(DURATION - 95_000))
+    assert _stored(store, first) == {"intro": (5000, 90_000, False), "credits": theirs}
     _key(page, "Save").click()
     _saved(page)
     assert _stored(store, first)["credits"] == (DURATION - 95_000, DURATION, False)
+
+
+def test_a_save_that_waits_for_its_turn_keeps_to_what_he_saw(shows):
+    app, (first, *_), store = shows
+    page = app.page
+    app.open(f"/skip/{first}?kind=intro")
+    _add(page)
+    held = []
+    page.route("**/api/reprise/skips", lambda route: route.continue_() if held else held.append(route))
+    _key(page, "Save").click()
+    _until(page, lambda: held)
+    _tab(page, "Credits").click()
+    _add(page)
+    _key(page, "Save").click()  # waits until the intro is answered
+    theirs = (DURATION - 60_000, DURATION - 40_500, True)
+    _elsewhere(app, first, kind="credits", start_ms=theirs[0], end_ms=theirs[1], scene_follows=True)
+    held[0].continue_()
+
+    expect(page.locator("footer.do .bad")).to_contain_text("changed somewhere else")
+    assert _stored(store, first) == {"intro": ADDED_INTRO, "credits": theirs}
 
 
 def test_credits_that_stop_a_second_before_the_end_for_a_scene_stay_that_way(shows):
