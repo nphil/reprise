@@ -596,6 +596,64 @@ class RepriseStore:
         with self.marker_store._reading() as c:
             return c.execute("SELECT value FROM reprise_catalogue_stamp WHERE id=1").fetchone()[0]
 
+    def skips_generation(self):
+        """A number that moves whenever the library's files, their skips or the owner's answers change (counted since
+        the app started), so what ``unanswered_skips`` said still holds while it stays the same."""
+        return self.marker_store.reprise_skips_generation
+
+    def unanswered_skips(self):
+        """``{(version_id, kind): (start_ms, end_ms)}`` of every skip of the library's files that the owner has not
+        answered: what Reprise proposes or sent by itself, else Plex's own marker; Reprise's first. One statement that
+        packs its answer into one row (see ``catalogue``): a library of thousands of files costs a few milliseconds."""
+        with self.marker_store._reading() as c:
+            packed = c.execute(
+                """
+                WITH live AS (
+                    SELECT version_id, MIN(rowid) AS seen, metadata FROM reprise_bindings WHERE active=1
+                    GROUP BY version_id
+                ),
+                answered AS (
+                    SELECT g.version_id, json_extract(g.data,'$.kind') AS kind FROM reprise_ranges g
+                    WHERE json_extract(g.data,'$.origin')=:owner AND json_extract(g.data,'$.action')='skip'
+                        AND json_extract(g.data,'$.review_status')='approved' AND NOT EXISTS (
+                            SELECT 1 FROM reprise_manual_overrides o
+                            WHERE o.version_id=g.version_id AND o.range_id=g.id AND o.actor=:auto
+                        )
+                    UNION SELECT version_id, json_extract(data,'$.kind') FROM reprise_manual_overrides
+                    WHERE actor=:owner AND json_extract(data,'$.action')='skip'
+                        AND json_extract(data,'$.review_status')='approved'
+                    UNION SELECT version_id, kind FROM reprise_no_skip
+                ),
+                ours AS (
+                    SELECT g.version_id, json_extract(g.data,'$.kind') AS kind,
+                        MIN(json_extract(g.data,'$.start_ms')) AS a, MAX(json_extract(g.data,'$.end_ms')) AS b
+                    FROM reprise_ranges g JOIN reprise_decision_results r ON r.version_id=g.version_id
+                    WHERE r.status='complete' AND r.policy_version IN (SELECT value FROM json_each(:policies))
+                        AND json_extract(g.data,'$.action')='skip'
+                        AND json_extract(g.data,'$.review_status') IN ('proposed','approved')
+                    GROUP BY 1, 2
+                ),
+                plex AS (
+                    SELECT l.version_id, json_extract(w.value,'$.kind') AS kind,
+                        json_extract(w.value,'$.start_ms') AS a, json_extract(w.value,'$.end_ms') AS b, MIN(w.key)
+                    FROM live l, json_each(l.metadata,'$.candidates') w
+                    GROUP BY 1, 2
+                ),
+                spans AS (
+                    SELECT version_id, kind, a, b, 0 AS marker FROM ours
+                    UNION ALL
+                    SELECT version_id, kind, a, b, 1 FROM plex
+                    WHERE version_id || kind NOT IN (SELECT version_id || kind FROM ours)
+                )
+                SELECT json_group_array(json_array(s.marker, l.seen, s.version_id, s.kind, s.a, s.b))
+                FROM spans s JOIN live l ON l.version_id=s.version_id
+                WHERE s.kind IN ('intro','credits') AND s.a IS NOT NULL AND s.b IS NOT NULL
+                    AND s.version_id || s.kind NOT IN (SELECT version_id || kind FROM answered WHERE kind IS NOT NULL)
+                """,
+                {"owner": ORIGIN_OWNER, "auto": AUTO_ACTOR, "policies": json.dumps(ACCEPTED_POLICY_VERSIONS)},
+            ).fetchone()[0]
+        return {(version_id, kind): (int(a), int(b)) for _, _, version_id, kind, a, b in sorted(json.loads(packed))}
+
     def media_file_count(self):
         """How many distinct files Reprise has read from the media server: one indexed count, no document parsed."""
         with self.marker_store._reading() as c:

@@ -249,6 +249,8 @@ class AutoSender:
     TABLE = _ATTEMPTS_TABLE  # where this sender writes down what it decided (a fixed name, never request data)
     # ``(version id, now)``: True while the episode has to wait for its next picks (``SelfReliance.before_send``).
     before_send: Callable[[str, float], bool] | None = None
+    # ``(version id, kind, start, end)``: why that skip may not be sent unasked (``TalkUnder.hold``).
+    talk_under: Callable[[str, str, int, int], str | None] | None = None
 
     def __init__(
         self,
@@ -433,6 +435,9 @@ class AutoSender:
 
     def _dispatch(self, version_id, revision, result, bindings, meta, runs, now):
         """Send ``runs`` (``{kind: pieces}``) when Plex can take them exactly and today's backup exists."""
+        runs, talked = self._without_talk(version_id, runs)
+        if not runs:
+            return self._decline(version_id, revision, " ".join(talked), now)
         kinds, why = self._projectable(result, bindings, runs)
         if not kinds:
             return self._decline(version_id, revision, why, now)
@@ -447,6 +452,17 @@ class AutoSender:
             return "waiting"
         pieces = [piece for kind in kinds for piece in runs[kind]]
         return self._send(version_id, revision, bindings[0][0], label_of(meta), kinds, pieces, now, copies)
+
+    def _without_talk(self, version_id, runs):
+        """``(runs, notes)`` without the kinds somebody talks under, in this file or another copy of the episode."""
+        kept, notes = dict(runs), []
+        if self.talk_under:
+            for copy in (version_id, *self.service.store.other_copies(version_id)):
+                for kind, pieces in list(kept.items()):
+                    if note := self.talk_under(copy, kind, pieces[0].start_ms, pieces[-1].end_ms):
+                        notes.append(note)
+                        del kept[kind]
+        return kept, notes
 
     def _copies(self, version_id, revision, runs, kinds, now):
         """The other copies of the episode, each ready to be sent together with this one (``[_Copy]``, empty when this

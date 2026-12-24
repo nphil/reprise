@@ -45,6 +45,7 @@ from . import (
     shadow,
     showpattern,
     storyunder,
+    talkunder,
     truthcases,
 )
 from . import visionmatch as vm
@@ -578,6 +579,12 @@ def pattern_findings(plain: Mapping[str, replay.Answer], shown: Mapping[str, rep
     return found
 
 
+def _ffmpeg() -> str:
+    from ..gpu.ffmpeg_capabilities import ffmpeg_binary
+
+    return ffmpeg_binary()
+
+
 class SelfReliance:
     """Runs the abilities over the library one episode at a time and keeps their record (see ``shadow``)."""
 
@@ -609,6 +616,7 @@ class SelfReliance:
         self._tails: OrderedDict[str, vm.Frames] = OrderedDict()
         self._previews_later: dict[str, float] = {}
         self._story_looked = 0.0
+        self.talk = talkunder.TalkUnder(service, state, record, clock=clock, ffmpeg=_ffmpeg)
 
     # what the cross-check reads
 
@@ -656,9 +664,7 @@ class SelfReliance:
     # the pass
 
     def _eyes(self, path: str, cfg: localvision.Config) -> Eyes:
-        from ..gpu.ffmpeg_capabilities import ffmpeg_binary
-
-        return Eyes(path, localvision.FfmpegSource(ffmpeg_binary()), cfg)
+        return Eyes(path, localvision.FfmpegSource(_ffmpeg()), cfg)
 
     def run(self, now: float | None = None) -> None:
         """One pass, called every minute by the scheduler: settle the record, then look at one more episode."""
@@ -680,7 +686,7 @@ class SelfReliance:
                 self.fill_next()
             if not (self._hold() or self._paused()):
                 self.watch_openings(now)
-            extras = [self.watch_previews, self.raise_stories]
+            extras = [self.watch_previews, self.raise_stories, self.talk.watch]
             if version_id is None or now - self._story_looked >= STORY_GAP_S:
                 extras.append(self.watch_stories)
             for extra in extras:

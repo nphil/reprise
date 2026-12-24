@@ -454,6 +454,30 @@ class TestPlexSettings:
         assert url == "http://elsewhere:32400/identity" and "plex-secret-token" not in str(sent)
         assert plex_of(saved) == before
 
+    def test_the_connected_plex_can_move_while_plex_tv_is_away(self, owner, saved, monkeypatch):
+        from media_preview_generator.web.routes import api_app
+
+        his_plex(monkeypatch)
+
+        def away(*_):
+            raise api_app.requests.RequestException
+
+        monkeypatch.setattr(api_app, "account_servers", away)
+
+        answer = owner.patch("/api/app/settings", json={"plex": {"url": "http://new-home:32400"}})
+
+        assert answer.status_code == 200, answer.text
+        assert plex_of(saved)["url"] == "http://new-home:32400"
+
+    def test_a_check_that_holds_sends_back_while_it_watches_can_be_switched_off_and_on(self, owner):
+        def shown():
+            return {a["name"]: a["on"] for a in owner.get("/api/app/settings/expert").get_json()["abilities"]}
+
+        assert shown()["talk_inside"] is True
+        for on in (False, True):
+            assert owner.post("/api/reprise/abilities", json={"name": "talk_inside", "on": on}).status_code == 200
+            assert shown()["talk_inside"] is on
+
     def test_the_route_for_emby_and_jellyfin_cannot_move_plex(self, owner, saved):
         answer = owner.patch("/api/app/extras/servers/plex-home", json={"url": "http://elsewhere:32400"})
 

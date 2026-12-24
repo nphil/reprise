@@ -197,27 +197,26 @@ def judge_underneath(cfg: Config, jpeg: bytes) -> bool | None:
     return answer["picture"] == "scene"
 
 
+def ask_text(cfg: Config, question: str, schema: dict) -> dict | None:
+    """The model's JSON answer about a piece of text; None when it could not be asked or answered oddly."""
+    return _chat(cfg, [{"type": "text", "text": question}], schema, 40)
+
+
 def _ask(cfg: Config, jpeg: bytes, prompt: str, schema: dict) -> dict | None:
+    picture = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}}
+    return _chat(cfg, [{"type": "text", "text": prompt}, picture], schema, 40)
+
+
+def _chat(cfg: Config, content: list, schema: dict, max_tokens: int) -> dict | None:
     body = json.dumps(
         {
             "model": cfg.model,
             "temperature": 0,
-            "max_tokens": 40,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()},
-                        },
-                    ],
-                }
-            ],
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": content}],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "frame", "strict": True, "schema": schema},
+                "json_schema": {"name": "answer", "strict": True, "schema": schema},
             },
         }
     ).encode()

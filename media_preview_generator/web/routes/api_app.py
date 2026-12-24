@@ -101,9 +101,10 @@ def _reachable(server):
     return None
 
 
-def _own_server(url, token, verify_ssl=True):
+def _own_server(url, token, plex=None, verify_ssl=True):
     """Refuse an address that is not one of his own Plex servers. It is asked who it is without the sign-in, so the
-    sign-in only ever goes to a server of his."""
+    sign-in only ever goes to a server of his. A new address of ``plex``, the server that is connected, needs no answer
+    from plex.tv."""
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise ValueError("The address starts with http:// or https://.")
     try:
@@ -120,6 +121,8 @@ def _own_server(url, token, verify_ssl=True):
         found = answer.json()["MediaContainer"]["machineIdentifier"]
     except (ValueError, KeyError, TypeError):
         found = None
+    if found and found == (plex or {}).get("server_identity"):
+        return
     try:
         his = account_servers(get_settings_manager(), token) if found else []
     except requests.RequestException:
@@ -134,8 +137,9 @@ def _plex_listing(url):
     token = settings.plex_sign_in
     if not token:
         raise ValueError("Sign in at Plex first.")
-    verify_ssl = (_plex_server(settings) or {}).get("verify_ssl", True)
-    _own_server(url, token, verify_ssl)
+    plex = _plex_server(settings) or {}
+    verify_ssl = plex.get("verify_ssl", True)
+    _own_server(url, token, plex, verify_ssl)
     config = server_config_from_dict(
         {
             "id": "new",
@@ -533,9 +537,15 @@ def create_app_blueprint(service):
             log_level=str(settings.get("log_level", "INFO")).upper(),
             plex_folder=(plex.get("output") or {}).get("plex_config_folder", ""),
             abilities=[
-                {"name": a["name"], "title": a["title"], "text": a["text"], "on": a["status"] == "on"}
+                {
+                    "name": a["name"],
+                    "title": a["title"],
+                    "text": a["text"],
+                    # One that holds sends back while it watches counts as on until it is kept off.
+                    "on": a["status"] == "on" if a["acts"] else a["status"] != shadow.KEPT_OFF,
+                }
                 for a in service.autopilot.abilities()
-                if shadow.CAPABILITIES[a["name"]].acts
+                if a["can_keep_off"]
             ],
             jobs=screens.jobs(service),
         )
@@ -623,7 +633,7 @@ def _set_plex(service, value):
         raise ValueError("Reprise is not connected to Plex yet.")
     if "url" in value and value["url"] != plex.get("url"):
         verify_ssl = value.get("verify_ssl", plex.get("verify_ssl", True))
-        _own_server(value["url"], (plex.get("auth") or {}).get("token"), verify_ssl)
+        _own_server(value["url"], (plex.get("auth") or {}).get("token"), plex, verify_ssl)
 
     def payload(saved):
         found = server_payload(saved, value)
