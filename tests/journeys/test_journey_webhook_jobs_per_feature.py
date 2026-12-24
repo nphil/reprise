@@ -1,24 +1,22 @@
-"""A webhook creates the jobs its file needs when it arrives: previews, Intro & Credits, loudness, each only where that
-feature is on for the file's library, and none waits for another.
+"""A webhook creates the jobs its file needs when it arrives: previews and loudness, each only where that feature is on
+for the file's library, and neither waits for the other. No Intro & Credits job: Reprise finds intros and credits itself.
 
-Before, every webhook made a preview job and the Intro & Credits job hung off it: with Previews off for the library
-(#423) the preview job blocked Intro & Credits until a worker allowed previews, then claimed nothing and retried five
-times; a Plex webhook for a library that's off in the app (#422) made a preview job that retried "file not found".
+A Plex webhook for a library that's off in the app (#422) used to make a preview job that retried "file not found".
 
-Real app, real JobManager (jobs.db), real webhook handlers and restart revival, real Intro & Credits and loudness job
-creation. Only the preview work (``run_processing``) and the Intro & Credits and loudness runs are stubbed.
+Real app, real JobManager (jobs.db), real webhook handlers and restart revival, real loudness job creation. Only the
+preview work (``run_processing``) and the loudness runs are stubbed.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
-from media_preview_generator.markers.job_runner import WEBHOOK_FILES
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 pytestmark = pytest.mark.journey
@@ -104,12 +102,9 @@ def previews():
 
 @pytest.fixture(autouse=True)
 def feature_runs():
-    """Intro & Credits and loudness jobs are created and started for real; their runs are out of scope here."""
-    with (
-        patch("media_preview_generator.markers.job_runner.run_intro_credits_job") as markers,
-        patch("media_preview_generator.loudness.job.run_loudness_job") as loudness,
-    ):
-        yield markers, loudness
+    """Loudness jobs are created and started for real; their runs are out of scope here."""
+    with patch("media_preview_generator.loudness.job.run_loudness_job") as loudness:
+        yield loudness
 
 
 def _jobs(kind):
@@ -131,74 +126,29 @@ def _starts_in(job) -> float:
 
 
 class TestPreviewsOffIntroCreditsOn:
-    """#423: Plex with Previews off on every library and Intro & Credits on for TV."""
+    """Plex with Previews off on every library and Intro & Credits on for TV: Reprise does that work, no job here."""
 
     @pytest.fixture()
     def app(self, make_app):
         return make_app([_server("plex-1", "plex", previews=False)])
 
-    def test_a_custom_webhook_makes_only_the_intro_credits_job(self, app, previews):
-        client = app.test_client()
-        with patch("media_preview_generator.web.webhooks.threading.Timer", MagicMock()):
-            response = client.post("/api/webhooks/custom", json={"file_path": EPISODE}, headers={"X-Auth-Token": TOKEN})
-        assert response.status_code == 202
-        assert _jobs(JOB_KIND_PREVIEWS) == []
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
-        assert markers.config["file_paths"] == [EPISODE]
-        assert markers.config["follows_job_id"] is None  # waits for no other job
-        assert 50 < _starts_in(markers) <= 60  # the webhook delay, so Plex can add the file first
-        assert previews == []
-
-    @pytest.mark.parametrize("source", ["sonarr", "radarr", "plex", "recently_added"])
-    def test_every_sender_route_makes_only_the_intro_credits_job(self, app, source):
+    @pytest.mark.parametrize("source", ["sonarr", "radarr", "plex", "recently_added", "custom"])
+    def test_a_webhook_tells_reprise_and_makes_no_job(self, app, source, monkeypatch):
         from media_preview_generator.web import webhooks as wh
+
+        nudges = []
+        autopilot = SimpleNamespace(nudge=lambda path, delay=0: nudges.append((path, delay)))
+        monkeypatch.setattr(
+            "media_preview_generator.reprise.service.get_service", lambda: SimpleNamespace(autopilot=autopilot)
+        )
 
         with app.app_context(), patch.object(wh.threading, "Timer", MagicMock()):
-            assert wh._schedule_webhook_job(source, "Show S01E01", EPISODE, early_scan=False) is True
+            assert wh._schedule_webhook_job(source, "Show S01E01", EPISODE, early_scan=False) is False
+
+        assert nudges == [(EPISODE, 60)]
         assert _jobs(JOB_KIND_PREVIEWS) == []
-        assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 1
+        assert _jobs(JOB_KIND_INTRO_CREDITS) == []
         assert wh._pending_batches == {}
-
-    def test_a_vendor_webhook_makes_only_the_intro_credits_job(self, app):
-        from media_preview_generator.web import webhooks as wh
-
-        with app.app_context():
-            job_id = wh.create_vendor_webhook_job(
-                source="plex", canonical_path=EPISODE, item_id_by_server={"plex-1": "9"}, server_id="plex-1"
-            )
-        assert _jobs(JOB_KIND_PREVIEWS) == []
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
-        assert job_id == markers.id
-        assert markers.config["webhook_item_id_hints"] == {EPISODE: {"plex-1": "9"}}
-
-    def test_episodes_of_a_season_share_one_intro_credits_job(self, app):
-        with app.app_context():
-            assert _sonarr(EPISODE)
-            assert _sonarr(EPISODE_2)
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
-        assert markers.config["file_paths"] == [EPISODE, EPISODE_2]
-        assert markers.config[WEBHOOK_FILES] is True
-
-    def test_a_repeat_of_the_same_webhook_is_a_duplicate(self, app):
-        with app.app_context():
-            assert _sonarr(EPISODE)
-            assert _sonarr(EPISODE) is False
-        assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 1
-
-    def test_the_intro_credits_job_survives_a_restart_during_the_delay(self, app):
-        import media_preview_generator.web.jobs as jobs_mod
-        from media_preview_generator.web import app as app_mod
-        from media_preview_generator.web.jobs import JobStatus
-
-        with app.app_context():
-            assert _sonarr(EPISODE)
-            with jobs_mod._job_lock:
-                jobs_mod._job_manager = None
-            jobs_mod.get_job_manager(app.config_dir)
-            app_mod._requeue_interrupted_on_startup(app.config_dir)
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
-        assert markers.status is JobStatus.PENDING
-        assert _starts_in(markers) > 0  # still waits out what's left of the delay, not the whole delay again
 
 
 class TestLibraryOffInTheApp:
@@ -249,49 +199,20 @@ class TestPreviewsOn:
         plex["output"] = {"adapter": "plex_bundle", "plex_config_folder": str(plex_cfg)}
         return make_app([plex, _server("jf-1", "jellyfin")])
 
-    def test_previews_intro_credits_and_loudness_are_queued_together_and_none_waits(self, app, previews):
+    def test_previews_and_loudness_are_queued_together_and_neither_waits(self, app, previews):
         from media_preview_generator.web import webhooks as wh
 
         with app.app_context():
             assert _sonarr(EPISODE)
             (preview,) = _jobs(JOB_KIND_PREVIEWS)
-            (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
             (loudness,) = _jobs(JOB_KIND_LOUDNESS)
-            assert markers.config["follows_job_id"] is None
             assert loudness.config["follows_job_id"] is None
             assert 50 < _starts_in(loudness) <= 60
             (key,) = wh._pending_batches
             wh._execute_webhook_job(key)
         assert previews == [{"job_id": preview.id, "webhook_paths": [EPISODE]}]
-        assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 1  # the preview run queues no second one
+        assert _jobs(JOB_KIND_INTRO_CREDITS) == []
         assert len(_jobs(JOB_KIND_LOUDNESS)) == 1
-
-    @pytest.mark.parametrize(
-        ("hints", "server_id_filter", "expected_pin"),
-        [
-            ({"jf-1": "abc"}, None, "jf-1"),  # a non-Plex originator publishes to itself
-            ({"plex-1": "9"}, None, None),  # a Plex originator fans out
-            ({"jf-1": "abc"}, "plex-1", "plex-1"),  # the explicit pin wins
-        ],
-        ids=["jellyfin", "plex", "explicit-pin"],
-    )
-    def test_a_vendor_webhooks_intro_credits_job_publishes_where_its_previews_do(
-        self, app, hints, server_id_filter, expected_pin
-    ):
-        from media_preview_generator.web import webhooks as wh
-
-        with app.app_context():
-            preview_id = wh.create_vendor_webhook_job(
-                source="jellyfin",
-                canonical_path=EPISODE,
-                item_id_by_server=hints,
-                server_id=next(iter(hints)),
-                server_id_filter=server_id_filter,
-            )
-        (preview,) = _jobs(JOB_KIND_PREVIEWS)
-        assert preview.id == preview_id
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
-        assert markers.config.get("server_id") == expected_pin
 
     def test_a_file_no_library_holds_gets_no_job_and_the_log_says_why(self, app):
         from loguru import logger
@@ -310,8 +231,8 @@ class TestPreviewsOn:
         assert UNKNOWN in line
 
 
-class TestABatchStaysOneJobOfEachKind:
-    """Files a sender reports one at a time join the waiting job of each kind, as they'd share a webhook batch."""
+class TestABatchStaysOneLoudnessJob:
+    """Files a sender reports one at a time join the waiting loudness job, as they'd share a webhook batch."""
 
     MOVIE_A = "/data/tv/Film A (2020)/Film A (2020).mkv"
     MOVIE_B = "/data/tv/Film B (2021)/Film B (2021).mkv"
@@ -320,28 +241,24 @@ class TestABatchStaysOneJobOfEachKind:
     def app(self, make_app):
         return make_app([_server("plex-1", "plex", previews=False, loudness=True)])
 
-    def test_a_season_pack_makes_one_intro_credits_and_one_loudness_job(self, app):
+    def test_a_season_pack_makes_one_loudness_job(self, app):
         with app.app_context():
             assert _sonarr(EPISODE)
             assert _sonarr(EPISODE_2)
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
         (loudness,) = _jobs(JOB_KIND_LOUDNESS)
-        assert markers.config["file_paths"] == [EPISODE, EPISODE_2]
         assert loudness.config["file_paths"] == [EPISODE, EPISODE_2]
         assert loudness.library_name == "Plex loudness · 2 files"
 
-    def test_movies_from_one_sender_share_their_jobs(self, app):
+    def test_movies_from_one_sender_share_their_job(self, app):
         from media_preview_generator.web import webhooks as wh
 
         with app.app_context(), patch.object(wh.threading, "Timer", MagicMock()):
             assert wh._schedule_webhook_job("radarr", "Film A", self.MOVIE_A, early_scan=False)
             assert wh._schedule_webhook_job("radarr", "Film B", self.MOVIE_B, early_scan=False)
-        (markers,) = _jobs(JOB_KIND_INTRO_CREDITS)
         (loudness,) = _jobs(JOB_KIND_LOUDNESS)
-        assert markers.config["file_paths"] == [self.MOVIE_A, self.MOVIE_B]
         assert loudness.config["file_paths"] == [self.MOVIE_A, self.MOVIE_B]
 
-    def test_another_sender_or_pin_gets_its_own_jobs(self, app):
+    def test_another_sender_or_pin_gets_its_own_job(self, app):
         from media_preview_generator.web import webhooks as wh
 
         with app.app_context(), patch.object(wh.threading, "Timer", MagicMock()):
@@ -350,7 +267,6 @@ class TestABatchStaysOneJobOfEachKind:
             film_c = self.MOVIE_B.replace("Film B (2021)", "Film C (2022)")
             assert wh._schedule_webhook_job("radarr", "Film C", film_c, server_id="plex-1", early_scan=False)
         assert len(_jobs(JOB_KIND_LOUDNESS)) == 3
-        assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 3
 
     def test_a_loudness_job_that_has_sealed_its_files_takes_no_more(self, app):
         from media_preview_generator.loudness.job import _seal_files

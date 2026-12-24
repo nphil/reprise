@@ -19,9 +19,15 @@ export class Edit {
   failed = $state('');
   /** The page itself did not load. */
   lost = $state('');
-  done = $state<{ state: Answer['state'] | null; message: string; undo: (() => Promise<void>) | null } | null>(null);
+  done = $state<{ state: Answer['state'] | null; message: string; undo: (() => Promise<void>) | null; undone?: boolean } | null>(null);
   /** He is putting in a skip that was not there. */
   adding = $state(false);
+  /** He said a scene follows the credits. */
+  scene = $state(false);
+  /** Credits that end here stop just before the end: only he knows whether a scene follows. */
+  private unsure = $state(-1);
+  /** What he moved on the other one and has not saved; one tap saves both. */
+  drafts = $state<Partial<Record<Kind, Span>>>({});
   readonly id: string;
 
   constructor(id: string, kind: Kind | null) {
@@ -44,8 +50,15 @@ export class Edit {
     return !s || s.start_ms !== this.start || s.end_ms !== this.end;
   }
 
+  /** Whether he has to say if a scene follows the credits, before they can be saved. */
+  get sceneAsked() {
+    return this.unsure === this.end;
+  }
+
   load = async (kind: Kind | null) => {
     this.lost = '';
+    this.start = this.end = 0;
+    this.drafts = {};
     try {
       this.view = await get<EpisodePage>(`/api/app/episode/${encodeURIComponent(this.id)}`);
       this.show(kind ?? this.view.questions[0]?.kind ?? KINDS.find((k) => this.view!.skips.some((s) => s.kind === k)) ?? 'intro');
@@ -55,13 +68,23 @@ export class Edit {
   };
 
   show = (kind: Kind) => {
+    const { [this.kind]: _, ...drafts } = this.drafts;
+    this.drafts = this.moved && this.end > this.start ? { ...drafts, [this.kind]: { start_ms: this.start, end_ms: this.end } } : drafts;
     this.kind = kind;
+    this.scene = false;
+    this.unsure = -1;
     this.done = null;
     this.failed = '';
     this.adding = false;
     this.near = [null, null];
     this.far = [null, null];
-    this.back();
+    const mine = this.drafts[kind];
+    if (!mine) return this.back();
+    this.adding = !this.from;
+    this.start = mine.start_ms;
+    this.end = mine.end_ms;
+    this.look(0);
+    this.look(1);
   };
   /** To where it stood. */
   back = () => {
@@ -76,6 +99,8 @@ export class Edit {
   add = () => {
     const { duration_ms } = this.view!;
     this.adding = true;
+    this.scene = false;
+    this.unsure = -1;
     this.done = null;
     [this.start, this.end] = this.kind === 'intro' ? [0, Math.min(90000, duration_ms)] : [Math.max(0, duration_ms - 90000), duration_ms];
     this.look(0);
@@ -112,40 +137,76 @@ export class Edit {
     try {
       await work();
     } catch (error) {
-      this.failed = troubleOf(error).text;
+      const trouble = troubleOf(error);
+      if (trouble.ask) this.unsure = this.end;
+      else this.failed = trouble.text;
     }
     this.busy = false;
   }
-  private take(said: Answer) {
+  /** What the server holds now, after `kind` changed. */
+  private take(kind: Kind, said: Answer) {
     const { skip } = said;
-    const { kind } = this;
     const view = this.view!;
     const others = view.skips.filter((s) => s.kind !== kind);
     this.view = { ...view, revision: said.revision, skips: skip ? [...others, { ...skip, state: said.state }] : others, questions: view.questions.filter((q) => q.kind !== kind) };
+    const { [kind]: _, ...drafts } = this.drafts;
+    this.drafts = drafts;
+    answer(this.id, kind);
+    if (kind !== this.kind) return;
     if (skip) {
       this.start = skip.start_ms;
       this.end = skip.end_ms;
     }
     this.adding = false;
-    answer(this.id, kind);
-    this.done = { state: said.state, message: said.message, undo: () => this.ask(async () => this.take(await post<Answer>('/api/reprise/skips/undo', { undo: said.undo }))) };
   }
+  private finish(kinds: Kind[], said: Answer[], undone = false) {
+    const last = said.at(-1)!;
+    const undo = () =>
+      this.ask(async () => {
+        const back: Answer[] = [];
+        for (const [i, a] of said.entries()) {
+          back.push(await post<Answer>('/api/reprise/skips/undo', { undo: a.undo }));
+          this.take(kinds[i]!, back[i]!);
+        }
+        this.finish(kinds, back, !undone);
+      });
+    this.done = { state: last.state, message: last.message, undo, undone };
+  }
+  private put = (kind: Kind, rest: Record<string, unknown>) =>
+    post<Answer>('/api/reprise/skips', { media_version_id: this.id, kind, expected_revision: this.view!.revision, ...rest });
 
   save = () =>
-    this.ask(async () =>
-      this.take(
-        await post<Answer>('/api/reprise/skips', {
-          media_version_id: this.id,
-          kind: this.kind,
-          start_ms: Math.round(this.start),
-          end_ms: Math.round(this.end),
-          // He saw the picture the story goes on with: the credits end there, not at the end of the file.
-          scene_follows: this.kind === 'credits' && !toEnd(this.end, this.view!.duration_ms),
-          expected_revision: this.view!.revision,
-        }),
-      ),
-    );
-  none = () => this.ask(async () => this.take(await post<Answer>('/api/reprise/skips', { media_version_id: this.id, kind: this.kind, none: true, expected_revision: this.view!.revision })));
+    this.ask(async () => {
+      const now = this.kind;
+      const other = KINDS.find((k) => k !== now && this.drafts[k]);
+      const scene = now === 'credits' && this.scene && !toEnd(this.end, this.view!.duration_ms);
+      const said = [await this.put(now, { start_ms: Math.round(this.start), end_ms: Math.round(this.end), ...(scene && { scene_follows: true }) })];
+      this.take(now, said[0]!);
+      this.finish([now], said);
+      if (!other) return;
+      const { start_ms, end_ms } = this.drafts[other]!;
+      try {
+        said.push(await this.put(other, { start_ms: Math.round(start_ms), end_ms: Math.round(end_ms) }));
+      } catch (error) {
+        this.show(other); // it was not taken: he sees it, and why
+        throw error;
+      }
+      this.take(other, said[1]!);
+      this.finish([now, other], said);
+    });
+  none = () =>
+    this.ask(async () => {
+      const said = await this.put(this.kind, { none: true });
+      this.take(this.kind, said);
+      this.finish([this.kind], [said]);
+    });
+  /** He says whether a scene follows the credits, and that is all there was to ask. */
+  sceneIs = (follows: boolean) => {
+    this.scene = follows;
+    this.unsure = -1;
+    if (!follows) this.end = this.view!.duration_ms;
+    return this.save();
+  };
 
   /** His own skip was fine: the question goes, the skip stays. */
   leave = () =>

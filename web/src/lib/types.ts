@@ -1,6 +1,8 @@
 /** What the server says when it refuses: one sentence for the screen. */
 export interface Trouble {
   text: string;
+  /** What has to be said before it can be done. */
+  ask?: string;
   status: number;
 }
 

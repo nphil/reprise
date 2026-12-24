@@ -1733,7 +1733,7 @@ class TestRestart:
         before = JobManager(config_dir=config_dir)
         config = {
             "kind": JOB_KIND_INTRO_CREDITS,
-            "source": "sonarr",
+            "source": "manual",
             "libraries": [],
             "file_paths": ["/data/tv/a.mkv"],
             "follows_job_id": "prev-1",
@@ -3314,7 +3314,7 @@ class TestRetryWait:
 
 
 class TestLeftoverJobsAfterRestart:
-    """Interrupted Intro & Credits jobs that no thread will run must not block their schedule or absorb webhooks."""
+    """Interrupted Intro & Credits jobs that no thread will run are settled, not left pending."""
 
     SERVERS = [
         {
@@ -3367,14 +3367,10 @@ class TestLeftoverJobsAfterRestart:
         return after, sm, start, (scheduled.id, follow_up.id, preview.id)
 
     @pytest.mark.parametrize(("auto_requeue", "age_hours"), [(False, 0), (True, 13)], ids=["requeue-off", "too-old"])
-    def test_unrevived_jobs_are_failed_so_schedules_and_webhooks_start_new_ones(
-        self, tmp_path, monkeypatch, auto_requeue, age_hours
-    ):
-        from media_preview_generator.markers import triggers
+    def test_unrevived_jobs_are_failed(self, tmp_path, monkeypatch, auto_requeue, age_hours):
         from media_preview_generator.web.jobs import JobStatus
-        from media_preview_generator.web.scheduler import _start_scheduled_intro_credits_job
 
-        after, sm, start, (scheduled_id, follow_up_id, preview_id) = self._boot(
+        after, _sm, start, (scheduled_id, follow_up_id, preview_id) = self._boot(
             tmp_path, monkeypatch, auto_requeue=auto_requeue, age_hours=age_hours
         )
 
@@ -3389,24 +3385,6 @@ class TestLeftoverJobsAfterRestart:
         stored = type(after)(config_dir=str(tmp_path)).get_job(scheduled_id)
         assert stored.status is JobStatus.FAILED
 
-        create = MagicMock()
-        with (
-            patch("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: after),
-            patch("media_preview_generator.markers.triggers.create_intro_credits_job", create),
-        ):
-            _start_scheduled_intro_credits_job(MagicMock(), "sched-1", [], "TV", None, None)
-        create.assert_called_once()
-
-        with (
-            patch.object(triggers, "get_settings_manager", lambda: sm),
-            patch.object(triggers, "get_job_manager", lambda: after),
-            patch.object(triggers, "start_intro_credits_job_async"),
-        ):
-            new_follow_up = triggers.submit_webhook_follow_up(
-                preview_job_id="p2", paths=["/media/tv/S/X.mkv"], source="sonarr"
-            )
-        assert new_follow_up is not None
-
     def test_revived_jobs_are_not_failed(self, tmp_path, monkeypatch):
         from media_preview_generator.web.jobs import JobStatus
 
@@ -3417,13 +3395,78 @@ class TestLeftoverJobsAfterRestart:
         assert all(after.get_job(j).status is JobStatus.PENDING for j in (scheduled_id, follow_up_id, preview_id))
 
 
+class TestUnaskedJobsEndWithoutRunning:
+    """Reprise finds intros and credits itself: only a job the owner asked for by hand still runs."""
+
+    @pytest.fixture
+    def jm(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.jobs import JobManager
+
+        jm = JobManager(config_dir=str(tmp_path))
+        monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
+        return jm
+
+    @pytest.mark.parametrize("source", ["sonarr", "radarr", "plex", "schedule", "recently_added", "reconcile", None])
+    def test_a_queued_job_nobody_asked_for_is_completed_quietly(self, jm, monkeypatch, source):
+        from media_preview_generator.web.jobs import JobStatus
+
+        monkeypatch.setattr(job_runner, "run_intro_credits_job", MagicMock(side_effect=AssertionError("ran")))
+        job = jm.create_job(library_name="old", kind=JOB_KIND_INTRO_CREDITS, config={"source": source})
+
+        with patch.object(job_runner, "threading") as threading_mod:
+            job_runner.start_intro_credits_job_async(job.id)
+
+        threading_mod.Thread.assert_not_called()
+        done = jm.get_job(job.id)
+        assert done.status is JobStatus.COMPLETED
+        assert done.error is None
+
+    @pytest.mark.parametrize("source", ["manual", "inspector", "inspector_season"])
+    def test_a_job_the_owner_asked_for_still_runs(self, jm, monkeypatch, source):
+        runs = []
+        monkeypatch.setattr(job_runner, "run_intro_credits_job", runs.append)
+        job = jm.create_job(library_name="mine", kind=JOB_KIND_INTRO_CREDITS, config={"source": source})
+
+        with patch.object(job_runner, "threading") as threading_mod:
+            job_runner.start_intro_credits_job_async(job.id)
+        threading_mod.Thread.call_args.kwargs["target"]()
+
+        assert runs == [job.id]
+
+    def test_ending_a_queued_retry_also_ends_its_chains_row(self, jm):
+        from media_preview_generator.web.jobs import JobStatus
+
+        head = jm.create_job(library_name="head", kind=JOB_KIND_INTRO_CREDITS, config={"source": "sonarr"})
+        jm.upsert_retry_chain_job(
+            canonical_path="",
+            basename="",
+            attempt=1,
+            max_attempts=3,
+            next_run_at=None,
+            wait_seconds=30,
+            outcome="scheduled",
+            originating_job_id=head.id,
+            reason=None,
+        )
+        retry = jm.create_job(
+            library_name="Retry: head",
+            kind=JOB_KIND_INTRO_CREDITS,
+            config={"source": "sonarr", "is_retry": True, "parent_job_id": head.id, "retry_attempt": 1},
+        )
+
+        job_runner.start_intro_credits_job_async(retry.id)
+
+        assert jm.get_job(retry.id).status is JobStatus.COMPLETED
+        assert jm.get_job(head.id).status is JobStatus.COMPLETED
+
+
 class TestStartAsync:
     @pytest.fixture(autouse=True)
     def existing_job(self, monkeypatch):
         jm = MagicMock()
         from media_preview_generator.web.jobs import Job
 
-        jm.get_job.side_effect = lambda job_id: Job(id=job_id, kind=JOB_KIND_INTRO_CREDITS)
+        jm.get_job.side_effect = lambda job_id: Job(id=job_id, kind=JOB_KIND_INTRO_CREDITS, config={"source": "manual"})
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
 
     def test_starts_one_daemon_thread_and_forgets_the_job_when_it_ends(self, monkeypatch):
@@ -3471,7 +3514,7 @@ class TestStartAsync:
     )
     def test_config_overrides_are_merged_only_when_they_change_something(self, monkeypatch, overrides, updated):
         jm = MagicMock()
-        jm.get_job.return_value = MagicMock(config={"force": False, "libraries": []})
+        jm.get_job.return_value = MagicMock(config={"force": False, "libraries": [], "source": "manual"})
         monkeypatch.setattr(job_runner, "get_job_manager", lambda: jm)
         monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
         job_runner.start_intro_credits_job_async("start-5", overrides)
@@ -3485,7 +3528,9 @@ class TestStartAsync:
         from media_preview_generator.web.jobs import PAUSED_BY_SCHEDULE, JobManager
 
         jm = JobManager(config_dir=str(tmp_path))
-        job = jm.create_job(library_name="A", kind=JOB_KIND_INTRO_CREDITS, config={"libraries": [], "force": False})
+        job = jm.create_job(
+            library_name="A", kind=JOB_KIND_INTRO_CREDITS, config={"libraries": [], "force": False, "source": "manual"}
+        )
         jm.start_job(job.id)
         last_active_at = job.config["last_active_at"]
         # A stop tick between the resume's read of the config and its write (either writer).
@@ -3503,6 +3548,7 @@ class TestStartAsync:
         assert jm.get_job(job.id).config == {
             "libraries": [],
             "force": True,
+            "source": "manual",
             "last_active_at": last_active_at,
             PAUSED_BY_SCHEDULE: True,
             "pause_reasons": ["schedule"],

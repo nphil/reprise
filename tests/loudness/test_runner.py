@@ -553,17 +553,6 @@ def test_follow_up_never_broadens_an_explicit_plex_or_unknown_pin(
         ]
 
 
-def test_a_failing_loudness_job_never_costs_the_webhooks_intro_job(monkeypatch):
-    from media_preview_generator.markers import triggers
-
-    submit = MagicMock(return_value=["intro-job"])
-    monkeypatch.setattr(triggers, "submit_follow_ups", submit)
-    monkeypatch.setattr(triggers, "_server_configs", MagicMock(side_effect=RuntimeError("settings unreadable")))
-    assert triggers.submit_webhook_jobs(paths=["/m/a.mkv"], source="sonarr", pin=None) == ["intro-job"]
-    assert submit.call_args.kwargs["preview_job_id"] is None
-    assert submit.call_args.kwargs["delay_s"] == 0
-
-
 def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview(follow_up, monkeypatch):
     triggers, created = follow_up
     monkeypatch.setattr("media_preview_generator.loudness.settings.loudness_enabled_anywhere", lambda configs: True)

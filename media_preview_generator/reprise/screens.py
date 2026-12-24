@@ -15,7 +15,7 @@ from datetime import datetime
 from loguru import logger
 
 from ..quiet_hours import quiet_hours_weekly_mask
-from . import approvals, recovery
+from . import approvals, onestep, recovery
 from .autosend import LOCAL_FAILED_KEY, UNCERTAIN_KEY
 from .identity import one_look
 from .models import is_owner_span
@@ -81,6 +81,14 @@ def _skip(kind, plex, written, approved, removed, sending):
     return None
 
 
+def _under_way(store, ids):
+    """``{(version_id, kind): what is still to be done in Plex}`` for what he changed and Plex does not have yet."""
+    changes = {(c["episode"], c["kind"]): c["pending"] for c in store.owner_changes()}
+    if not changes:
+        return {}
+    return {(i, kind): changes.get((key, kind)) for i, key in store.episode_keys(ids).items() for kind in KINDS}
+
+
 def episodes(service, version_ids, *, live=False):
     """``{version_id: episode}`` with the skips each has. ``live`` asks Plex what it serves now; without it (and for a
     Plex that does not answer) the markers of the last library reading count."""
@@ -93,6 +101,7 @@ def episodes(service, version_ids, *, live=False):
         where = store.places(ids)
         written = store.written_spans_by_episode(ids)
         removed = store.no_skip(ids)
+        under_way = _under_way(store, ids)
         sending = approvals.sending(service)["enabled"]
     served, hidden = {}, {}
     if live:
@@ -125,6 +134,11 @@ def episodes(service, version_ids, *, live=False):
             )
             plex = plex and [{"start_ms": m["start_ms"], "end_ms": min(m["end_ms"], duration)} for m in plex]
             skip = _skip(kind, plex, wrote, approved, gone, sending)
+            todo = under_way.get((i, kind))
+            if todo == onestep.REMOVE:
+                continue
+            if skip and todo:
+                skip["state"] = "waiting" if sending else "saved"
             if skip:
                 skips.append(skip)
         found[i] = {

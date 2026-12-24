@@ -61,7 +61,6 @@ _QUIET_HOURS_PAUSE_PREFIX = "__qh_pause_"
 _QUIET_HOURS_RESUME_PREFIX = "__qh_resume_"
 _QUIET_HOURS_RECHECK = "__qh_recheck"
 _LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
-_MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
 _REPRISE_AUTOPILOT = "__reprise_autopilot"
 
@@ -364,9 +363,9 @@ def _has_scan_filters(cfg: dict) -> bool:
 def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
     """The libraries a whole-library scan job covers, or None when the job is not one.
 
-    Filtered scans (added-in-last-N-days and the like), webhook, retry, Recently Added and Check servers jobs, and
-    Intro & Credits jobs for explicit files, cover only part of a library and so return None. A job spanning several
-    servers' libraries also returns None: a schedule tick scans one server's libraries, or the same picks as one unpinned job.
+    Only a previews scan counts. Filtered scans (added-in-last-N-days and the like), webhook, retry and Recently Added
+    jobs cover only part of a library and so return None. A job spanning several servers' libraries also returns None:
+    a schedule tick scans one server's libraries, or the same picks as one unpinned job.
 
     Args:
         job: A job from the job manager.
@@ -375,7 +374,7 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         ``(server_id, library_ids)``: the server the job is pinned to (None = every server) and the library ids it
         scans (None = every library), or None when it does not scan whole libraries.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
+    from ..job_kinds import JOB_KIND_PREVIEWS
 
     cfg = job.config or {}
     if cfg.get("is_retry") or cfg.get("is_retry_chain") or cfg.get("webhook_paths"):
@@ -392,21 +391,6 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         if job.library_id:
             library_ids.add(str(job.library_id))
         return (job.server_id or cfg.get("server_id") or None, frozenset(library_ids) if library_ids else None)
-    if job.kind == JOB_KIND_INTRO_CREDITS:
-        if cfg.get("file_paths") or cfg.get("reconcile") or cfg.get("verify") or cfg.get("follows_job_id"):
-            return None
-        if _has_scan_filters(cfg):
-            return None
-        if cfg.get("source") not in ("manual", "schedule"):
-            return None
-        pin = cfg.get("server_id") or None
-        libraries = cfg.get("libraries") or []
-        if not libraries:
-            return (pin, None)
-        servers = {lib.get("server_id") for lib in libraries}
-        if len(servers) != 1:
-            return None
-        return (next(iter(servers)) or pin, frozenset(str(lib.get("library_id")) for lib in libraries))
     return None
 
 
@@ -545,117 +529,6 @@ def _pin_server_for_libraries(
     return inferred
 
 
-def _start_scheduled_intro_credits_job(
-    manager: "ScheduleManager",
-    schedule_id: str,
-    library_ids: list[str],
-    library_name: str,
-    priority: int | str | None,
-    server_id: str | None,
-    scan_filters: dict | None = None,
-    pairs: list[dict] | None = None,
-) -> bool:
-    """Create the Intro & Credits job for a schedule tick (LOW unless the schedule sets a priority).
-
-    Nothing is created while an Intro & Credits job of this schedule is still pending or running (a Check servers job it
-    queued before a switch doesn't count); that check and the creation are one step, so Run now beside a start tick
-    queues one job. A tick whose libraries can't be pinned to one server starts nothing rather than checking every
-    library. Chosen libraries outside the server's Intro & Credits selection are left out; a schedule with only a
-    server takes that server's selection.
-
-    Returns:
-        True when a job was created.
-    """
-    with _FIND_MARKERS_TICK_LOCK:
-        try:
-            from ..job_kinds import JOB_KIND_INTRO_CREDITS
-            from ..markers.ownership import marker_libraries
-            from ..markers.triggers import create_intro_credits_job
-            from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
-            from .jobs import PRIORITY_LOW, parse_priority
-            from .settings_manager import get_settings_manager
-
-            unfinished = _unfinished_schedule_job(schedule_id, JOB_KIND_INTRO_CREDITS)
-            if unfinished is not None:
-                logger.info(
-                    "Schedule {}: Intro & Credits job {} from an earlier run hasn't finished; not starting another",
-                    schedule_id,
-                    unfinished.id[:8],
-                )
-                return False
-            if pairs:
-                create_intro_credits_job(
-                    library_name=f"Intro & Credits: {library_name or 'all libraries'}",
-                    priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
-                    source="schedule",
-                    libraries=pairs,
-                    parent_schedule_id=schedule_id,
-                    scan_filters=scan_filters,
-                )
-                return True
-            server_id = _pin_server_for_libraries(schedule_id, "Intro & Credits", library_ids, server_id)
-            if library_ids and not server_id:
-                return False
-            if server_id:
-                entry = next(
-                    (
-                        e
-                        for e in get_settings_manager().get("media_servers") or []
-                        if isinstance(e, dict) and e.get("id") == server_id
-                    ),
-                    None,
-                )
-                try:
-                    cfg = server_config_from_dict(entry) if entry is not None else None
-                except UnsupportedServerTypeError:
-                    cfg = None
-                allowed = [lib.id for lib in marker_libraries(cfg)] if cfg is not None and cfg.enabled else []
-                if library_ids:
-                    names = {lib.id: lib.name for lib in cfg.libraries} if cfg is not None else {}
-                    outside = [names.get(lid) or lid for lid in library_ids if lid not in allowed]
-                    if outside:
-                        logger.warning(
-                            "Schedule {}: Intro & Credits isn't on for {} on server {}; those libraries are left out",
-                            schedule_id,
-                            outside,
-                            server_id,
-                        )
-                    library_ids = [lid for lid in library_ids if lid in allowed]
-                else:
-                    library_ids = allowed
-                if not library_ids:
-                    logger.warning(
-                        "Schedule {}: none of its libraries on server {} has Intro & Credits turned on; nothing to check",
-                        schedule_id,
-                        server_id,
-                    )
-                    return False
-            if _skip_if_already_scanned(
-                manager, schedule_id, JOB_KIND_INTRO_CREDITS, server_id, library_ids, library_name
-            ):
-                return False
-            libraries = [{"server_id": server_id, "library_id": str(lid)} for lid in library_ids] if server_id else []
-            # A schedule for one server's libraries publishes to that server only, as its scheduled preview job does
-            # (``config["server_id"]`` in execute_scheduled_job): another server holding the same files isn't touched.
-            pin: dict[str, Any] = {"server_id": server_id} if server_id else {}
-            create_intro_credits_job(
-                library_name=f"Intro & Credits: {library_name or 'all libraries'}",
-                priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
-                source="schedule",
-                libraries=libraries,
-                parent_schedule_id=schedule_id,
-                scan_filters=scan_filters,
-                **pin,
-            )
-            return True
-        except Exception:
-            logger.exception(
-                "Scheduled Intro & Credits job {} could not start. It will try again on its next scheduled tick.",
-                schedule_id,
-            )
-            return False
-
-
 def _start_scheduled_loudness_job(
     schedule_id: str,
     library_ids: list[str],
@@ -722,47 +595,6 @@ def _start_scheduled_loudness_job(
                 schedule_id,
             )
             return False
-
-
-def _resume_orphaned_check_servers_jobs() -> None:
-    """Clear the schedule hold on paused Check servers jobs whose schedule no longer exists.
-
-    A legacy Check servers schedule's stop time could pause its job; deleting the schedule leaves the job held by a
-    stop tick that will never come, and ``unfinished_reconcile_job`` would keep returning it.
-    """
-    from ..markers.reconcile import unfinished_reconcile_job
-    from .jobs import PAUSED_BY_SCHEDULE, get_job_manager
-
-    job = unfinished_reconcile_job()
-    if job is None or not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
-        return
-    manager = _schedule_manager
-    if job.parent_schedule_id and manager is not None:
-        with manager._lock:
-            if job.parent_schedule_id in manager._schedules:
-                return
-    job_manager = get_job_manager()
-    if job_manager.request_resume(job.id, only_paused_by_schedule=True):
-        job_manager.add_log(
-            job.id, f"INFO - Resumed by the daily check: its schedule {job.parent_schedule_id!r} no longer exists"
-        )
-
-
-def run_markers_check_servers_daily() -> None:
-    """Scheduler entry point: queue Intro & Credits · Check servers.
-
-    Does nothing when Intro & Credits is off everywhere, and joins a Check servers job that hasn't finished
-    (``run_markers_reconcile``). Quiet hours and Pause All don't skip it: a queued job waits out a pause at admission.
-    A paused job left by a deleted legacy Check servers schedule is resumed first, or it would hold the check forever.
-    Logs instead of raising so APScheduler never sees a failure.
-    """
-    try:
-        from ..markers.reconcile import run_markers_reconcile
-
-        _resume_orphaned_check_servers_jobs()
-        run_markers_reconcile()
-    except Exception:
-        logger.exception("Daily Check servers could not start. It will try again tomorrow.")
 
 
 def run_reprise_autopilot() -> None:
@@ -947,6 +779,9 @@ def execute_scheduled_job(
             )
 
     if job_type == "recently_added":
+        if job_kinds == [JOB_KIND_INTRO_CREDITS]:
+            logger.info("Schedule {}: nothing to start for Intro & Credits, Reprise does that itself", schedule_id)
+            return
         try:
             lookback = float(cfg.get("lookback_hours", 1) or 1)
         except (TypeError, ValueError):
@@ -1028,9 +863,7 @@ def execute_scheduled_job(
                     force=bool((config or {}).get("force") or (config or {}).get("force_generate")),
                 )
             elif kind == JOB_KIND_INTRO_CREDITS:
-                queued |= _start_scheduled_intro_credits_job(
-                    manager, schedule_id, library_ids, library_name, priority, server_id, scan_filters, pairs=pairs
-                )
+                logger.info("Schedule {}: nothing to start for Intro & Credits, Reprise does that itself", schedule_id)
             elif kind == JOB_KIND_LOUDNESS:
                 queued |= _start_scheduled_loudness_job(
                     schedule_id,
@@ -1359,13 +1192,12 @@ class ScheduleManager:
                 self._load_status = status
 
     def _retire_check_servers_schedules(self) -> None:
-        """Delete legacy Check servers schedules: the check is automatic now (``run_markers_check_servers_daily``)."""
+        """Delete legacy Check servers schedules: nothing is checked on a schedule any more."""
         for sched_id, sched in list(self._schedules.items()):
             if not is_retired_check_servers_config(sched.get("config")):
                 continue
             logger.warning(
-                "Deleted schedule {!r} ({}): Check servers is automatic now and runs daily whenever Intro & Credits is "
-                "on, so it no longer needs a schedule.",
+                "Deleted schedule {!r} ({}): Check servers no longer runs on a schedule.",
                 sched.get("name") or sched_id,
                 sched_id,
             )
@@ -1782,13 +1614,13 @@ class ScheduleManager:
             self._remove_retired_schedule_jobs()
             self._remove_orphaned_schedule_jobs()
             self._register_library_health_nightly()
-            self._register_markers_check_servers_daily()
             self._register_plex_held_rereads()
             self._register_reprise_autopilot()
 
     def _remove_retired_schedule_jobs(self) -> None:
-        """Drop the jobstore entries (start cron and stop cron) of schedules deleted at load."""
-        for sched_id in self._retired_schedule_ids:
+        """Drop the jobstore entries (start cron and stop cron) of schedules deleted at load, and the daily Check servers
+        run an earlier version stored."""
+        for sched_id in (*self._retired_schedule_ids, "__markers_check_servers_daily"):
             for job_id in (sched_id, self._stop_job_id(sched_id)):
                 try:
                     self.scheduler.remove_job(job_id)
@@ -1823,21 +1655,6 @@ class ScheduleManager:
                 logger.info("Removed scheduler job {} left by a deleted schedule", job.id)
             except Exception:
                 logger.debug("Could not remove leftover scheduler job {}", job.id, exc_info=True)
-
-    def _register_markers_check_servers_daily(self) -> None:
-        """Add the internal 04:30 Check servers run; hidden from user schedules by its ``__`` id."""
-        try:
-            self.scheduler.add_job(
-                run_markers_check_servers_daily,
-                CronTrigger(hour=4, minute=30),
-                id=_MARKERS_CHECK_SERVERS_DAILY,
-                replace_existing=True,
-                coalesce=True,
-                max_instances=1,
-                misfire_grace_time=3600,
-            )
-        except Exception:
-            logger.warning("Could not register the daily Check servers run", exc_info=True)
 
     def _register_plex_held_rereads(self) -> None:
         """Add the internal job that sends held Plex re-reads once Plex's maintenance window opens."""

@@ -131,9 +131,9 @@ pytest tests/ --ignore=tests/e2e -x             # Quick tests only
 
 ```python
 def test_config_loads_from_env(monkeypatch, mock_config):
-    monkeypatch.setenv('PLEX_URL', 'http://test:32400')
+    monkeypatch.setenv("PLEX_URL", "http://test:32400")
     config = load_config(...)
-    assert config.plex_url == 'http://test:32400'
+    assert config.plex_url == "http://test:32400"
 ```
 
 ## Project Structure
@@ -230,10 +230,10 @@ Running more than one process would mean moving that state (frame cache, schedul
 
 1. Add route in the appropriate `web/routes/api_*.py` module:
    ```python
-   @api.route('/new-endpoint')
+   @api.route("/new-endpoint")
    @api_token_required
    def new_endpoint():
-       return jsonify({'data': 'value'})
+       return jsonify({"data": "value"})
    ```
 2. Add test in `tests/`
 3. Update API documentation in `docs/reference.md`

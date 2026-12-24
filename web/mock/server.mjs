@@ -108,6 +108,8 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     '/api/reprise/skips': (b) => {
       const e = episodes.get(b.media_version_id);
       if (b.expected_revision !== undefined && b.expected_revision !== e.revision) return [409, 'This changed in the meantime. Open it again.'];
+      const film = e.duration_ms;
+      if (b.kind === 'credits' && !b.none && !b.scene_follows && film - b.end_ms < 30000 && film - b.end_ms > 2000) return [422, { error: 'near_end', message: 'These credits stop just before the end. Does a scene follow them?', ask: 'scene_follows' }];
       return b.none ? answer(e, b.kind, null, 'Saved. Plex does not skip here now.') : answer(e, b.kind, { kind: b.kind, start_ms: b.start_ms, end_ms: b.end_ms, state: 'in_plex' }, 'Saved. Plex skips it now.');
     },
     '/api/reprise/skips/undo': (b) => { const u = undos.get(b.undo); return answer(u.e, u.kind, u.old, 'Undone. Plex has the old one again.'); },
@@ -140,7 +142,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     '/api/plex/auth/pin': () => ({ id: 1, auth_url: 'about:blank' }),
     '/api/app/plex/libraries': () => ({ libraries: settings.plex.libraries.map(({ id, name }) => ({ id, name })) }),
     '/api/app/plex/connect': () => ({ missing: ['Reprise can\'t see /tv.'] }),
-    '/api/auth/login': (b) => (b.password === 'wrong' ? [401, 'Wrong username or password'] : ((as = 'well'), {})),
+    '/api/auth/login': (b) => (b.password === 'wrong' ? [401, "That username or password isn't right."] : ((as = 'well'), {})),
     '/api/app/account': () => { as = 'first'; return {}; },
     '/api/setup/skip': () => { as = 'unconnected'; return {}; },
   };
@@ -152,7 +154,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       res.writeHead(status, { 'content-type': type, 'content-security-policy': CSP, 'cache-control': type === TYPES['.svg'] ? 'max-age=3600' : 'no-store' });
       res.end(body);
     };
-    const json = (value) => (Array.isArray(value) && typeof value[0] === 'number' ? send(value[0], JSON.stringify({ error: 'pretend', message: value[1] })) : value === null || value === undefined ? send(404, JSON.stringify({ error: 'pretend', message: 'That is not in the pretend library.' })) : send(200, JSON.stringify(value)));
+    const json = (value) => (Array.isArray(value) && typeof value[0] === 'number' ? send(value[0], JSON.stringify(typeof value[1] === 'string' ? { error: 'pretend', message: value[1] } : value[1])) : value === null || value === undefined ? send(404, JSON.stringify({ error: 'pretend', message: 'That is not in the pretend library.' })) : send(200, JSON.stringify(value)));
     let text = '';
     for await (const chunk of req) text += chunk;
     if (!path.startsWith('/api/')) {

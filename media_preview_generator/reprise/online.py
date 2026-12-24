@@ -150,6 +150,10 @@ class Asked:
     unavailable: int = 0  # asks that got no answer (refused, blocked, network error)
 
 
+class NotAsked(Exception):
+    """Raised by a client that makes no calls on purpose (a look back at an episode reads only stored answers)."""
+
+
 class OnlineLookups:
     """One analysis job's online lookups: the sources it may use, and what it has asked so far."""
 
@@ -205,6 +209,8 @@ class OnlineLookups:
                 result = self._clients[source].lookup(
                     ids, duration_ms=duration_ms, priority=priority, cancel_check=cancel_check
                 )
+        except NotAsked:
+            return None
         except Exception as exc:
             logger.warning("{} lookup failed: {}", LABELS[source], type(exc).__name__)
             self.asked.unavailable += 1

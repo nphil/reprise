@@ -10,7 +10,7 @@ import pytest
 
 # Imported before any test patches ``web.jobs.get_job_manager``: both bind it at import time, and a first import under
 # that patch would keep the fake for every later test in the worker.
-from media_preview_generator.markers import reconcile, triggers
+from media_preview_generator.markers import triggers
 from media_preview_generator.web.scheduler import (
     ScheduleManager,
     get_schedule_manager,
@@ -1417,358 +1417,6 @@ class TestExecuteScheduledJobDispatch:
         assert updated["last_run"] is not None
 
 
-class TestExecuteScheduledIntroCreditsJob:
-    """``config.job_type == "intro_credits"`` schedules create Intro & Credits jobs (LOW unless pinned)."""
-
-    @pytest.fixture
-    def env(self, scheduler_manager, monkeypatch):
-        jobs = []
-        fake_jm = MagicMock()
-        fake_jm.get_all_jobs.side_effect = lambda: list(jobs)
-        fake_jm.request_resume.return_value = True
-        monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: fake_jm)
-        settings = {"media_servers": []}
-        fake_sm = MagicMock(processing_paused=False)
-        fake_sm.get.side_effect = lambda key, default=None: settings.get(key, default)
-        monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: fake_sm)
-        callback = MagicMock()
-        scheduler_manager.set_run_job_callback(callback)
-        create = MagicMock(return_value=MagicMock(id="ic-1"))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        return {
-            "jobs": jobs,
-            "jm": fake_jm,
-            "settings": settings,
-            "sm": fake_sm,
-            "callback": callback,
-            "create": create,
-        }
-
-    def _schedule(self, scheduler_manager, **kwargs):
-        return scheduler_manager.create_schedule(
-            name="Markers", cron_expression="0 3 * * 0", config={"job_type": "intro_credits"}, **kwargs
-        )
-
-    PLEX_1 = {
-        "id": "plex-1",
-        "type": "plex",
-        "enabled": True,
-        "markers": {"enabled": True, "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}},
-        "libraries": [
-            {"id": "1", "name": "TV Shows", "remote_paths": ["/m/tv"]},
-            {"id": "2", "name": "Anime", "remote_paths": ["/m/anime"], "enabled": False},
-            {"id": "3", "name": "Sports", "remote_paths": ["/m/sports"]},
-        ],
-    }
-
-    @pytest.mark.parametrize(("priority", "expected"), [(None, 3), (1, 1), (2, 2), ("high", 1)])
-    def test_dispatches_intro_credits_job(self, scheduler_manager, env, priority, expected):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["settings"]["media_servers"] = [self.PLEX_1]
-        schedule = self._schedule(
-            scheduler_manager, library_ids=["1", "2"], library_name="TV Shows", server_id="plex-1"
-        )
-        execute_scheduled_job(schedule["id"], ["1", "2"], "TV Shows", {"job_type": "intro_credits"}, priority, "plex-1")
-
-        env["callback"].assert_not_called()
-        env["create"].assert_called_once_with(
-            library_name="Intro & Credits: TV Shows",
-            priority=expected,
-            source="schedule",
-            libraries=[{"server_id": "plex-1", "library_id": "1"}, {"server_id": "plex-1", "library_id": "2"}],
-            parent_schedule_id=schedule["id"],
-            scan_filters={},
-            # Pinned like a scheduled preview job for one server: its markers go to that server only.
-            server_id="plex-1",
-        )
-        assert scheduler_manager.get_schedule(schedule["id"])["last_run"] is not None
-
-    def test_user_cron_runs_find_markers_without_forcing_cached_answers(self, scheduler_manager, env):
-        schedule = scheduler_manager.create_schedule(
-            name="My weekly marker check",
-            cron_expression="0 3 * * sun",
-            library_ids=["1"],
-            library_name="TV Shows",
-            server_id="plex-1",
-            config={"job_type": "intro_credits"},
-        )
-        env["settings"]["media_servers"] = [self.PLEX_1]
-        tick = scheduler_manager.scheduler.get_job(schedule["id"])
-        assert tick is not None
-        assert str(tick.trigger) == "cron[month='*', day='*', day_of_week='sun', hour='3', minute='0']"
-        env["create"].assert_not_called()
-
-        tick.func(*tick.args, **tick.kwargs)
-
-        env["create"].assert_called_once_with(
-            library_name="Intro & Credits: TV Shows",
-            priority=3,
-            source="schedule",
-            libraries=[{"server_id": "plex-1", "library_id": "1"}],
-            parent_schedule_id=schedule["id"],
-            scan_filters={},
-            server_id="plex-1",
-        )
-        assert scheduler_manager.get_schedule(schedule["id"])["last_run"] is not None
-
-    def test_intro_credits_schedule_without_server_checks_every_enabled_server(self, scheduler_manager, env):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        schedule = self._schedule(scheduler_manager)
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
-
-        kwargs = env["create"].call_args.kwargs
-        assert kwargs["libraries"] == []
-        assert kwargs["library_name"] == "Intro & Credits: all libraries"
-        assert kwargs["priority"] == 3 and kwargs["parent_schedule_id"] == schedule["id"]
-        assert kwargs.get("server_id") is None  # every server with Intro & Credits on
-
-    def test_server_pinned_schedule_without_libraries_takes_that_servers_marker_libraries(self, scheduler_manager, env):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["settings"]["media_servers"] = [
-            {
-                "id": "jf-1",
-                "type": "jellyfin",
-                "enabled": True,
-                "markers": {"enabled": True},
-                "libraries": [
-                    {"id": "tv", "name": "TV Shows", "remote_paths": ["/m/tv"], "enabled": False},
-                    {"id": "sp", "name": "Sports", "remote_paths": ["/m/sp"], "enabled": True},
-                ],
-            },
-            {"id": "jf-2", "type": "jellyfin", "enabled": True, "markers": {"enabled": True}, "libraries": []},
-        ]
-        schedule = self._schedule(scheduler_manager, server_id="jf-1")
-        execute_scheduled_job(schedule["id"], [], "Jellyfin", {"job_type": "intro_credits"}, None, "jf-1")
-
-        assert env["create"].call_args.kwargs["libraries"] == [{"server_id": "jf-1", "library_id": "tv"}]
-        assert env["create"].call_args.kwargs["server_id"] == "jf-1"
-
-    @pytest.mark.parametrize(
-        "servers",
-        [
-            [],
-            [{"id": "jf-1", "type": "jellyfin", "enabled": True, "markers": {"enabled": False}, "libraries": []}],
-            [
-                {
-                    "id": "jf-1",
-                    "type": "jellyfin",
-                    "enabled": True,
-                    "markers": {"enabled": True},
-                    "libraries": [{"id": "sp", "name": "Sports", "remote_paths": ["/m/sp"]}],
-                }
-            ],
-        ],
-    )
-    def test_server_pinned_schedule_with_nothing_to_check_starts_no_job(self, scheduler_manager, env, servers):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["settings"]["media_servers"] = servers
-        schedule = self._schedule(scheduler_manager, server_id="jf-1")
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, "jf-1")
-
-        env["create"].assert_not_called()
-        env["callback"].assert_not_called()
-
-    def test_libraries_without_a_server_are_pinned_to_the_server_that_owns_them(self, scheduler_manager, env):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["settings"]["media_servers"] = [
-            self.PLEX_1,
-            {"id": "jf-1", "type": "jellyfin", "enabled": True, "libraries": [{"id": "abc"}]},
-        ]
-        schedule = self._schedule(scheduler_manager, library_ids=["1", "2"])
-        execute_scheduled_job(schedule["id"], ["1", "2"], "TV", {"job_type": "intro_credits"}, None, None)
-
-        assert env["create"].call_args.kwargs["libraries"] == [
-            {"server_id": "plex-1", "library_id": "1"},
-            {"server_id": "plex-1", "library_id": "2"},
-        ]
-
-    def test_schedule_libraries_outside_the_markers_selection_are_left_out(self, scheduler_manager, env):
-        from media_preview_generator.web import scheduler as sched_mod
-
-        env["settings"]["media_servers"] = [self.PLEX_1]
-        schedule = self._schedule(scheduler_manager, library_ids=["1", "3", "9"], server_id="plex-1")
-        with patch.object(sched_mod, "logger") as log:
-            sched_mod.execute_scheduled_job(
-                schedule["id"], ["1", "3", "9"], "TV", {"job_type": "intro_credits"}, None, "plex-1"
-            )
-
-        assert env["create"].call_args.kwargs["libraries"] == [{"server_id": "plex-1", "library_id": "1"}]
-        warned = [c.args for c in log.warning.call_args_list]
-        assert any("isn't on" in args[0] and ["Sports", "9"] in args for args in warned), warned
-
-    @pytest.mark.parametrize("library_ids", [["3"], ["9"]], ids=["sports", "unknown"])
-    def test_schedule_with_no_library_markers_go_to_starts_no_job(self, scheduler_manager, env, library_ids):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["settings"]["media_servers"] = [self.PLEX_1]
-        schedule = self._schedule(scheduler_manager, library_ids=library_ids, server_id="plex-1")
-        execute_scheduled_job(schedule["id"], library_ids, "TV", {"job_type": "intro_credits"}, None, "plex-1")
-
-        env["create"].assert_not_called()
-        env["callback"].assert_not_called()
-        assert scheduler_manager.get_schedule(schedule["id"])["last_run"] is None
-
-    @pytest.mark.parametrize(
-        "servers",
-        [
-            [],  # unknown id
-            [
-                {"id": "plex-1", "type": "plex", "enabled": True, "libraries": [{"id": "1"}]},
-                {"id": "plex-2", "type": "plex", "enabled": True, "libraries": [{"id": "1"}]},
-            ],  # ambiguous id across two Plex servers
-        ],
-    )
-    def test_libraries_that_cant_be_pinned_to_one_server_start_no_job(self, scheduler_manager, env, servers):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["settings"]["media_servers"] = servers
-        schedule = self._schedule(scheduler_manager, library_ids=["1"])
-        execute_scheduled_job(schedule["id"], ["1"], "TV", {"job_type": "intro_credits"}, None, None)
-
-        env["create"].assert_not_called()
-        env["callback"].assert_not_called()
-        assert scheduler_manager.get_schedule(schedule["id"])["last_run"] is None
-
-    @pytest.mark.parametrize("status", ["pending", "running"])
-    def test_unfinished_job_from_the_last_run_is_not_started_again(self, scheduler_manager, env, status):
-        from media_preview_generator.web.jobs import JobStatus
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        schedule = self._schedule(scheduler_manager)
-        env["jobs"].append(
-            MagicMock(
-                id="old",
-                parent_schedule_id=schedule["id"],
-                kind="intro_credits",
-                status=JobStatus(status),
-                paused=False,
-                config={"libraries": []},
-            )
-        )
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
-
-        env["create"].assert_not_called()
-        env["callback"].assert_not_called()
-        env["jm"].request_resume.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("other", "starts"),
-        [
-            ({"status": "completed"}, True),
-            ({"status": "failed"}, True),
-            ({"status": "cancelled"}, True),
-            ({"status": "running", "parent_schedule_id": "another-schedule"}, True),
-            ({"status": "running", "kind": "previews"}, True),  # the schedule used to scan previews
-            ({"status": "running", "config": {"reconcile": True}}, True),  # the schedule used to check servers
-            # Its own run is done; only its retry chain (files a server hadn't added yet) is left.
-            ({"status": "pending", "config": {"is_retry_chain": True, "last_outcome": "scheduled"}}, True),
-            ({"status": "running", "config": {"is_retry_chain": True, "last_outcome": "running"}}, True),
-        ],
-    )
-    def test_other_jobs_do_not_block_a_new_run(self, scheduler_manager, env, other, starts):
-        from media_preview_generator.web.jobs import JobStatus
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        schedule = self._schedule(scheduler_manager)
-        fields = {"id": "old", "parent_schedule_id": schedule["id"], "kind": "intro_credits", "paused": False,
-                  "config": {"libraries": []}, **other}  # fmt: skip
-        fields["status"] = JobStatus(fields["status"])
-        env["jobs"].append(MagicMock(**fields))
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
-
-        assert env["create"].called is starts
-        env["jm"].request_resume.assert_not_called()
-
-    @pytest.mark.parametrize(("job_type", "kind"), [("intro_credits", "intro_credits"), ("full_library", "previews")])
-    @pytest.mark.parametrize("by_stop_time", [True, False], ids=["stop-time-pause", "pause-by-hand"])
-    def test_paused_job_from_this_schedule_is_resumed_instead_only_when_its_stop_time_paused_it(
-        self, scheduler_manager, env, job_type, kind, by_stop_time
-    ):
-        from media_preview_generator.web.jobs import JobStatus
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        schedule = self._schedule(scheduler_manager)
-        config = {"libraries": [], **({"paused_by_schedule": True} if by_stop_time else {})}
-        env["jobs"].append(
-            MagicMock(
-                id="old", parent_schedule_id=schedule["id"], kind=kind, status=JobStatus.RUNNING, paused=True,
-                config=config,
-            )
-        )  # fmt: skip
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": job_type}, None, None)
-
-        if by_stop_time:
-            # Asked to resume only while the stop time's pause is still the job's (checked under the manager's lock).
-            env["jm"].request_resume.assert_called_once_with("old", only_paused_by_schedule=True)
-            env["create"].assert_not_called()
-            env["callback"].assert_not_called()
-            return
-        env["jm"].request_resume.assert_not_called()
-        # An Intro & Credits schedule's own Find markers job, paused by hand, is still unfinished: nothing new.
-        env["create"].assert_not_called()
-        if job_type != "intro_credits":
-            # A preview schedule starts its next scan beside the job paused by hand, as before.
-            env["callback"].assert_called_once_with(
-                library_id=None,
-                library_name="",
-                config={
-                    "job_type": "full_library",
-                    "schedule_scope": '{"config":{"job_type":"full_library"},"libraries":[],"priority":null,"server_id":null}',
-                },
-                parent_schedule_id=schedule["id"],
-            )
-
-    @pytest.mark.parametrize(
-        ("job_type", "paused_kind"), [("intro_credits", "previews"), ("full_library", "intro_credits")]
-    )
-    def test_paused_job_of_the_other_kind_is_not_resumed(self, scheduler_manager, env, job_type, paused_kind):
-        from media_preview_generator.web.jobs import JobStatus
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        schedule = self._schedule(scheduler_manager)
-        env["jobs"].append(
-            MagicMock(
-                id="old",
-                parent_schedule_id=schedule["id"],
-                kind=paused_kind,
-                status=JobStatus.RUNNING,
-                paused=True,
-                config={"paused_by_schedule": True},
-            )
-        )
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": job_type}, None, None)
-
-        env["jm"].request_resume.assert_not_called()
-        if job_type == "intro_credits":
-            env["create"].assert_called_once()
-        else:
-            env["callback"].assert_called_once()
-
-    def test_processing_paused_skips_the_tick(self, scheduler_manager, env):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["sm"].processing_paused = True
-        schedule = self._schedule(scheduler_manager)
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
-
-        env["create"].assert_not_called()
-
-    def test_create_failure_is_logged_and_the_tick_ends_quietly(self, scheduler_manager, env):
-        from media_preview_generator.web.scheduler import execute_scheduled_job
-
-        env["create"].side_effect = RuntimeError("jobs.db locked")
-        schedule = self._schedule(scheduler_manager)
-        execute_scheduled_job(schedule["id"], None, "", {"job_type": "intro_credits"}, None, None)
-
-        env["callback"].assert_not_called()
-        assert scheduler_manager.get_schedule(schedule["id"])["last_run"] is None
-
-
 class TestRetiredCheckServersSchedules:
     """Check servers is automatic now: a saved Check servers schedule is deleted at startup, naming it."""
 
@@ -1918,58 +1566,6 @@ class TestNormalizeScheduleConfig:
             scheduler_manager.create_schedule(name="y", cron_expression="0 3 * * *", config={"job_kinds": ["nope"]})
 
 
-class TestDailyCheckServers:
-    """Check servers runs by itself once a day, whenever Intro & Credits is on anywhere."""
-
-    def test_it_is_registered_at_04_30_and_hidden_from_user_schedules(self, scheduler_manager):
-        job = scheduler_manager.scheduler.get_job("__markers_check_servers_daily")
-
-        assert job is not None
-        assert "hour='4'" in str(job.trigger) and "minute='30'" in str(job.trigger)
-        assert job.coalesce and job.max_instances == 1 and job.misfire_grace_time == 3600
-        assert scheduler_manager.get_all_schedules() == []
-
-    def test_it_queues_check_servers(self, monkeypatch):
-        from media_preview_generator.web.scheduler import run_markers_check_servers_daily
-
-        run = MagicMock()
-        monkeypatch.setattr(reconcile, "run_markers_reconcile", run)
-        monkeypatch.setattr(
-            "media_preview_generator.web.settings_manager.get_settings_manager",
-            lambda: MagicMock(processing_paused=False),
-        )
-
-        run_markers_check_servers_daily()
-
-        run.assert_called_once_with()
-
-    def test_it_queues_check_servers_even_while_processing_is_paused(self, monkeypatch):
-        """A queued job waits out a pause at admission; skipping would lose the check for good if 04:30 is quiet."""
-        from media_preview_generator.web.scheduler import run_markers_check_servers_daily
-
-        run = MagicMock()
-        monkeypatch.setattr(reconcile, "run_markers_reconcile", run)
-        monkeypatch.setattr(
-            "media_preview_generator.web.settings_manager.get_settings_manager",
-            lambda: MagicMock(processing_paused=True),
-        )
-
-        run_markers_check_servers_daily()
-
-        run.assert_called_once_with()
-
-    def test_a_failure_is_logged_not_raised(self, monkeypatch):
-        from media_preview_generator.web.scheduler import run_markers_check_servers_daily
-
-        monkeypatch.setattr(reconcile, "run_markers_reconcile", MagicMock(side_effect=RuntimeError("jobs.db locked")))
-        monkeypatch.setattr(
-            "media_preview_generator.web.settings_manager.get_settings_manager",
-            lambda: MagicMock(processing_paused=False),
-        )
-
-        run_markers_check_servers_daily()
-
-
 class TestExecuteScheduledMultiKind:
     """A whole-library tick queues one job per ticked kind; a Recently Added tick queues one scan with its follow-ups."""
 
@@ -2014,10 +1610,7 @@ class TestExecuteScheduledMultiKind:
         env.callback.assert_called_once()
         assert "job_kinds" not in env.callback.call_args.kwargs["config"]
         assert env.callback.call_args.kwargs["config"]["added_last_days"] == 7
-        env.intro.assert_called_once_with(
-            library_name="Intro & Credits: All", priority=1, source="schedule", libraries=[],
-            parent_schedule_id=schedule["id"], scan_filters=filters,
-        )  # fmt: skip
+        env.intro.assert_not_called()
         env.loudness.assert_called_once_with(
             library_name="Plex loudness: All", priority=1, source="schedule", libraries=[], server_id=None,
             parent_schedule_id=schedule["id"], scan_filters=filters, sort_by=None,
@@ -2043,17 +1636,12 @@ class TestExecuteScheduledMultiKind:
 
     def test_one_kind_failing_does_not_stop_the_others(self, scheduler_manager, env):
         env.callback.side_effect = RuntimeError("runner down")
-        env.intro.side_effect = RuntimeError("jobs.db locked")
 
         schedule = self._tick(scheduler_manager, {"job_kinds": ["previews", "intro_credits", "loudness"]})
 
         env.loudness.assert_called_once_with(
             library_name="Plex loudness: All", priority=3, source="schedule", libraries=[], server_id=None,
             parent_schedule_id=schedule["id"], scan_filters={}, sort_by=None,
-        )  # fmt: skip
-        env.intro.assert_called_once_with(
-            library_name="Intro & Credits: All", priority=3, source="schedule", libraries=[],
-            parent_schedule_id=schedule["id"], scan_filters={},
         )  # fmt: skip
         env.callback.assert_called_once()
         assert env.callback.call_args.kwargs["parent_schedule_id"] == schedule["id"]
@@ -2084,7 +1672,6 @@ class TestExecuteScheduledMultiKind:
         [
             (["previews"], [], True),
             (["previews", "intro_credits", "loudness"], ["intro_credits", "loudness"], True),
-            (["intro_credits"], ["intro_credits"], False),
             (["loudness", "intro_credits"], ["intro_credits", "loudness"], False),
         ],
     )
@@ -2140,7 +1727,7 @@ class TestExecuteScheduledMultiKind:
                 for kind, mock in (("previews", env.callback), ("intro_credits", env.intro), ("loudness", env.loudness))
                 if mock.call_args_list
             }
-            assert queued_kinds == set(config["job_kinds"])
+            assert queued_kinds == set(config["job_kinds"]) - {"intro_credits"}
             for mock in (env.callback, env.intro, env.loudness):
                 for queued in mock.call_args_list:
                     assert queued.kwargs["parent_schedule_id"] == schedule["id"]
@@ -2160,11 +1747,31 @@ class TestExecuteScheduledMultiKind:
         env.jm.request_resume.assert_called_once_with("scan-0", only_paused_by_schedule=True)
         env.recent.assert_not_called()
 
+    @pytest.mark.parametrize("job_type", ["full_library", "recently_added"])
+    def test_a_schedule_of_intro_credits_alone_starts_nothing(self, scheduler_manager, env, job_type):
+        schedule = self._tick(scheduler_manager, {"job_kinds": ["intro_credits"], "job_type": job_type})
+
+        env.callback.assert_not_called()
+        env.intro.assert_not_called()
+        env.loudness.assert_not_called()
+        env.recent.assert_not_called()
+        assert schedule["last_run"] is None
+
 
 class TestScheduleExactLibraryPicks:
     """``config.libraries`` ({server_id, library_id} pairs, as Start new job sends them) reach the job creators as picked."""
 
-    PLEX_1 = TestExecuteScheduledIntroCreditsJob.PLEX_1
+    PLEX_1 = {
+        "id": "plex-1",
+        "type": "plex",
+        "enabled": True,
+        "markers": {"enabled": True, "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}},
+        "libraries": [
+            {"id": "1", "name": "TV Shows", "remote_paths": ["/m/tv"]},
+            {"id": "2", "name": "Anime", "remote_paths": ["/m/anime"], "enabled": False},
+            {"id": "3", "name": "Sports", "remote_paths": ["/m/sports"]},
+        ],
+    }
     JF_1 = {
         "id": "jf-1",
         "type": "jellyfin",
@@ -2222,22 +1829,6 @@ class TestScheduleExactLibraryPicks:
             server_id=None, parent_schedule_id=schedule["id"], scan_filters={}, sort_by=None,
         )  # fmt: skip
 
-    def test_intro_credits_on_one_server_is_pinned_to_it(self, scheduler_manager, env):
-        schedule = self._tick(scheduler_manager, "intro_credits", pairs=self.INTRO_ONE_SERVER, library_ids=["1"])
-
-        env.intro.assert_called_once_with(
-            library_name="Intro & Credits: Picks", priority=3, source="schedule", libraries=self.INTRO_ONE_SERVER,
-            parent_schedule_id=schedule["id"], scan_filters={}, server_id="plex-1",
-        )  # fmt: skip
-
-    def test_intro_credits_on_two_servers_gets_the_pairs_unpinned(self, scheduler_manager, env):
-        schedule = self._tick(scheduler_manager, "intro_credits", pairs=self.TWO_SERVERS, library_ids=["1", "f1"])
-
-        env.intro.assert_called_once_with(
-            library_name="Intro & Credits: Picks", priority=3, source="schedule", libraries=self.TWO_SERVERS,
-            parent_schedule_id=schedule["id"], scan_filters={},
-        )  # fmt: skip
-
     def test_previews_on_two_servers_start_one_unpinned_job_carrying_the_pairs(self, scheduler_manager, env):
         schedule = self._tick(scheduler_manager, "previews", pairs=self.TWO_SERVERS, library_ids=["1", "f1"])
 
@@ -2269,15 +1860,6 @@ class TestScheduleExactLibraryPicks:
 
         env.loudness.assert_not_called()
 
-    def test_legacy_intro_credits_infers_the_one_server_owning_the_ids(self, scheduler_manager, env):
-        schedule = self._tick(scheduler_manager, "intro_credits", library_ids=["1"])
-
-        env.intro.assert_called_once_with(
-            library_name="Intro & Credits: Picks", priority=3, source="schedule",
-            libraries=self.INTRO_ONE_SERVER,
-            parent_schedule_id=schedule["id"], scan_filters={}, server_id="plex-1",
-        )  # fmt: skip
-
     @pytest.mark.parametrize(
         ("libraries", "message"),
         [
@@ -2305,69 +1887,6 @@ class TestScheduleExactLibraryPicks:
         assert "libraries" not in normalize_schedule_config({})
 
 
-class TestDailyCheckServersOrphans:
-    """The daily check frees a Check servers job a deleted schedule's stop time left paused, so it can't block it."""
-
-    @pytest.fixture
-    def jm(self, scheduler_manager, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import JobManager
-
-        jm = JobManager(config_dir=str(tmp_path / "jobs"))
-        monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: jm)
-        monkeypatch.setattr(reconcile, "get_job_manager", lambda: jm)
-        run = MagicMock()
-        monkeypatch.setattr(reconcile, "run_markers_reconcile", run)
-        jm.run = run
-        return jm
-
-    @staticmethod
-    def _check_servers_job(jm, schedule_id):
-        job = jm.create_job(
-            library_name="Intro & Credits · Check servers",
-            config={"reconcile": True, "kind": "intro_credits", "libraries": []},
-            kind="intro_credits",
-            parent_schedule_id=schedule_id,
-        )
-        jm.start_job(job.id)
-        return job
-
-    def test_a_job_held_by_a_deleted_schedule_is_resumed_with_a_log_line(self, jm):
-        from media_preview_generator.web.scheduler import execute_schedule_stop, run_markers_check_servers_daily
-
-        job = self._check_servers_job(jm, "deleted-schedule")
-        execute_schedule_stop("deleted-schedule")
-        assert jm.get_job(job.id).paused
-
-        run_markers_check_servers_daily()
-
-        assert jm.get_job(job.id).paused is False
-        assert "paused_by_schedule" not in jm.get_job(job.id).config
-        assert [line for line in jm.get_logs(job.id) if "its schedule 'deleted-schedule' no longer exists" in line]
-        jm.run.assert_called_once_with()
-
-    def test_a_job_held_by_an_existing_schedule_stays_paused(self, scheduler_manager, jm):
-        from media_preview_generator.web.scheduler import execute_schedule_stop, run_markers_check_servers_daily
-
-        schedule = scheduler_manager.create_schedule(name="x", cron_expression="0 3 * * *", stop_time="06:00")
-        job = self._check_servers_job(jm, schedule["id"])
-        execute_schedule_stop(schedule["id"])
-
-        run_markers_check_servers_daily()
-
-        assert jm.get_job(job.id).paused is True
-        assert jm.get_job(job.id).config["paused_by_schedule"] is True
-
-    def test_a_pause_by_hand_on_the_job_of_a_deleted_schedule_is_kept(self, jm):
-        from media_preview_generator.web.scheduler import run_markers_check_servers_daily
-
-        job = self._check_servers_job(jm, "deleted-schedule")
-        assert jm.request_pause(job.id)
-
-        run_markers_check_servers_daily()
-
-        assert jm.get_job(job.id).paused is True
-
-
 class TestStartRemovesLeftoverScheduleJobs:
     """A crash between saving schedules.json and dropping the jobstore entries leaves crons for deleted schedules."""
 
@@ -2375,7 +1894,6 @@ class TestStartRemovesLeftoverScheduleJobs:
         from media_preview_generator.web.scheduler import (
             execute_schedule_stop,
             execute_scheduled_job,
-            run_markers_check_servers_daily,
             run_reprise_autopilot,
         )
 
@@ -2391,7 +1909,8 @@ class TestStartRemovesLeftoverScheduleJobs:
         second = ScheduleManager(config_dir=config_dir, run_job_callback=None)
         second.scheduler.add_job(execute_scheduled_job, "cron", hour=4, id="gone", args=["gone"])
         second.scheduler.add_job(execute_schedule_stop, "cron", hour=5, id="gone__stop", args=["gone"])
-        second.scheduler.add_job(run_markers_check_servers_daily, "cron", hour=1, id="not-a-schedule-cron")
+        second.scheduler.add_job(run_reprise_autopilot, "cron", hour=1, id="not-a-schedule-cron")
+        second.scheduler.add_job(run_reprise_autopilot, "cron", hour=1, id="__markers_check_servers_daily")
         second.start()
         try:
             jobs = {job.id: job.func for job in second.scheduler.get_jobs()}
@@ -2401,9 +1920,8 @@ class TestStartRemovesLeftoverScheduleJobs:
         assert jobs == {
             kept["id"]: execute_scheduled_job,
             f"{kept['id']}__stop": execute_schedule_stop,
-            "not-a-schedule-cron": run_markers_check_servers_daily,
+            "not-a-schedule-cron": run_reprise_autopilot,
             "__library_health_nightly": jobs["__library_health_nightly"],
-            "__markers_check_servers_daily": run_markers_check_servers_daily,
             "__plex_held_rereads": jobs["__plex_held_rereads"],
             "__reprise_autopilot": run_reprise_autopilot,
         }
@@ -2426,24 +1944,23 @@ class TestStartRemovesLeftoverScheduleJobs:
         assert "existing" in ids
 
 
-class TestPausedIntroCreditsJobsAfterAScheduleChanges:
+class TestPausedJobsAfterAScheduleChanges:
     """Jobs a schedule's stop time paused, by hand, or not at all, after the schedule switches mode or is deleted.
 
     Real JobManager and ScheduleManager.
     """
 
-    FIND = {"job_kinds": ["intro_credits"], "job_type": "full_library"}
+    FIND = {"job_kinds": ["loudness"], "job_type": "full_library"}
 
     @pytest.fixture
     def jm(self, scheduler_manager, tmp_path, monkeypatch):
+        from media_preview_generator.loudness import job as loudness_job
         from media_preview_generator.web.jobs import JobManager
 
         jm = JobManager(config_dir=str(tmp_path / "jobs"))
         monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: jm)
-        monkeypatch.setattr(reconcile, "get_job_manager", lambda: jm)
-        monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
-        monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
-        monkeypatch.setattr(triggers, "markers_enabled_anywhere", lambda: True)
+        monkeypatch.setattr(loudness_job, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda job_id, *args: None)
         sm = MagicMock(processing_paused=False)
         sm.get.side_effect = lambda key, default=None: default
         monkeypatch.setattr("media_preview_generator.web.settings_manager.get_settings_manager", lambda: sm)
@@ -2578,19 +2095,21 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
         assert jm.get_job(job.id).paused
         assert not [line for line in jm.get_logs(job.id) if "Resumed by schedule" in line]
 
-    def test_two_start_ticks_at_once_queue_one_find_markers_job(self, scheduler_manager, jm, monkeypatch):
+    def test_two_start_ticks_at_once_queue_one_loudness_job(self, scheduler_manager, jm, monkeypatch):
         import threading
 
         schedule = self._schedule(scheduler_manager, self.FIND)
         entered, go = threading.Event(), threading.Event()
-        real_create = triggers.create_intro_credits_job
+        from media_preview_generator.loudness import job as loudness_job
+
+        real_create = loudness_job.create_loudness_job
 
         def slow_create(**kwargs):
             entered.set()
             go.wait(5)
             return real_create(**kwargs)
 
-        monkeypatch.setattr(triggers, "create_intro_credits_job", slow_create)
+        monkeypatch.setattr(loudness_job, "create_loudness_job", slow_create)
         first = threading.Thread(target=self._tick, args=(schedule["id"], self.FIND))
         second = threading.Thread(target=self._tick, args=(schedule["id"], self.FIND))  # Run now beside the cron tick
         first.start()
@@ -2605,14 +2124,14 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
 
     PREVIEWS = {"job_kinds": ["previews"], "job_type": "full_library"}
     RECENTLY_ADDED = {"job_kinds": ["previews"], "job_type": "recently_added"}
-    BOTH = {"job_kinds": ["previews", "intro_credits"], "job_type": "full_library"}
+    BOTH = {"job_kinds": ["previews", "loudness"], "job_type": "full_library"}
 
     @pytest.mark.parametrize(
         ("before", "after", "warned"),
         [
             ("FIND", "PREVIEWS", True),
             ("FIND", "RECENTLY_ADDED", True),
-            ("FIND", "BOTH", False),  # a tick that still runs Intro & Credits resumes its paused job
+            ("FIND", "BOTH", False),  # a tick that still runs loudness resumes its paused job
             ("PREVIEWS", "BOTH", False),
             ("FIND", "FIND", False),
             ("PREVIEWS", "FIND", True),
@@ -2629,7 +2148,7 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
 
         before_cfg, after_cfg = getattr(self, before), getattr(self, after)
         schedule = self._schedule(scheduler_manager, before_cfg)
-        kind = "intro_credits" if before_cfg["job_kinds"] == ["intro_credits"] else "previews"
+        kind = "loudness" if before_cfg["job_kinds"] == ["loudness"] else "previews"
         job = jm.create_job(library_name="nightly run", kind=kind, parent_schedule_id=schedule["id"], config={})
         self._paused_by_stop_time(jm, schedule["id"], job.id)
         warnings: list[str] = []
@@ -2667,7 +2186,7 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
 
         assert [w.strip() for w in warnings] == [
             f"Schedule 'nightly' ({schedule['id']}) was deleted while its job {check.id[:8]} "
-            "(Intro & Credits: All) is paused; no later start tick of this schedule will resume it. Resume "
+            "(Plex loudness: All) is paused; no later start tick of this schedule will resume it. Resume "
             "or cancel it on the dashboard."
         ]
         assert jm.get_job(check.id).paused and jm.get_job(check.id).status.value == "running"
@@ -2676,7 +2195,7 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
 def test_nothing_is_scheduled_after_a_fresh_start(tmp_path):
     """A new install has no user schedule; the only jobs are the internal ``__`` ones.
 
-    The internal ``__`` jobs (library-health nightly, daily Check servers, held Plex re-reads, Reprise's automatic work)
+    The internal ``__`` jobs (library-health nightly, held Plex re-reads, Reprise's automatic work)
     are not user schedules.
     """
     manager = ScheduleManager(config_dir=str(tmp_path / "config"), run_job_callback=None)
@@ -2686,7 +2205,6 @@ def test_nothing_is_scheduled_after_a_fresh_start(tmp_path):
         assert manager.get_all_schedules() == []
         assert sorted(j.id for j in manager.scheduler.get_jobs()) == [
             "__library_health_nightly",
-            "__markers_check_servers_daily",
             "__plex_held_rereads",
             "__reprise_autopilot",
         ]

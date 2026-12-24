@@ -25,7 +25,7 @@ from ..shutdown import is_shutting_down
 from . import artwork, boundary, chapters, consensus, jump_preview, memory, patterns, recovery, reviewrules, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .folders import plex_database_findings, sending_refusal
-from .identity import currency, media_version
+from .identity import currency, media_version, one_look, realpath
 from .models import (
     SUGGESTION_ORIGINS,
     AnalysisDraft,
@@ -229,7 +229,7 @@ def get_service():
 
 
 def _inside(path, root):
-    root = os.path.realpath(root)
+    root = realpath(root)
     return root != os.path.sep and os.path.commonpath((path, root)) == root
 
 
@@ -537,7 +537,7 @@ class RepriseService:
 
     def _library_roots(self, cfg, library):
         return [
-            os.path.realpath(p)
+            realpath(p)
             for root in library.remote_paths
             for p in apply_path_mappings(root, cfg.path_mappings)
             if os.path.isabs(p)
@@ -546,7 +546,7 @@ class RepriseService:
     def _local_path(self, cfg, library, remote):
         roots = self._library_roots(cfg, library)
         paths = {
-            os.path.realpath(p)
+            realpath(p)
             for p in apply_path_mappings(remote, cfg.path_mappings)
             if os.path.isabs(p) and os.path.isfile(p)
         }
@@ -1248,20 +1248,16 @@ class RepriseService:
         """Save the owner's review. With ``own_times`` (the caller was given the times by a person) an episode whose
         analysis is missing, failed, unfinished or out of date still takes changes to the exact skips a person sets,
         and nothing else. The file must be as Reprise read it either way."""
-        version = self.store.get_media(media_version_id)
-        if not version or not any(self._valid_binding(version, *b) for b in self._bindings(media_version_id)):
-            raise ValueError("Media is unavailable or stale")
-        result = self.store.get_result(media_version_id)
-        usable = bool(result) and result.freshness == "current" and self._references_current(result)
-        if not usable and not own_times:
-            raise ValueError("Analysis is unavailable or stale")
-        return self.store.save_review(
-            media_version_id,
-            expected_revision,
-            edits,
-            actor,
-            spans_only=own_times and not self.analysis_sound(result),
-        )
+        with one_look():
+            version = self.store.get_media(media_version_id)
+            if not version or not any(self._valid_binding(version, *b) for b in self._bindings(media_version_id)):
+                raise ValueError("Media is unavailable or stale")
+            result = self.store.get_result(media_version_id)
+            usable = bool(result) and result.freshness == "current" and self._references_current(result)
+            if not usable and not own_times:
+                raise ValueError("Analysis is unavailable or stale")
+            spans_only = own_times and not self.analysis_sound(result)
+        return self.store.save_review(media_version_id, expected_revision, edits, actor, spans_only=spans_only)
 
     def approve_confident(self, show, season, only=None):
         """Approve, for one season of a show, every suggestion the local vision model rated high confidence, as the
@@ -2287,6 +2283,9 @@ class RepriseService:
                 version.id,
                 picks,
                 duration,
+                plex={
+                    kind: [[w.start_ms, w.end_ms] for w in plex if w.kind == kind] for kind in {w.kind for w in plex}
+                },
                 fillable=lambda kind, span: (
                     kind not in self.store.no_skip([version.id]).get(version.id, ())
                     and fillable(

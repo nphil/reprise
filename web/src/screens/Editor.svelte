@@ -53,7 +53,7 @@
   <section class={['end', i ? 'after' : 'before']}>
     <h2>{name(i)}</h2>
     {#if i === 1 && closing}
-      <div class="close"><b>Skips to the end</b><button class="btn" type="button" onclick={() => (edit.end = duration - 30000)}>A scene follows</button></div>
+      <div class="close"><b>Skips to the end</b><button class="btn" type="button" onclick={() => { edit.end = duration - 30000; edit.scene = true; }}>A scene follows</button></div>
     {:else}
       <div class="pair">
         <Shot {id} at={seen.at} sheets={sheets(i)} label={seen.black ? (i ? 'Black, then you see' : 'You see, then black') : 'You see'} />
@@ -73,7 +73,7 @@
       <small>{edit.view ? place(edit.view) : ''}{#if edit.view?.title}<span class="wide">, {edit.view.title}</span>{/if}</small>
     </div>
     <div class="tray" role="radiogroup" aria-label="Which skip">
-      {#each KINDS as k (k)}<button type="button" role="radio" aria-checked={edit.kind === k} onclick={() => edit.show(k)}>{KIND[k]}</button>{/each}
+      {#each KINDS as k (k)}<button type="button" role="radio" aria-checked={edit.kind === k} onclick={() => edit.show(k)}>{KIND[k]}{#if edit.drafts[k]}<i class="dot" role="img" aria-label="not saved"></i>{/if}</button>{/each}
     </div>
   </header>
 
@@ -88,19 +88,23 @@
 
   <footer class="do" aria-live="polite">
     {#if edit.failed}<p class="bad"><Icon name="triangle-alert" />{edit.failed}</p>
+    {:else if edit.sceneAsked}<p class="ask">Does a scene follow the credits?</p>
     {:else if edit.done && !edit.moved}<p class={['ok', { later: edit.done.state === 'waiting' }]}><Icon name={edit.done.state === 'waiting' ? 'clock' : 'circle-check'} />{edit.done.message}</p>
     {:else if !edit.moved && edit.skip?.state === 'waiting' && !q}<p class="ok later"><Icon name="clock" />Goes to Plex as soon as it can</p>
     {:else}<p class="len">{editing && edit.view ? `Skips ${long(edit.end - edit.start)}` : ''}</p>{/if}
     {#if editing && edit.view}<button class="btn play" type="button" onclick={play}><Icon name="play" />Play</button>{/if}
     <div class="keys">
-      {#if edit.done && !(editing && edit.moved)}
-        {#if edit.done.undo}<button class="btn" type="button" disabled={edit.busy} onclick={edit.done.undo}><Icon name="undo-2" />Undo</button>{/if}
+      {#if edit.sceneAsked}
+        <button class="btn" type="button" disabled={edit.busy} onclick={() => edit.sceneIs(false)}>No, skip to the end</button>
+        <button class="btn primary" type="button" disabled={edit.busy} onclick={() => edit.sceneIs(true)}>Yes, stop there</button>
+      {:else if edit.done && !(editing && edit.moved)}
+        {#if edit.done.undo}<button class="btn" type="button" disabled={edit.busy} onclick={edit.done.undo}><Icon name={edit.done.undone ? 'redo-2' : 'undo-2'} />{edit.done.undone ? 'Redo' : 'Undo'}</button>{/if}
         {#if next}<button class="btn primary" type="button" onclick={on}>Next question</button>{:else}<button class="btn primary" type="button" onclick={() => back('/')}>Done</button>{/if}
       {:else if edit.view}
         {#if q?.asks === 'change' && !edit.moved}<button class="btn" type="button" disabled={edit.busy} onclick={edit.leave}>Keep mine</button>
         {:else if change && !taken && !edit.moved}<button class="btn" type="button" disabled={edit.busy} onclick={async () => { await edit.takeBack(change); taken = !edit.failed; }}><Icon name="undo-2" />Undo this</button>
         {:else if edit.from}<button class="btn" type="button" disabled={edit.busy} onclick={edit.none}>No {word}</button>{/if}
-        {#if editing}<button class="btn primary" type="button" disabled={edit.busy || !(edit.moved || q || unsent)} aria-busy={edit.busy} onclick={edit.save}>{edit.busy ? 'Saving' : q && !edit.moved ? (q.asks === 'change' ? 'Use this' : "Yes, that's right") : unsent ? 'Send to Plex' : 'Save'}</button>{/if}
+        {#if editing}<button class="btn primary" type="button" disabled={edit.busy || !(edit.moved || q || unsent)} aria-busy={edit.busy} onclick={edit.save}>{edit.busy ? 'Saving' : q && !edit.moved ? (q.asks === 'change' ? 'Use this' : "Yes, that's right") : unsent ? 'Send to Plex' : edit.moved && Object.keys(edit.drafts).some((k) => k !== edit.kind) ? 'Save both' : 'Save'}</button>{/if}
       {/if}
     </div>
   </footer>

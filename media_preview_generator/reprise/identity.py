@@ -52,17 +52,19 @@ _look = threading.local()
 
 @contextlib.contextmanager
 def one_look():
-    """Within the block this thread examines each file once.
+    """Within the block this thread examines each file once. A block inside another one shares what it has seen. Put it
+    only around a pass that reads: a write inside it would not be seen by the pass's own later reads.
 
     A season's review asks about the same few files hundreds of times (every result re-checks its references), and each
     look is several system calls. While an analysis runs in the same process every one of them waits its turn again, so
     a 2 s read took 25 s. The block is one read of a few seconds; nothing is remembered after it.
     """
-    _look.seen = {}
+    outer = getattr(_look, "seen", None)
+    _look.seen = {} if outer is None else outer
     try:
         yield
     finally:
-        _look.seen = None
+        _look.seen = outer
 
 
 def remember(key, value):
@@ -79,6 +81,11 @@ def _once(key, look):
     if key not in seen:
         seen[key] = look()
     return seen[key]
+
+
+def realpath(path: str) -> str:
+    """``os.path.realpath``, looked up once inside a ``one_look`` block: it is one system call for every folder."""
+    return _once(("realpath", path), lambda: os.path.realpath(path))
 
 
 def currency(version: MediaVersion) -> str | None:
@@ -98,7 +105,7 @@ def _currency(version):
         return "missing"
     except OSError:
         return "unreachable"
-    if os.path.realpath(version.canonical_path) != version.canonical_path:
+    if realpath(version.canonical_path) != version.canonical_path:
         return "moved"
     if (st.st_size, st.st_mtime_ns) != (version.size_bytes, version.mtime_ns):
         return "changed"

@@ -8,7 +8,7 @@ from functools import wraps
 
 from flask import Blueprint, Response, g, jsonify, request, send_file, stream_with_context
 
-from ...reprise import acceleration, approvals, boundary, queuewatch
+from ...reprise import acceleration, approvals, boundary, onestep, queuewatch
 from ...reprise import autopilot as automatic_work
 from ...reprise.api_auth import DEFAULT_SCOPES, SCOPES, bearer_secret, require_client
 from ...reprise.jump_preview import JumpPreviewBusy
@@ -448,6 +448,64 @@ def create_reprise_blueprint(service):
         state = "read" if data["action"] == "read" else "dismissed"
         return jsonify(marked=approvals.mark_automatic(service, state, ids))
 
+    def one_step(action):
+        """Answer a one-step request: errors carry a short ``error`` code and a plain ``message``."""
+        try:
+            return jsonify(_json(action()))
+        except onestep.Refused as refusal:
+            return jsonify(error=refusal.code, message=str(refusal), **refusal.extra), refusal.status
+        except ValueError:
+            return jsonify(error="invalid", message="Reprise couldn't do that. Refresh the page and try again."), 400
+
+    @bp.get("/api/reprise/skips")
+    @owner
+    def skips_view():
+        """One episode's skips, who set each and whether it is in Plex."""
+        return one_step(lambda: onestep.episode_view(service, request.args.get("media_version_id")))
+
+    @bp.post("/api/reprise/skips")
+    @owner
+    def skips_set():
+        """Set this episode's intro or credits skip and send it, in one step: ``start_ms`` and ``end_ms`` (with
+        ``scene_follows`` when a scene comes after the credits), or ``none: true`` for no skip of that kind."""
+
+        def action():
+            common = {"media_version_id", "kind", "expected_revision"}
+            data = request.get_json(silent=True)
+            none = isinstance(data, dict) and "none" in data
+            extra = {"none"} if none else {"start_ms", "end_ms", "scene_follows"}
+            required = {"media_version_id", "kind"} | (extra if none else {"start_ms", "end_ms"})
+            data = _body(common | extra, required)
+            revision = data.get("expected_revision")
+            if (
+                not isinstance(data["media_version_id"], str)
+                or not isinstance(data["kind"], str)
+                or (revision is not None and type(revision) is not int)
+                or (none and data["none"] is not True)
+                or type(data.get("scene_follows", False)) is not bool
+            ):
+                raise ValueError("Invalid request")
+            version_id, kind = data["media_version_id"], data["kind"]
+            if none:
+                return onestep.remove_skip(service, version_id, kind, expected_revision=revision)
+            return onestep.set_skip(
+                service,
+                version_id,
+                kind,
+                data["start_ms"],
+                data["end_ms"],
+                scene_follows=data.get("scene_follows", False),
+                expected_revision=revision,
+            )
+
+        return one_step(action)
+
+    @bp.post("/api/reprise/skips/undo")
+    @owner
+    def skips_undo():
+        """Put one episode's answer and Plex back to how they were before a change."""
+        return one_step(lambda: onestep.undo(service, _body({"undo"}, {"undo"})["undo"]))
+
     @bp.post("/api/reprise/approvals/decide")
     @owner
     def approvals_decide():
@@ -466,6 +524,7 @@ def create_reprise_blueprint(service):
                 "range_ids",
                 "copies",
                 "change_id",
+                "scene_follows",
             },
             {"media_version_id", "expected_revision", "kind", "decision"},
         )
@@ -492,6 +551,7 @@ def create_reprise_blueprint(service):
             or any(not isinstance(i, str) for i in ranges)
             or not isinstance(data.get("span_id"), str | None)
             or not isinstance(data.get("change_id"), str | None)
+            or type(data.get("scene_follows", False)) is not bool
         ):
             raise ValueError("Invalid request")
         return jsonify(
@@ -508,6 +568,7 @@ def create_reprise_blueprint(service):
                     range_ids=ranges,
                     copies=copies if data["decision"] == "restore" else None,
                     change_id=data.get("change_id"),
+                    scene_follows=data.get("scene_follows", False),
                 )
             )
         )

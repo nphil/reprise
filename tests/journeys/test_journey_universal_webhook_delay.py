@@ -256,7 +256,6 @@ def test_duplicate_native_event_keeps_deadline_and_queues_the_other_jobs_once_at
         assert kwargs["paths"] == [_PATH]
         assert kwargs["source"] == "jellyfin"
         assert kwargs["pin"] == "jelly-1"
-        assert kwargs["item_id_hints"] == {_PATH: {"jelly-1": "42"}}
         assert kwargs["delay_s"] == 30
         flow.clock.now += timedelta(seconds=10)
         duplicate = _post(flow, "jellyfin", True, "?delay=3600")
