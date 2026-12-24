@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { dice, edge, frame, poster, still } from './art.mjs';
 
 const DIST = new URL('../dist/', import.meta.url).pathname;
-const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
 const SHOWS = ['Harbour Lights', 'The Long Orbit', 'Paper Foxes', 'Night Bus to Marrow', 'Saltwater Kings', 'Quiet Machines', "The Mapmaker's Daughter", 'Low Tide', 'Ember Street', 'Glass Meridian', 'Tin Comet', 'Where the Kites Go', 'A Field Guide to Storms', 'Copper Valley', 'The Ninth Bell', 'Winter Allotment', 'Small Hours', 'Foxglove Station'];
 const FILMS = ['The Last Lighthouse', 'Letters to an Empty House', 'Skyline, 4 a.m.', 'Moss', 'Every Road North', 'The Tide Clock', 'Orchard Season', 'A Short Walk Back'];

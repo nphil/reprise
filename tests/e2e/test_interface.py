@@ -201,6 +201,27 @@ def test_a_scan_is_made_changed_and_removed(app):
     assert app.kept()["/api/app/extras"]["scans"] == []
 
 
+@pytest.mark.parametrize("way", ["escape", "outside", "back", "button"])
+def test_a_popup_closes_every_usual_way_and_the_page_stays(app, way):
+    page = app.page
+    app.open("/settings")
+    app.open("/settings/scans")
+    page.keyboard.press("Tab")
+    page.get_by_role("button", name="Add a scan").press("Enter")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    assert page.evaluate("document.querySelector('[role=dialog], dialog').contains(document.activeElement)")
+    {
+        "escape": lambda: page.keyboard.press("Escape"),
+        "outside": lambda: page.mouse.click(195, 12),
+        "back": page.go_back,
+        "button": lambda: page.get_by_role("dialog").get_by_role("button", name="Close").click(),
+    }[way]()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page).to_have_url(re.compile("/settings/scans$"))
+    page.go_back()
+    expect(page).to_have_url(re.compile("/settings$"))
+
+
 def test_another_server_is_switched_off_and_removed(app):
     page = app.page
     app.open("/settings/plex?part=others")
