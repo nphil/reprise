@@ -13,11 +13,9 @@
   let { id }: { id: string } = $props();
   const season = $derived(new URLSearchParams(route.search).get('season'));
   const page = remote<ShowPage>(() => `/api/app/show?id=${encodeURIComponent(id)}${season === null ? '' : `&season=${season}`}`);
-  /** The show stays while another season is fetched. */
-  let show = $state<ShowPage | null>(null);
-  $effect(() => {
-    if (page.data) show = page.data;
-  });
+  /** The show stays while another season is fetched; its rows are the old season's, so they can't be opened. */
+  let kept: ShowPage | null = null;
+  const show = $derived.by(() => (kept = page.data ?? kept));
   const open = $derived(season === null ? show?.season : Number(season));
 </script>
 
@@ -28,7 +26,7 @@
     <header>
       <Pic src={show.poster} name={show.name} />
       <div><h1>{show.name}</h1>
-        <Switch label="Do this show first" on={show.first} set={async (on) => { await post('/api/app/first', { id, on }); show!.first = on; page.again(); }} />
+        <Switch label="Do this show first" on={show.first} set={async (on) => { await post('/api/app/first', { id, on }); await page.again(); }} />
       </div>
     </header>
     <div>
@@ -37,7 +35,7 @@
           {#each show.seasons as s (s.number)}<button type="button" role="radio" aria-checked={s.number === open} onclick={() => go(`?season=${s.number}`, true)}>{s.number ? `Season ${s.number}` : 'Specials'}{#if s.questions}<span class="count">{s.questions}</span>{/if}</button>{/each}
         </div>
       {/if}
-      <ul class="eps" aria-busy={!page.data}>
+      <ul class="eps" aria-busy={!page.data} inert={!page.data}>
         {#each show.episodes as e (e.id)}
           <li><a href="/skip/{e.id}">
             <span class="n">{e.episode}</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { troubleOf } from '../lib/api';
   import Icon from './Icon.svelte';
 
@@ -6,22 +7,32 @@
   let { label, value, min, max, step = 1, unit = '', set }: { label: string; value: number; min: number; max: number; step?: number; unit?: string; set: (value: number) => Promise<void> } = $props();
   let wish = $state<number | null>(null);
   let failed = $state('');
-  let wait: ReturnType<typeof setTimeout>;
+  let wait: number | undefined;
+  /** The change not sent yet. */
+  let due: (() => Promise<void>) | null = null;
   const shown = $derived(wish ?? value);
   function by(n: number) {
     const next = Math.min(max, Math.max(min, shown + n * step));
+    const send = set; // what this number belongs to is fixed by the tap, not by what is open when it is sent
     wish = next;
     failed = '';
     clearTimeout(wait);
-    wait = setTimeout(async () => {
+    due = async () => {
+      due = null;
       try {
-        await set(next);
+        await send(next);
       } catch (error) {
         failed = troubleOf(error).text;
       }
       if (wish === next) wish = null;
-    }, 500);
+    };
+    wait = window.setTimeout(due, 500);
   }
+  // Closing the sheet sends what he tapped.
+  onDestroy(() => {
+    clearTimeout(wait);
+    void due?.();
+  });
 </script>
 
 <div class="set">

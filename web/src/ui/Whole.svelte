@@ -4,7 +4,7 @@
   import type { Kind } from '../lib/types';
 
   /** The stretch an intro or an ending can be in, with the skip in it: for a big move, before the film strip does the exact part. */
-  let { start = $bindable(), end = $bindable(), duration, kind }: { start: number; end: number; duration: number; kind: Kind } = $props();
+  let { start = $bindable(), end = $bindable(), duration, kind, inert = false }: { start: number; end: number; duration: number; kind: Kind; inert?: boolean } = $props();
   let bar: HTMLElement;
   let held = $state<0 | 1 | null>(null);
   const MINUTE = 60_000;
@@ -45,7 +45,7 @@
   };
 </script>
 
-<div class="whole" bind:this={bar} role="group" aria-label="Where the skip is" onpointerdown={down} onpointermove={move} onpointerup={() => (held = null)} onpointercancel={() => (held = null)}>
+<div class="whole" bind:this={bar} {inert} role="group" aria-label="Where the skip is" onpointerdown={down} onpointermove={move} onpointerup={() => (held = null)} onpointercancel={() => (held = null)}>
   <span class="line {kind}"><i style="left:{part(start)};right:{100 - ((end - from) / (to - from)) * 100}%"></i></span>
   {#each [start, end] as t, i (i)}
     <span class={['grip', kind, { held: held === i }]} style="left:{part(t)}" role="slider" tabindex="0" aria-label={i ? 'Story goes on' : 'Skip starts'} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(t)} aria-valuetext={clock(t, true)} onkeydown={(e) => key(e, i ? 1 : 0)}></span>

@@ -2,8 +2,8 @@
   import { api, post } from '../../lib/api';
   import { ago, day, plural } from '../../lib/format';
   import { route } from '../../lib/router.svelte';
-  import type { Expert, Settings } from '../../lib/types';
-  import { remote, task } from '../../lib/use.svelte';
+  import type { Expert, Put, Settings } from '../../lib/types';
+  import { inTurn, remote, task } from '../../lib/use.svelte';
   import Choice from '../../ui/Choice.svelte';
   import Field from '../../ui/Field.svelte';
   import Icon from '../../ui/Icon.svelte';
@@ -12,7 +12,7 @@
   import Stepper from '../../ui/Stepper.svelte';
   import Switch from '../../ui/Switch.svelte';
 
-  let { s, put }: { s: Settings; put: (change: Record<string, unknown>) => Promise<void> } = $props();
+  let { s, put }: { s: Settings; put: Put } = $props();
   type Line = { ts: string; level: string; msg: string };
   type Backup = { filename: string; mtime: number; readable: boolean };
   type Files = { files: { name: string; backups: Backup[] }[] };
@@ -25,6 +25,8 @@
   const e = $derived(page.data);
   const work = task();
   const set = (change: Record<string, unknown>) => put(change).then(page.again);
+  const level = (log_level: string) => inTurn(() => api('PUT', '/api/settings/log-level', { log_level })).then(page.again);
+  const able = (name: string, on: boolean) => inTurn(() => post('/api/reprise/abilities', { name, on })).then(page.again);
   const seconds = (at: string) => Date.parse(at) / 1000;
   const STATUS: Record<string, string> = { completed: 'Done', failed: 'Failed', cancelled: 'Stopped', running: 'Working', pending: 'Waiting' };
   const LEVELS: [string, string][] = [['ERROR', 'Only errors'], ['WARNING', 'Warnings too'], ['INFO', 'Normal'], ['DEBUG', 'Everything']];
@@ -39,7 +41,7 @@
 <Parts parts={[['work', 'Work'], ['limits', 'Limits'], ['abilities', 'Abilities'], ['log', 'Log'], ['backups', 'Backups'], ['messages', 'Messages']]} open={part} />
 {#if page.error && !e}<p class="bad" role="alert"><Icon name="triangle-alert" />{page.error.text}</p>{/if}
 {#if part === 'log'}
-  {#if e}<Choice label="How much it writes" value={e.log_level} set={(level) => api('PUT', '/api/settings/log-level', { log_level: level }).then(page.again)} options={LEVELS} />{/if}
+  {#if e}<Choice label="How much it writes" value={e.log_level} set={level} options={LEVELS} />{/if}
   <ol class="log" aria-label="Log">
     {#each [...(log.data?.lines ?? [])].reverse() as l, i (`${l.ts}${i}`)}<li class={l.level.toLowerCase()}><small>{l.ts.slice(5, 19)}{l.level === 'INFO' ? '' : `, ${l.level.toLowerCase()}`}</small>{l.msg}</li>{/each}
   </ol>
@@ -62,7 +64,7 @@
     {#if s.gpu}<Stepper label="Graphics memory" value={e.gpu_memory} min={e.gpu_memory_range[0]} max={e.gpu_memory_range[1]} step={256} unit=" MB" set={(gpu_memory) => set({ gpu_memory })} /><p class="sub">{e.gpu_name}</p>{/if}
     {#if s.plex}<Field label="Plex's folder" value={e.plex_folder} placeholder="/plex" set={(database) => set({ plex: { database } })} />{/if}
   {:else if part === 'abilities'}
-    {#each e.abilities as a (a.name)}<div class="able"><Switch label={a.title} on={a.on} set={(on) => post('/api/reprise/abilities', { name: a.name, on }).then(page.again)} /><small>{a.text}</small></div>{/each}
+    {#each e.abilities as a (a.name)}<div class="able"><Switch label={a.title} on={a.on} set={(on) => able(a.name, on)} /><small>{a.text}</small></div>{/each}
   {/if}
 {/if}
 {#if work.failed && !restore}<p class="bad" role="alert"><Icon name="triangle-alert" />{work.failed}</p>{/if}
