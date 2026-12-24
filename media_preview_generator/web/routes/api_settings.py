@@ -401,7 +401,7 @@ def get_settings():
             # exactly as before until the user opts in.
             "config_backup_keep": settings.get("config_backup_keep", 10),
             "config_backup_max_age_days": settings.get("config_backup_max_age_days", 0),
-            # B0c — frame_reuse block. The Settings → Performance UI
+            # B0c — frame_reuse block. The settings.json UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
             # POST below silently drops user changes.
@@ -802,7 +802,7 @@ def _apply_post_save_hooks(settings, updates: dict, incoming_field_keys: set[str
         logger.warning(
             "Worker count check: {}. "
             "Processing has been auto-paused so no new jobs run until you increase a worker count. "
-            "Open Settings → Workers and set GPU and/or CPU workers > 0, then save.",
+            "Open Settings, Expert, Limits and set GPU and/or CPU workers > 0, then save.",
             thread_warning,
         )
         _auto_pause_if_needed(settings)
@@ -1465,7 +1465,7 @@ def skip_setup():
 
     Used by the "Skip setup — I'll add my server later" link on Step 1 of the
     setup wizard (Phase H8). Lets Emby/Jellyfin users bypass the Plex-first
-    flow and add their server from the Servers page on the dashboard.
+    flow and add their server from Settings, Plex and sources on the dashboard.
     """
     from ..settings_manager import get_settings_manager
 

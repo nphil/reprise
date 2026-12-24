@@ -28,11 +28,11 @@ MOVED = {
     "/reprise/sharing": "/settings/skips",
     "/dashboard": "/activity",
     "/servers": "/settings/plex",
-    "/automation": "/settings/plex",
-    "/webhooks": "/settings/plex",
+    "/automation": "/settings/plex?part=sources",
+    "/webhooks": "/settings/plex?part=sources",
     "/schedules": "/settings/times",
-    "/webhook-activity": "/settings/expert",
-    "/logs": "/settings/expert",
+    "/webhook-activity": "/settings/expert?part=messages",
+    "/logs": "/settings/expert?part=log",
     "/nodes": "/settings/expert",
     "/inspector": "/library",
     "/bif-viewer": "/library",
@@ -41,7 +41,7 @@ MOVED = {
     "/setup-guide": "/",
     "/welcome": "/",
     "/login": "/",
-    "/logout": "/settings/app",
+    "/logout": "/settings/app?part=account",
 }
 
 

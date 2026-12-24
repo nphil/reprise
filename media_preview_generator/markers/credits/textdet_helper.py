@@ -1566,7 +1566,7 @@ def credits_text_devices() -> list[dict[str, str]]:
 
 
 def _configured_cpu_workers() -> int:
-    """The saved CPU worker count (Settings → Workers), or 1 when it can't be read.
+    """The saved CPU worker count (Settings, Expert, Limits), or 1 when it can't be read.
 
     Only the app's settings, never loaded here: a process that hasn't loaded them (the eval harness) gets 1.
     """

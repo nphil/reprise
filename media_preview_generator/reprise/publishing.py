@@ -68,12 +68,12 @@ _UNCERTAIN = "The change is uncertain; check Plex again before retrying"
 _DATABASE_MOVED = "Plex's database changed while Reprise was working, so nothing was sent. Try again."
 _WHICH_COPY = "Reprise doesn't know which copy of this file in Plex to use. Refresh the library, then try again."
 _OWNER_SENTENCES = {
-    "Reprise Plex writes are disabled": "Sending to Plex is turned off. Turn it on in Settings, Sharing, then try again.",
+    "Reprise Plex writes are disabled": "Sending to Plex is turned off. Turn it on in Settings, Skips, then try again.",
     "A trusted service actor is required": "Only Reprise itself can send this. Try again from Reprise.",
     "The bound Plex server is not enabled": "This episode's Plex server isn't turned on in Reprise. Turn it on in Connections.",
-    "Publication requires the local Plex database": "Reprise can't see Plex's database folder. Check Settings, Sharing.",
+    "Publication requires the local Plex database": "Reprise can't see Plex's database folder. Check Settings, Expert, Limits.",
     "The local database belongs to a different Plex server": (
-        "The Plex database Reprise can see belongs to a different Plex server. Check the folder in Settings, Sharing."
+        "The Plex database Reprise can see belongs to a different Plex server. Check the folder in Settings, Expert, Limits."
     ),
     "The connected Plex server identity changed": (
         "The Plex server behind this connection has changed. Check Connections, then refresh the library."

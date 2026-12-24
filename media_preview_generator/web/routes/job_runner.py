@@ -365,7 +365,7 @@ def _not_indexed_message(count: int, *, is_retry: bool, retry_attempt: int, effe
         return _gave_up_text(count, retry_attempt)
     if effective_max <= 0:
         return (
-            f"{count} file(s) weren't indexed by the media server yet, and retries are off (Settings → Retry policy). "
+            f"{count} file(s) weren't indexed by the media server yet, and retries are off (webhook_retry_count in settings.json). "
             "The next scheduled scan will pick them up."
         )
     return (

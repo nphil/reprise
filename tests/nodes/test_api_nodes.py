@@ -1699,16 +1699,6 @@ class TestTheGuide:
 
     DOCS = Path(__file__).resolve().parents[2] / "docs"
 
-    def test_it_names_every_state_a_node_card_shows(self):
-        # Every page takes a node state's name from app.js's one map.
-        js = (Path(api_nodes.__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
-        block = js.split("window.NODE_STATES = Object.freeze({", 1)[1].split("});", 1)[0]
-        labels = re.findall(r"\w+: \{ tone: '\w+', label: '([^']+)'", block)
-        guide = (self.DOCS / "guides.md").read_text(encoding="utf-8")
-        section = guide.split("## Remote nodes", 1)[1].split("\n## ", 1)[0]
-        assert {"Temp folder problem", "Added twice", "Offline"} <= set(labels)
-        assert [label for label in labels if f"**{label}**" not in section] == []
-
     @pytest.mark.parametrize(
         "page", ["multi-server.md", "faq.md", "jellyfin-trickplay-gpu.md", "plex-preview-thumbnails-slow.md"]
     )

@@ -14,7 +14,7 @@ from tests.auth_helpers import OWNER_PASSWORD, OWNER_USERNAME, ensure_owner_acco
 # Plex ...) carry. A browser has no use for it: it signs in with the owner account.
 WEBHOOK_SECRET = "csrf-webhook-secret-456"
 REFUSED = "security token"
-SIGN_IN_FORM = {"username": OWNER_USERNAME, "password": OWNER_PASSWORD}
+OWNER = {"username": OWNER_USERNAME, "password": OWNER_PASSWORD}
 
 # One route per mutating method, each with a body the route accepts and the status it answers when it runs.
 MUTATING_ROUTES = [
@@ -95,7 +95,7 @@ def app(tmp_path):
 
 @pytest.fixture
 def owner_account(app):
-    """The owner account exists, so /login is served; nobody is signed in."""
+    """The owner account exists, so the first run is closed; nobody is signed in."""
     ensure_owner_account()
 
 
@@ -104,8 +104,8 @@ def signed_in(app):
     return sign_in(app.test_client())
 
 
-def _page_token(client, path: str = "/logs") -> str:
-    """The token a page of this app hands its scripts (base.html's meta tag)."""
+def _page_token(client, path: str = "/") -> str:
+    """The token a page of this app hands its scripts (the meta tag)."""
     html = client.get(path).get_data(as_text=True)
     match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
     assert match, f"{path} has no csrf-token meta tag"
@@ -177,16 +177,11 @@ class TestSignedInBrowserSession:
 
         assert resp.status_code == 200
 
-    @pytest.mark.parametrize("path", ["/reprise", "/dashboard", "/logs", "/servers", "/api/system/status", "/api/jobs"])
+    @pytest.mark.parametrize("path", ["/", "/library", "/settings/skips", "/api/system/status", "/api/jobs"])
     def test_get_requests_need_no_token(self, signed_in, path):
         resp = signed_in.get(path)
 
         assert resp.status_code == 200
-
-    def test_home_redirects_to_reprise_without_a_token(self, signed_in):
-        resp = signed_in.get("/")
-        assert resp.status_code == 302
-        assert resp.headers["Location"].endswith("/reprise")
 
 
 class TestAccountAndSecretRoutes:
@@ -200,8 +195,6 @@ class TestAccountAndSecretRoutes:
             {"current_password": OWNER_PASSWORD, "new_password": "a brand new password"},
             id="change-the-password",
         ),
-        # The signed-in fixture has already dismissed the tour, so finishing it is the change that shows.
-        pytest.param("/api/account/onboarding", {"state": "completed"}, id="finish-the-tour"),
     ]
 
     @staticmethod
@@ -344,18 +337,13 @@ class TestWebhookReceivers:
         assert resp.status_code == 401
 
 
-def _form_token(client, path: str = "/login") -> str:
-    html = client.get(path).get_data(as_text=True)
-    return re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
-
-
 class TestSignInStartsAFreshSession:
-    """Another app on this host can plant a session cookie whose token it read from /login (session fixation)."""
+    """Another app on this host can plant a session cookie whose token it read from the page (session fixation)."""
 
-    def test_a_token_from_before_the_form_sign_in_is_refused_after_it(self, app, owner_account):
+    def test_a_token_from_before_the_sign_in_is_refused_after_it(self, app, owner_account):
         client = app.test_client()
-        planted = _form_token(client)
-        client.post("/login", data={**SIGN_IN_FORM, "csrf_token": planted})
+        planted = _page_token(client)
+        client.post("/api/auth/login", json=OWNER, headers={"X-CSRFToken": planted})
 
         stale = client.post("/api/processing/pause", headers={"X-CSRFToken": planted})
         fresh = client.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(client)})
@@ -363,25 +351,12 @@ class TestSignInStartsAFreshSession:
         assert stale.status_code == 400
         assert fresh.status_code == 200
 
-    def test_a_token_from_before_the_api_sign_in_is_refused_after_it(self, app, owner_account):
-        client = app.test_client()
-        planted = _form_token(client)
-        client.post("/api/auth/login", json=SIGN_IN_FORM, headers={"X-CSRFToken": planted})
-
-        stale = client.post("/api/processing/pause", headers={"X-CSRFToken": planted})
-
-        assert stale.status_code == 400
-        with client.session_transaction() as sess:
-            assert sess.get("authenticated") is True
-
     def test_a_token_from_before_the_first_run_form_is_refused_after_it(self, app):
-        # The welcome page signs the new owner in too, so it starts a fresh session the same way.
+        # The first run signs the new owner in too, so it starts a fresh session the same way.
         client = app.test_client()
-        planted = _form_token(client, "/welcome")
-        created = client.post(
-            "/welcome", data={**SIGN_IN_FORM, "confirm_password": OWNER_PASSWORD, "csrf_token": planted}
-        )
-        assert created.status_code == 302
+        planted = _page_token(client)
+        created = client.post("/api/app/account", json=OWNER, headers={"X-CSRFToken": planted})
+        assert created.status_code == 200
 
         stale = client.post("/api/processing/pause", headers={"X-CSRFToken": planted})
         fresh = client.post("/api/processing/pause", headers={"X-CSRFToken": _page_token(client)})
@@ -392,12 +367,12 @@ class TestSignInStartsAFreshSession:
     def test_a_failed_sign_in_keeps_the_pages_token(self, app, owner_account):
         # Nothing was signed in, so the form on the page stays usable for the next try.
         client = app.test_client()
-        token = _form_token(client)
-        client.post("/login", data={**SIGN_IN_FORM, "password": "not-the-password", "csrf_token": token})
+        token = _page_token(client)
+        client.post("/api/auth/login", json={**OWNER, "password": "not-the-password"}, headers={"X-CSRFToken": token})
 
-        resp = client.post("/login", data={**SIGN_IN_FORM, "csrf_token": token})
+        resp = client.post("/api/auth/login", json=OWNER, headers={"X-CSRFToken": token})
 
-        assert resp.status_code == 302
+        assert resp.status_code == 200
 
 
 class TestSecFetchSite:
@@ -434,11 +409,9 @@ class TestSecFetchSite:
 
     def test_sign_in_from_another_origin_is_refused(self, app, owner_account):
         client = app.test_client()
-        token = _form_token(client)
+        headers = {"X-CSRFToken": _page_token(client), "Sec-Fetch-Site": "same-site"}
 
-        resp = client.post(
-            "/login", data={**SIGN_IN_FORM, "csrf_token": token}, headers={"Sec-Fetch-Site": "same-site"}
-        )
+        resp = client.post("/api/auth/login", json=OWNER, headers=headers)
 
         assert resp.status_code == 400
         with client.session_transaction() as sess:
@@ -448,80 +421,35 @@ class TestSecFetchSite:
         from media_preview_generator.web.auth import account_exists
 
         client = app.test_client()
-        token = _form_token(client, "/welcome")
+        headers = {"X-CSRFToken": _page_token(client), "Sec-Fetch-Site": "same-site"}
 
-        resp = client.post(
-            "/welcome",
-            data={**SIGN_IN_FORM, "confirm_password": OWNER_PASSWORD, "csrf_token": token},
-            headers={"Sec-Fetch-Site": "same-site"},
-        )
+        resp = client.post("/api/app/account", json=OWNER, headers=headers)
 
         assert resp.status_code == 400
         assert not account_exists()
 
 
 class TestLogout:
-    def test_the_nav_button_signs_out(self, signed_in):
-        resp = signed_in.post("/logout", data={"csrf_token": _page_token(signed_in, "/dashboard")})
+    def test_the_button_signs_out(self, signed_in):
+        resp = signed_in.post("/api/auth/logout", headers={"X-CSRFToken": _page_token(signed_in)})
 
-        assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
+        assert resp.status_code == 200
         with signed_in.session_transaction() as sess:
             assert not sess.get("authenticated")
-
-    def test_the_nav_carries_a_logout_form_with_the_page_token(self, signed_in):
-        html = signed_in.get("/dashboard").get_data(as_text=True)
-        form = re.search(r'<form method="post" action="/logout"[^>]*>(.*?)</form>', html, re.S)
-
-        assert form, "the nav has no Logout form"
-        assert 'name="csrf_token"' in form.group(1) and 'id="navLogoutBtn"' in form.group(1)
 
     @pytest.mark.parametrize("headers", [{}, {"Sec-Fetch-Site": "same-site"}], ids=["no-token", "other-origin"])
     def test_a_forged_sign_out_leaves_the_user_signed_in(self, signed_in, headers):
         if headers:
             headers = {**headers, "X-CSRFToken": _page_token(signed_in)}
 
-        resp = signed_in.post("/logout", headers=headers)
-
-        # The confirm page, with a fresh token, rather than a JSON error in the browser.
-        assert resp.status_code == 302 and resp.headers["Location"].endswith("/logout")
-        with signed_in.session_transaction() as sess:
-            assert sess.get("authenticated") is True
-
-    def test_a_get_only_asks(self, signed_in):
-        resp = signed_in.get("/logout")
-
-        assert resp.status_code == 200
-        assert "Sign out?" in resp.get_data(as_text=True)
-        assert "You'll need your username and password to sign in again." in resp.get_data(as_text=True)
-        with signed_in.session_transaction() as sess:
-            assert sess.get("authenticated") is True
-
-
-class TestLoginForm:
-    def _form_token(self, client) -> str:
-        return _form_token(client)
-
-    def test_signs_in_with_the_form_token(self, app, owner_account):
-        client = app.test_client()
-
-        resp = client.post("/login", data={**SIGN_IN_FORM, "csrf_token": self._form_token(client)})
-
-        assert resp.status_code == 302
-        with client.session_transaction() as sess:
-            assert sess.get("authenticated") is True
-
-    def test_without_the_form_token_shows_the_page_expired_and_stays_signed_out(self, app, owner_account):
-        client = app.test_client()
-
-        resp = client.post("/login", data=SIGN_IN_FORM)
+        resp = signed_in.post("/api/auth/logout", headers=headers)
 
         assert resp.status_code == 400
-        assert "This page expired." in resp.get_data(as_text=True)
-        with client.session_transaction() as sess:
-            assert not sess.get("authenticated")
+        with signed_in.session_transaction() as sess:
+            assert sess.get("authenticated") is True
 
 
-class TestSetupWizard:
+class TestBeforeSetup:
     @pytest.fixture
     def fresh_app(self, tmp_path):
         from media_preview_generator.web import settings_manager as sm_mod
@@ -529,16 +457,16 @@ class TestSetupWizard:
         yield _make_app(tmp_path, {})
         sm_mod.reset_settings_manager()
 
-    def test_wizard_step_saves_with_the_page_token(self, fresh_app):
+    def test_the_first_run_saves_with_the_page_token(self, fresh_app):
         client = sign_in(fresh_app.test_client())
-        token = _page_token(client, "/setup")
+        token = _page_token(client)
 
-        resp = client.post("/api/setup/state", json={"current_step": 2}, headers={"X-CSRFToken": token})
+        resp = client.post("/api/setup/skip", headers={"X-CSRFToken": token})
 
         assert resp.status_code == 200
 
-    def test_another_site_cannot_drive_the_wizard_before_setup(self, fresh_app):
-        # Before setup the wizard's routes need no sign-in, so the CSRF token is the only thing stopping a page on
+    def test_another_site_cannot_change_anything_before_setup(self, fresh_app):
+        # Before setup these routes need no sign-in, so the CSRF token is the only thing stopping a page on
         # another site from choosing this app's webhook secret for the user.
         from media_preview_generator.web.auth import get_webhook_secret
 
@@ -559,12 +487,6 @@ class TestExternalAuth:
         monkeypatch.setenv("AUTH_METHOD", "external")
         yield _make_app(tmp_path, {"setup_complete": True})
         sm_mod.reset_settings_manager()
-
-    def test_the_sign_out_page_says_to_sign_out_at_the_proxy(self, external_app):
-        text = external_app.test_client().get("/logout").get_data(as_text=True)
-
-        assert "Sign-in is handled by your proxy or VPN" in text
-        assert "You'll need your username and password" not in text
 
     def test_browser_request_still_needs_the_page_token(self, external_app):
         # The proxy's own sign-in cookie rides along on a forged request just like ours would.

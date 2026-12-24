@@ -42,6 +42,14 @@ os.environ["CONFIG_DIR"] = _TEST_CONFIG_DIR
 atexit.register(shutil.rmtree, _TEST_CONFIG_DIR, ignore_errors=True)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _interface_page():
+    """The page every address opens is ``web/index.html`` itself, so no test needs the built interface."""
+    from media_preview_generator.web.routes import pages
+
+    pages.PAGES = str(Path(__file__).resolve().parents[1] / "web")
+
+
 def _share_werkzeug_url_builders() -> None:
     """Compile each distinct route's URL builder once per test process instead of once per app.
 

@@ -148,15 +148,3 @@ class TestMediaMountCardIsNeverDismissedForGood:
             active = build_active_notifications(dismissed_permanent=[notification_id])
 
         assert active == ([] if hidden_by_stored_id else [card])
-
-    def test_the_bell_only_draws_dismiss_permanently_for_cards_that_allow_it(self):
-        from pathlib import Path
-
-        js = (Path(notif_mod.__file__).parent / "static" / "js" / "notifications.js").read_text()
-        session_button = js.index("dismiss.textContent = 'Dismiss';")
-        guard = js.index("if (notif.permanent_dismissable !== false) {")
-        permanent_button = js.index("var dismissPerm = document.createElement('button');")
-
-        # The session button is built before the guard opens (always offered); the permanent one right after it.
-        assert session_button < guard < permanent_button
-        assert js[guard:permanent_button].count("\n") == 1, "the permanent button must be the guard's first statement"

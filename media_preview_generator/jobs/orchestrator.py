@@ -232,7 +232,7 @@ def _publisher_rows_from_result(result, canonical_path: str) -> list[dict]:
                 # reused across a sibling-server webhook.
                 "frame_source": getattr(pub, "frame_source", "extracted"),
                 # output_paths feeds the BIF-viewer deep-link in the Files
-                # panel — see record_file_result + job_modal.js.
+                # panel — see record_file_result + the saved job.
                 "output_paths": [str(op) for op in (getattr(pub, "output_paths", None) or [])],
                 "artifacts": getattr(pub, "artifacts", {}),
             }
@@ -933,7 +933,7 @@ def _build_multi_server_registry():
     except Exception as exc:
         logger.warning(
             "Could not read media_servers when running multi-server scan ({}: {}). "
-            "Open the Servers page and verify at least one enabled server is configured.",
+            "Open Settings, Plex and sources and verify at least one enabled server is configured.",
             type(exc).__name__,
             exc,
         )
@@ -943,7 +943,7 @@ def _build_multi_server_registry():
     except Exception as exc:
         logger.warning(
             "Could not build the media-server registry for multi-server scan ({}: {}). "
-            "Open the Servers page and verify each server has valid auth and a reachable URL.",
+            "Open Settings, Plex and sources and verify each server has valid auth and a reachable URL.",
             type(exc).__name__,
             exc,
         )
@@ -1550,7 +1550,7 @@ def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int) -
         logger.warning(
             "All {} item(s) finished with the file not found locally — no previews were generated this run. "
             "This almost always means your path mappings are wrong: Plex reports the file at one path, but this "
-            "app can't see it at that path. Open Settings → Path mappings and add a row that translates Plex's "
+            "app can't see it at that path. Open Settings, Plex and sources, Folders and add a row that translates Plex's "
             "path to the local path this app sees. The Plex server itself is fine — only file access is broken.",
             not_found,
         )
@@ -1680,7 +1680,7 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
                 hints[upath] = (
                     f"Path mapping '{webhook_pfx}' → '{server_pfx}' is configured on a different "
                     "server but the owning server is missing it — add the mapping there too in "
-                    "Settings → Path mappings"
+                    "Settings, Plex and sources, Folders"
                 )
             else:
                 hints[upath] = (
@@ -1708,9 +1708,8 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
             hints[upath] = (
                 f"Webhook sent '{upath_norm}' but no configured library matches it. "
                 f"If this came from Sonarr/Radarr/Tdarr, they see your media at a different path "
-                f"than {owner_name} reports (e.g. '{example_loc}'). Add the webhook's path root "
-                f"(e.g. '{webhook_root}') under Settings → {owner_name} → Path mappings → "
-                "'Path on Apps (Sonarr, Radarr, Webhooks)'."
+                f"than {owner_name} reports (e.g. '{example_loc}'). Add '{webhook_root}' and the folder Reprise "
+                "reads it from in Settings, Plex and sources, Folders."
             )
 
     return hints

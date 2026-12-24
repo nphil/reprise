@@ -20,8 +20,6 @@ from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runne
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 QUALITY_COPY_SURFACES = {
-    "settings.html": REPO_ROOT / "media_preview_generator/web/templates/settings.html",
-    "setup.html": REPO_ROOT / "media_preview_generator/web/templates/setup.html",
     "faq.md": REPO_ROOT / "docs/faq.md",
     "reference.md": REPO_ROOT / "docs/reference.md",
     "llms.txt": REPO_ROOT / "docs/llms.txt",
@@ -30,8 +28,6 @@ QUALITY_COPY_SURFACES = {
 # The wording each surface must carry, one entry per key above.
 # ``test_every_surface_has_a_direction_row`` fails if the two drift apart.
 DIRECTION_PHRASE = {
-    "settings.html": "lower is better",
-    "setup.html": "lower is better",
     "faq.md": "lower numbers = higher quality",
     "reference.md": "lower = better quality",
     "llms.txt": "lower = sharper",
@@ -58,12 +54,6 @@ INVERTED_PATTERNS = (
 # Every pattern here must match, so a template restructure fails loudly
 # instead of shrinking the guarded region to nothing.
 SURFACE_SCOPE: dict[str, tuple[str, ...]] = {
-    "settings.html": (r'<label for="thumbnailQuality".*?</label>',),
-    "setup.html": (
-        r'<label for="thumbnailQuality".*?</label>',
-        # setup.html puts the visible hint in a .form-text under the slider.
-        r'<div class="form-text">\s*Quality:.*?</div>',
-    ),
     # The whole FAQ answer, question heading to the next question heading. The heading may end in the
     # <a id> that keeps the old MkDocs link to it working.
     "faq.md": (r"^### What does thumbnail quality 1-10 change\?(?:<a id=\"[^\"]+\"></a>)?\n.*?(?=\n### )",),
@@ -75,8 +65,7 @@ SURFACE_SCOPE: dict[str, tuple[str, ...]] = {
 def _quality_copy(name: str) -> str:
     """Return only the copy that talks about thumbnail quality, lower-cased.
 
-    Scoped rather than whole-file: these templates carry a ⓘ tooltip on
-    nearly every control, so a whole-file match would let an unrelated
+    Scoped rather than whole-file: a whole-file match would let an unrelated
     "lower is better" elsewhere satisfy the guard while this control's
     copy re-inverted.
     """
@@ -121,12 +110,6 @@ def test_every_surface_has_a_direction_row() -> None:
     assert set(DIRECTION_PHRASE) == set(QUALITY_COPY_SURFACES), (
         f"surfaces without a direction assertion: {set(QUALITY_COPY_SURFACES) - set(DIRECTION_PHRASE)}"
     )
-
-
-@pytest.mark.parametrize("name", ["settings.html", "setup.html"])
-def test_visible_label_hints_the_direction_without_hovering(name: str) -> None:
-    """The always-visible label carries the hint; the tooltip is not the only source."""
-    assert "(lower = sharper)" in _quality_copy(name), f"{name} lost the visible lower-is-sharper hint"
 
 
 def test_setting_reaches_ffmpeg_as_qscale(tmp_path) -> None:

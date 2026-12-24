@@ -369,7 +369,7 @@ def test_a_button_that_hits_an_unexpected_error_answers_plainly_and_logs_only_it
     monkeypatch.setattr(approvals, "send", boom)
     status, body = env.notifier.act(token_of(env.post.calls[0]))
 
-    assert status == 500 and "To approve page" in body["message"]
+    assert status == 500 and "Open Reprise" in body["message"]
     assert not any(TOKEN in line or "secret detail" in line for line in logs)
 
 

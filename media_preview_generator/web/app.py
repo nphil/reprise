@@ -477,7 +477,7 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
         else:
             logger.warning(
                 "Media mount {!r} does not exist inside this container — check the volume mount "
-                "and the path mapping under Settings → Media Servers.",
+                "and the path mapping under Settings, Plex and sources.",
                 issue["path"],
             )
     return issues
@@ -747,46 +747,6 @@ def _install_csrf_protection(app: Flask) -> None:
         return jsonify({"error": _CSRF_REFUSED_MESSAGE}), 400
 
 
-# What answers before setup is done: signing in, the first run itself, its health check, and senders that call early.
-_BEFORE_SETUP = frozenset(
-    {
-        "app_api.me",
-        "app_api.account",
-        "app_api.plex_servers",
-        "app_api.plex_libraries",
-        "app_api.connect",
-        "api.auth_status",
-        "api.api_login",
-        "api.api_logout",
-        "api.health_check",
-        "api.get_setup_status",
-        "api.complete_setup",
-        "api.skip_setup",
-        "api.create_plex_pin",
-        "api.check_plex_pin",
-        "api.get_plex_servers",
-        "api.get_plex_libraries",
-        "api.test_plex_connection",
-        "api.list_servers",
-        "api.get_server",
-        "api.create_server",
-        "api.test_server_connection",
-        "api.refresh_server_libraries",
-        "api.emby_password_auth",
-        "api.jellyfin_password_auth",
-        "api.jellyfin_quick_connect_initiate",
-        "api.jellyfin_quick_connect_poll",
-        "api.jellyfin_quick_connect_exchange",
-        "api.get_settings",
-        "api.save_settings",
-        "api.validate_paths",
-        "api.get_system_status",
-        "webhooks_bp.radarr_webhook",
-        "webhooks_bp.sonarr_webhook",
-    }
-)
-
-
 def _asset_age(name: str | None) -> int:
     """A built file has its contents in its name (``index-B1c2D3e4.js``) and never changes; the others are asked again."""
     return 31536000 if re.search(r"-[\w-]{8}\.\w+$", name or "") else 0
@@ -1010,12 +970,12 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     @app.before_request
     def check_setup():
-        """Before the first Plex server is connected only the first run's own requests are answered."""
+        """Reprise's own API has nothing to say before the first Plex server is connected."""
         from flask import jsonify, request
 
         from .settings_manager import get_settings_manager
 
-        if not request.path.startswith("/api/") or request.endpoint in _BEFORE_SETUP:
+        if not request.path.startswith(("/api/reprise/", "/api/v1/")):
             return None
         settings = get_settings_manager()
         if settings.is_setup_complete() or settings.is_configured():

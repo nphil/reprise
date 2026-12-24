@@ -365,7 +365,7 @@ class Autopilot:
             return 400, {"ok": False, "message": "That is not something Reprise can keep off."}
         return 200, {
             "ok": True,
-            "message": "Kept off. It only watches, and you can turn it on from the To approve page.",
+            "message": "Kept off. It only watches, and you can turn it on in Settings, Expert, Abilities.",
         }
 
     def analyse_first(self):
@@ -803,7 +803,7 @@ class Autopilot:
             f"paused:{job_id}",
             "Reprise paused an analysis",
             f'Reprise paused "{name}": it kept stopping before it could finish an episode. '
-            "Open Reprise, look at the job, and press Resume when you are ready.",
+            "Open Reprise, and press Carry on when you are ready.",
         )
 
     def _name(self, media_id):

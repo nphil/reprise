@@ -1208,7 +1208,7 @@ class TestDetectAllGPUsEdgeCases:
     @pytest.mark.parametrize(
         ("mode", "where"),
         [
-            ("", "Settings → Advanced → GPU device tuning"),
+            ("", "Settings, When it works, Speed"),
             ("node", "this node's Overview tab on the app's Nodes page"),
         ],
     )

@@ -63,7 +63,7 @@ ACTION_KEEP_OFF = "keep_off"  # "Keep it off" on the message that says a new abi
 KEEP_OFF_TTL_S = 26 * 3600  # the button works until a little after the ability would have turned on
 
 _STOPPED = "Phone alerts are not available right now."
-_SOMETHING_WRONG = "Reprise could not do that. Open the To approve page to see where things stand."
+_SOMETHING_WRONG = "Reprise could not do that. Open Reprise to see where things stand."
 _KIND_WORDS = {"intro": ("intro", "intros"), "credits": ("ending", "endings")}
 
 

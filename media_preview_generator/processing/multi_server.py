@@ -253,7 +253,7 @@ def _adapter_for_server(
         if not plex_config_folder:
             logger.warning(
                 "Cannot publish Plex previews for server {!r}: its Plex config folder is not set. "
-                "Open Settings → Media Servers, edit this server, and set the Plex config folder "
+                "Open Settings, Plex and sources, edit this server, and set the Plex config folder "
                 "(the directory containing 'Media/localhost/...'). Other configured servers continue "
                 "working normally.",
                 server_config.name,
@@ -280,7 +280,7 @@ def _adapter_for_server(
 
     logger.warning(
         "Server {!r} is configured for an unknown preview format ({!r}); skipping it. "
-        "Edit this server in Settings → Media Servers and choose a supported format "
+        "Edit this server in Settings, Plex and sources and choose a supported format "
         "(plex_bundle, emby_sidecar, jellyfin_trickplay). Other servers continue working.",
         server_config.name,
         adapter_name,
@@ -1017,7 +1017,7 @@ def _missing_on_disk_message(canonical_path: str, sibling_candidates: list[str])
     else:
         base += (
             " If the file is supposed to be there, check that the media volume is mounted inside "
-            "this container and the path mapping under Settings → Media Servers."
+            "this container and the path mapping under Settings, Plex and sources."
         )
     base += " The rest of the queue is unaffected."
     return base
@@ -1535,7 +1535,7 @@ def _publish_one(
         logger.warning(
             "Could not work out where to save previews for media server {!r}: {}. "
             "This usually means the server is unreachable or its API rejected our request — "
-            "check the server's status, network connectivity, and credentials in Settings → Media Servers.",
+            "check the server's status, network connectivity, and credentials in Settings, Plex and sources.",
             server.name,
             exc,
         )
@@ -2350,7 +2350,7 @@ def _process_canonical_path_previews(
                     "This file will be marked failed and skipped — the rest of the queue keeps running. "
                     "Common causes: corrupt video file, unsupported codec, or a crash inside FFmpeg's "
                     "hardware acceleration. The traceback above shows the exact failure; if it keeps "
-                    "happening on the same file try toggling hardware acceleration off in Settings → Advanced → GPU device tuning.",
+                    "happening on the same file try toggling hardware acceleration off in Settings, When it works, Speed.",
                     canonical_path,
                     type(exc).__name__,
                     exc,

@@ -83,7 +83,7 @@ class CapabilityCache:
     """Capability answers per server: ready ones reused for ``ttl_s``, any other state (or a ready one with a warning)
     for ``not_ready_ttl_s``.
 
-    The Edit tab, the Servers page's readiness card and the Inspector all ask on every load, so a check here is
+    The Edit tab, Settings, Plex and sources's readiness card and the Inspector all ask on every load, so a check here is
     bounded twice over: ``_checked_as_if_on`` gives Plex ``UI_DB_WAIT_S`` rather than a job's lock budget, and a
     caller that finds a check already running waits only ``lock_wait_s`` for it before being served the answer that
     check is refreshing. Only a server never checked at all has to wait for the check itself. An entry
@@ -296,7 +296,7 @@ def _plex_status(server: Any) -> dict:
 def _preview_capability(server: Any, config: ServerConfig, settings: ServerMarkersSettings) -> dict:
     if not config.enabled:
         # A server turned off under Settings, then Connections, is never contacted.
-        return _capability(Capability.DISABLED, "This server is turned off in Settings, under Connections")
+        return _capability(Capability.DISABLED, "This server is turned off in Settings, Plex and sources")
     if server is None:
         return _capability(Capability.MISCONFIGURED, "Couldn't set up a connection to this server; check its settings")
     try:

@@ -188,7 +188,7 @@ def _match_registry_server(
                 "We can't tell which one this webhook came from, so it's being dropped to avoid the "
                 "wrong server getting credit. Fix: either re-install one server so it has a fresh "
                 "identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
-                "(found on the Servers page).",
+                "(found on Settings, Plex and sources).",
                 kind,
                 server_id_hint,
                 len(matches),
@@ -477,7 +477,7 @@ def webhook_per_server(server_id: str):
         # config is fine, they just paused this server.
         logger.info(
             "Webhook router: ignoring per-server payload for {!r} ({}) — server is disabled. "
-            "Re-enable on the Servers page if you want webhooks to flow.",
+            "Re-enable on Settings, Plex and sources if you want webhooks to flow.",
             server_cfg.name,
             server_id,
         )

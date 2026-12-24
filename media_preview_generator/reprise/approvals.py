@@ -816,7 +816,7 @@ def sending(service):
         return {
             "available": True,
             "enabled": False,
-            "message": "Sending to Plex is turned off. You can still approve; turn it on in Settings, Sharing, to send.",
+            "message": "Sending to Plex is turned off. You can still approve; turn it on in Settings, Skips, to send.",
         }
     return {"available": True, "enabled": True, "message": None}
 
@@ -1657,7 +1657,9 @@ def _backup(service, versions, now):
         cfg = service.registry.get_config(bindings[0][1]) if bindings else None
         database = plex_db.PlexMarkerPublisher.db_path_for(cfg) if cfg else None
         if not database or not config_dir:
-            raise ReviewRefused("Nothing was sent. Reprise can't see Plex's database folder: check Settings, Sharing.")
+            raise ReviewRefused(
+                "Nothing was sent. Reprise can't see Plex's database folder: check Settings, Expert, Limits."
+            )
         if database not in databases:
             databases.append(database)
     created = False

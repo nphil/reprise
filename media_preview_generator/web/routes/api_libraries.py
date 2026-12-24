@@ -151,7 +151,7 @@ def _libraries_for_configured_server(server_id: str) -> tuple[list[dict] | None,
     except Exception as exc:
         logger.warning(
             "Could not build server registry to list libraries for {} ({}: {}). "
-            "Verify the server's configuration on the Servers page.",
+            "Verify the server's configuration on Settings, Plex and sources.",
             server_id,
             type(exc).__name__,
             exc,
@@ -190,7 +190,7 @@ def _libraries_for_configured_server(server_id: str) -> tuple[list[dict] | None,
     except Exception as exc:
         logger.warning(
             "Could not list libraries for {} ({}: {}). The schedules library picker will show no entries for this server. "
-            "Verify the server is reachable on the Servers page (Test Connection).",
+            "Verify the server is reachable on Settings, Plex and sources (Test Connection).",
             target.get("name") or server_id,
             type(exc).__name__,
             exc,

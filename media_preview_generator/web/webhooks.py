@@ -2087,7 +2087,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
         logger.warning(
             "Plex webhook routing: ``?server_id={!r}`` doesn't match any enabled Plex server "
             "(it may be disabled, a different vendor, or a typo). Falling back to payload-uuid "
-            "matching. Check the URL registered with this Plex on the Servers page.",
+            "matching. Check the URL registered with this Plex on Settings, Plex and sources.",
             pin_id,
         )
 

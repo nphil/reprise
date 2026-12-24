@@ -9,7 +9,7 @@ from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_IMG = REPO_ROOT / "docs" / "assets" / "img"
-APP_IMG = REPO_ROOT / "media_preview_generator" / "web" / "static" / "images"
+APP_IMG = REPO_ROOT / "web" / "public" / "assets"
 
 
 @pytest.mark.parametrize(
@@ -18,7 +18,7 @@ APP_IMG = REPO_ROOT / "media_preview_generator" / "web" / "static" / "images"
         (SITE_IMG / "favicon-32.png", 32),
         (SITE_IMG / "apple-touch-icon.png", 180),
         (APP_IMG / "favicon-32.png", 32),
-        (APP_IMG / "icon.png", 512),
+        (APP_IMG / "icon-512.png", 512),
     ],
     ids=["site-favicon-32", "apple-touch-180", "app-favicon-32", "app-icon-512"],
 )

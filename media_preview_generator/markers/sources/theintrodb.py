@@ -99,7 +99,9 @@ class TheIntroDbClient:
             if self._key_warned:
                 return
             self._key_warned = True
-        logger.warning("{}: its lookups give no answers until the key is fixed in Settings → Intro & Credits", detail)
+        logger.warning(
+            "{}: its lookups give no answers until the key is fixed in Settings, Plex and sources, Sources", detail
+        )
 
     def lookup(
         self,

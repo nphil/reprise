@@ -2234,7 +2234,7 @@ def generate_images(
                     how_to_fix = (
                         (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
                         if is_node_mode()
-                        else "See the dashboard notification centre for steps to enable Vulkan."
+                        else "See Settings, Expert, Log."
                     )
                     logger.warning(
                         "Dolby Vision Profile 5 file {} (hdr_format={!r}, transfer={!r}) needs a real GPU "

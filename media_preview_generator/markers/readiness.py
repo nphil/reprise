@@ -4,10 +4,9 @@ Every row is built from the facts the server Edit tab already computed — the c
 ``GET /api/markers/servers/<id>/status`` — so the two surfaces can never disagree, and a server with Intro &
 Credits switched off is never contacted for them.
 
-Two things ``web/static/js/servers.js`` requires of these rows:
+Two things readers of these rows rely on:
 
-* ``severity`` is never ``"info"``: ``_partitionChecks`` drops an info row on purpose, so an info row would
-  simply never render. A row with nothing to fix is ``"recommended"`` with ``ok: True`` and lands in "All good".
+* ``severity`` is never ``"info"``: an info row is dropped by the interfaces that draw these. A row with nothing to fix is ``"recommended"`` with ``ok: True`` and lands in "All good".
 * The Jellyfin and Emby plugin rows live in a section whose ``id`` is ``"plugin"``, whose first check's
   ``current`` is ``"not installed"`` or a version string — the install controls read exactly that.
 
@@ -98,7 +97,7 @@ AGENT_TOOLTIP = (
     "reaches this server."
 )
 # Connection state (``publishers.plex_remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
-# reads as "can't be reached", the same fallback the Edit tab's badge uses (``markers_server_tab.js AGENT_BADGES``).
+# reads as "can't be reached", the same fallback the Edit tab's badge uses.
 AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "unreachable": (
         "The Plex database node isn't answering",
@@ -238,7 +237,7 @@ EMBY_PLUGIN_TOOLTIP = "Emby takes intro and credits markers only through this pl
 EMBY_MANUAL_REASON = (
     "This Emby's plugin catalogue doesn't list it. Install it by hand — the guide is in the Intro & Credits tab."
 )
-# The Edit tab makes no claim about the catalogue it couldn't read (``markers_server_tab.js``), and neither
+# The Edit tab makes no claim about the catalogue it couldn't read, and neither
 # does this row: it offers no button either way, but it doesn't say Emby hasn't got the plugin listed.
 EMBY_CATALOG_UNREAD_REASON = (
     "Couldn't read this Emby's plugin catalogue. Install it by hand — the guide is in the Intro & Credits tab."
@@ -298,7 +297,7 @@ class MarkerFacts:
         """The Plex marker agent's block from the capability details; None when no agent did the check.
 
         Its presence is what switches this server's Plex rows to the agent's wording, exactly as it does on the
-        Edit tab (``markers_server_tab.js agentDetails``).
+        Edit tab.
         """
         value = self.details.get("agent")
         return value if isinstance(value, dict) else None
@@ -343,7 +342,7 @@ class MarkerFacts:
     def plex_detection_on(self) -> bool | None:
         """Whether Plex's own intro/credits detection is on; None when the prefs couldn't be read.
 
-        Same rule as the Edit tab's ``plexDetectionOn`` (``markers_server_tab.js``): any pref that answered
+        Same rule as the Edit tab's ``plexDetectionOn``: any pref that answered
         something other than ``never`` counts as on.
         """
         detection = self.details.get("detection")
@@ -549,7 +548,7 @@ def off_section() -> dict[str, Any]:
     """The one row a server with Intro & Credits switched off gets.
 
     Emitted as ``recommended`` + ``ok: True`` so it lands in "All good": an ``info`` row is dropped by
-    ``servers.js _partitionChecks`` and would never render. No ``current``/``recommended`` pair — the label
+    the interface and would never render. No ``current``/``recommended`` pair — the label
     already says the state.
     """
     row = _row(
@@ -985,7 +984,7 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
         recommended=NEWEST,
         reason=OUTDATED_REASON,
         actions=actions,
-        # Pinned rather than inferred: ``servers.js`` would read the string "newest" as truthy and pick
+        # Pinned rather than inferred: a reader would take the string "newest" as truthy and pick
         # ``enable`` by luck, not by contract.
         fix_action="enable" if offer_update else None,
         docs_anchor=PLUGIN_DOCS_ANCHOR,
@@ -1003,8 +1002,7 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
     """Emby's plugin rows: installed (critical) and, when it is too old for markers, outdated (recommended).
 
     The section id is ``plugin`` and the first check's ``current`` is ``"not installed"`` or a version — the
-    Setup Health install controls read exactly that (``servers.js`` ``_deriveBadgeState``,
-    ``_pluginInstalledFromEnvelope``).
+    Setup Health install controls read exactly that .
 
     Args:
         facts: This server's facts, from :func:`marker_facts`.
@@ -1021,7 +1019,7 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
         return None
     listed = facts.catalog_listed if facts.catalog_listed is not None else catalog_listed
     # Same rule as the Edit tab: an Install button only when Emby's catalogue is known to list the plugin,
-    # otherwise the row says to install it by hand (``markers_server_tab.js``).
+    # otherwise the row says to install it by hand.
     can_install = listed is True
     checks = [
         _row(

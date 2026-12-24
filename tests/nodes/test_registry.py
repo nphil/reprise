@@ -5,10 +5,8 @@ from __future__ import annotations
 import errno
 import json
 import os
-import re
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
@@ -1968,16 +1966,6 @@ def test_the_short_reason_a_node_gets_no_work_says_when_it_is_only_restarting_or
     h.client().default_info = answer()
     h.registry.check_now("n1")
     assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, reason)
-
-
-def test_the_workers_page_says_the_same_words_for_each_cause():
-    """The editor's chips judge from the node list (app.js NODE_STATES), the saved member rows from capacity()."""
-    js = (Path(reg.__file__).resolve().parents[1] / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    words = {}
-    for state in reg._CAUSE_STATES:
-        causes = re.search(r"\n    " + state + r": \{[^\n]*causes: \{([^}]*)\}", js).group(1)
-        words.update(re.findall(r"(\w+): '([^']+)'", causes))
-    assert words == reg._CAUSE_CAPACITY_REASONS
 
 
 @pytest.mark.parametrize(

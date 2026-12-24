@@ -3136,7 +3136,10 @@ class TestAFileThatFailedIsAFailureNotAFileNoServerFound:
         dispatched, logs, rows, retries = self._run(app, path, reason, worker)
 
         assert not any(
-            "not found on any server" in line or "no configured library" in line or "path root" in line for line in logs
+            "not found on any server" in line
+            or "no configured library" in line
+            or "folder Reprise reads it from" in line
+            for line in logs
         ), logs
         assert any("1 failed, retry scheduled in" in line and "(retry 1 of 1)" in line for line in logs), logs
         assert rows and all(r["outcome"] == "failed" and r["reason"] == reason for r in rows), rows
@@ -3162,7 +3165,7 @@ class TestAFileThatFailedIsAFailureNotAFileNoServerFound:
         assert rows[-1]["reason"].startswith(
             f"Not found on any configured media server — Webhook sent '{path}' but no configured library matches it."
         )
-        assert "Add the webhook's path root (e.g. '/downloads')" in rows[-1]["reason"]
+        assert "Add '/downloads' and the folder Reprise reads it from" in rows[-1]["reason"]
         assert retries[0].config["retry_reason"]["unresolved"] == 1
         assert "failed" not in retries[0].config["retry_reason"]
 

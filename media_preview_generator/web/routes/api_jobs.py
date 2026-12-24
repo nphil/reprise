@@ -1042,7 +1042,7 @@ def media_search() -> Any:
         except Exception as exc:
             logger.warning(
                 "Media search on server {!r} failed ({}: {}). Other servers still return results; "
-                "verify this server's URL/credentials under Settings → Media Servers.",
+                "verify this server's URL/credentials under Settings, Plex and sources.",
                 cfg.name,
                 type(exc).__name__,
                 exc,

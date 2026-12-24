@@ -248,8 +248,9 @@ def create_app_blueprint(service):
             )
             if entry is None:
                 return refuse(error, status)
-        else:
+        else:  # the sign-in alone already made an entry when Reprise restarted halfway
             entry = now
+            _change_plex(service, {"url": data["url"], "auth": {"token": settings.plex_token}, "libraries": libraries})
         settings.complete_setup()
         config = service.registry.get_config(entry["id"])
         chosen = [item for item in config.libraries if item.enabled]

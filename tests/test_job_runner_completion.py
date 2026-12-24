@@ -441,7 +441,7 @@ class TestNotIndexedMessage:
                 False,
                 0,
                 0,
-                "2 file(s) weren't indexed by the media server yet, and retries are off (Settings → Retry policy). "
+                "2 file(s) weren't indexed by the media server yet, and retries are off (webhook_retry_count in settings.json). "
                 "The next scheduled scan will pick them up.",
             ),
             (

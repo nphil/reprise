@@ -59,7 +59,7 @@ def api_login():
         start_signed_in_session(remember=bool(data.get("remember", True)))
         return jsonify({"success": True})
 
-    return jsonify({"success": False, "error": "Wrong username or password"}), 401
+    return jsonify({"success": False, "error": "That username or password isn't right."}), 401
 
 
 @api.route("/auth/logout", methods=["POST"])

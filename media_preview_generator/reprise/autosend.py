@@ -1080,7 +1080,7 @@ class LocalModelSender(AutoSender):
             bindings = self.service._bindings(version_id)
             label = label_of(bindings[0][2]) if bindings else "an episode"
             later = (
-                "It won't try again. The skip waits for you in To approve."
+                "It won't try again. The skip waits for you on Home."
                 if outcome == "declined"
                 else "It will try again later."
             )
