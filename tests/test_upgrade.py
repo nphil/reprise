@@ -3558,7 +3558,7 @@ class TestMigrateToV24:
         assert _agent_of(settings_manager, 0) == {"enabled": True, "node_id": node["id"]}
         assert settings_manager.nodes_revision == 1
         assert notes and notes[0].startswith("v24:")
-        assert "Nodes page" in _USER_FACING_NOTES[24]
+        assert "Helper machines" in _USER_FACING_NOTES[24]
 
     def test_a_disabled_helper_with_an_address_keeps_its_node_switched_off(self, settings_manager):
         from media_preview_generator.upgrade import _migrate_to_v24

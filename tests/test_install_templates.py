@@ -159,7 +159,7 @@ def test_plex_config_folder_variable_is_optional_and_empty() -> None:
 
 def test_overview_says_what_to_do_on_the_first_start() -> None:
     overview = ET.parse(TEMPLATE).getroot().findtext("Overview", "").lower()
-    for phrase in ("create your account", "setup guide", "review only"):
+    for phrase in ("create your account", "connect plex", "review only"):
         assert phrase in overview, f"the template's Overview no longer says {phrase!r}"
 
 

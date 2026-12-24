@@ -202,8 +202,8 @@ class SettingsManager:
             )
         if unmapped:
             logger.warning(
-                "The folder mappings of {} in settings.json aren't a list, so they are cleared. Enter them again on the "
-                "Nodes page.",
+                "The folder mappings of {} in settings.json aren't a list, so they are cleared. Enter them again in "
+                "Settings, Helper machines.",
                 ", ".join(unmapped),
             )
         try:
