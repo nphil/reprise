@@ -70,7 +70,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     previews: { servers: [{ id: 'pretend', name: 'Living room', on: all }, ...(all ? [{ id: 'jf', name: 'Attic', on: true }] : [])], chapters: false, every: 10, quality: 4, hdr: 'hable' },
     loudness: { on: all, libraries: rows('Shows', 'Films') },
     scans: all ? [{ id: 's1', on: true, previews: true, loudness: false, new_only: false, time: '02:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], own: null, stop: '07:00', next: null }] : [],
-    helpers: all ? [{ id: 'h1', name: 'Basement', url: 'http://192.168.1.30:8787', on: true, state: 'ready', reason: '', works: true, files: 2, folders: [{ app_prefix: '/media/tv', node_prefix: 'D:\\Shows' }], writes: false, writing: false }, { id: 'h2', name: 'Study', url: 'http://192.168.1.31:8787', on: true, state: 'offline', reason: 'Nothing answers at that address.', works: true, files: 1, folders: [], writes: true, writing: true }] : [],
+    helpers: all ? [{ id: 'h1', name: 'Basement', url: 'http://192.168.1.30:9494', on: true, state: 'ready', reason: '', works: true, files: 2, folders: [{ app_prefix: '/media/tv', node_prefix: 'D:\\Shows' }], writes: false, writing: false }, { id: 'h2', name: 'Study', url: 'http://192.168.1.31:9494', on: true, state: 'offline', reason: 'Nothing answers at that address.', works: true, files: 1, folders: [], writes: true, writing: true }] : [],
     others: all ? [{ id: 'jf', type: 'jellyfin', name: 'Attic', url: 'https://jellyfin.example', on: true, verify_ssl: true, libraries: rows('Shows', 'Films'), folders: [{ plex: '/data/tv', here: '/media/tv' }] }] : [],
   });
   let extras = beside(false);

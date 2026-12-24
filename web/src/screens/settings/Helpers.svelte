@@ -40,7 +40,7 @@
 {#if adding}
   <Layer title="Add a machine" close={() => (adding = false)}>
     <form class="stack" onsubmit={add}>
-      <label class="field"><b>Address</b><span class="in"><input type="url" required placeholder="http://192.168.1.30:8787" autocapitalize="none" spellcheck="false" bind:value={url} /></span></label>
+      <label class="field"><b>Address</b><span class="in"><input type="url" required placeholder="http://192.168.1.30:9494" autocapitalize="none" spellcheck="false" bind:value={url} /></span></label>
       <label class="field"><b>Key</b><span class="in"><input type="password" autocomplete="off" required placeholder="Shown on that machine" bind:value={key} /></span></label>
       <button class="btn primary" disabled={!!work.busy || !url || !key} aria-busy={!!work.busy}>{work.busy ? 'Connecting' : 'Connect'}</button>
     </form>
