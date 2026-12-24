@@ -311,8 +311,11 @@ class ReprisePublisher:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS reprise_publication_media ON reprise_publication_changes(media_version_id,created_at)"
             )
+            # Nearly every change is "applied": an index that starts with the state led the pages through all of them.
+            conn.execute("DROP INDEX IF EXISTS reprise_publication_recent")
             conn.execute(
-                "CREATE INDEX IF NOT EXISTS reprise_publication_recent ON reprise_publication_changes(state,actor,updated_at)"
+                "CREATE INDEX IF NOT EXISTS reprise_publication_sent ON reprise_publication_changes(actor,updated_at) "
+                "WHERE state='applied'"
             )
             # Approvals Reprise could not send yet (Plex or its database was in the way). They stay approved; the
             # queue only says which ones to send again by itself, and when.

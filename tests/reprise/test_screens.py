@@ -3,6 +3,7 @@
 # ruff: noqa: F811 - the fixtures are imported from the other tests
 
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from media_preview_generator.reprise import approvals, onestep, screens
@@ -129,3 +130,33 @@ def test_a_show_is_opened_without_reading_every_file_again_and_still_shows_new_o
     listed = screens.show(lab.service, found["id"])["episodes"]
     assert [e["episode"] for e in listed] == [1, 2, 99]  # 99 is the file the others are compared with
     assert screens.library(lab.service)["shows"][0]["episodes"] == 3
+
+
+def test_the_pages_never_read_through_everything_that_was_ever_sent_to_plex(lab, monkeypatch):
+    season = [lab.episode(1).vid, *(f"another{n}" for n in range(30))]
+    reading, work = lab.store.marker_store._reading, []
+
+    @contextmanager
+    def counted(**how):
+        with reading(**how) as conn:
+            conn.set_progress_handler(lambda: work.append(1), 10)  # called for every ten steps the database takes
+            try:
+                yield conn
+            finally:
+                conn.set_progress_handler(None, 0)
+
+    monkeypatch.setattr(lab.store.marker_store, "_reading", counted)
+
+    def cost():
+        work.clear()
+        screens.episodes(lab.service, season)
+        screens.automatic(lab.service)
+        return len(work)
+
+    before = cost()
+    with lab.store.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO reprise_publication_changes VALUES (?,?,'applied','owner','owner',?,?,'{}')",
+            [(f"change{n}", f"file{n}", n, n) for n in range(3000)],
+        )
+    assert 0 < cost() < 2 * before
