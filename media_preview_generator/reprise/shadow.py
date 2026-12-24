@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from . import consensus
+from . import consensus, subtitlelines, talk
 from .replay import EXACT_MS, NEAR_MS, STORY_MS, edge_errors
 
 # ── the abilities ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -47,6 +47,7 @@ OPENING_MATCH = "opening_match"
 OPENING_FILL = "opening_fill"
 STORY_INSIDE = "story_inside"
 PREVIEW_TAIL = "preview_tail"
+TALK_INSIDE = "talk_inside"
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,9 @@ class Capability:
     model: bool  # whether it ever asks the local vision model
     max_pending: float = 1.0  # the share of its answers that may still wait for the owner's answer and be ready
     acts: bool = True  # False: it only watches for now, because what acting would take is not built (yet)
+    holds: bool = (
+        False  # while it watches it already keeps some automatic sends back, so it can be kept off and back on
+    )
 
 
 CAPABILITIES: dict[str, Capability] = {
@@ -172,6 +176,15 @@ CAPABILITIES: dict[str, Capability] = {
             "episodes of the show do, after the pictures and the sound show no story in it",
             True,
         ),
+        Capability(
+            TALK_INSIDE,
+            "Somebody talking under a skip",
+            "reads the subtitles under a skip and writes down where somebody of the episode talks there; where somebody "
+            "is still talking when the skip starts, it holds the automatic send for your approval; it moves nothing",
+            True,
+            acts=False,
+            holds=True,
+        ),
     )
 }
 
@@ -241,6 +254,9 @@ def judge_row(name: str, would: Mapping, actual: Mapping | None, truth: list[int
     if name == STORY_INSIDE:
         # ``would["span"]`` is Plex's skip: right when the owner's credits start well after it does
         return AGREED if truth[0] - would["span"][0] > NEAR_MS else WRONG
+    if name == TALK_INSIDE:
+        # ``would["line"]`` is the talk found: right unless the owner's skip has it under it too
+        return WRONG if talk.counts(subtitlelines.Line(*would["line"]), truth[0], truth[1]) else AGREED
     if name == POST_CREDITS:
         if would["final"]:
             return AGREED if _final(duration_ms, truth[1]) else SILENT
@@ -612,10 +628,17 @@ class Shadow:
 
     def turn_on(self, name: str, now: float | None = None) -> bool:
         """The owner turned an ability on themselves, whatever its record. Its record starts afresh. An ability that
-        cannot act yet (``Capability.acts``) stays a watcher."""
-        if name not in CAPABILITIES or not CAPABILITIES[name].acts:
+        cannot act yet (``Capability.acts``) stays a watcher: turning on one that ``holds`` and was kept off only has it
+        watch and hold again."""
+        spec = CAPABILITIES.get(name)
+        if spec is None:
             return False
         now = self._clock() if now is None else now
+        if not spec.acts:
+            if not (spec.holds and self.state(name)["state"] == KEPT_OFF):
+                return False
+            self._set(name, WATCHING, now, note="")
+            return True
         self._set(
             name,
             ON,
@@ -754,7 +777,10 @@ class Shadow:
                     + "."
                 )
             elif not spec.acts:
-                text = "Watching only, and it cannot act yet: " + counts + "."
+                what = (
+                    "Holding sends back, moving nothing: " if spec.holds else "Watching only, and it cannot act yet: "
+                )
+                text = what + counts + "."
             else:
                 text = "Watching only: " + counts + f" ({min(figures['checked'], MIN_CHECKED)}/{MIN_CHECKED} needed)."
             found.append(
@@ -764,6 +790,7 @@ class Shadow:
                     "does": spec.does,
                     "uses_model": spec.model,
                     "acts": spec.acts,
+                    "can_keep_off": spec.acts or spec.holds,
                     "status": status,
                     "text": text,
                     "needed": MIN_CHECKED,

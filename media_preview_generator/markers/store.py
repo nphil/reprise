@@ -554,6 +554,17 @@ _READ_TABLES = frozenset(
         *_IDENTITY_FAILURE_TABLES,
     }
 )
+# What says which skips the library has and which the owner answered: a write to one of these moves
+# ``MarkerStore.reprise_skips_generation``.
+_REPRISE_SKIP_TABLES = frozenset(
+    {
+        "reprise_bindings",
+        "reprise_decision_results",
+        "reprise_ranges",
+        "reprise_manual_overrides",
+        "reprise_no_skip",
+    }
+)
 _WRITTEN_TABLE = re.compile(
     r"\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(\w+)", re.IGNORECASE
 )
@@ -614,6 +625,7 @@ class MarkerStore:
         season_generation: Moves with ``data_generation``, except for a write of a server's marker answer alone, which
             nothing a job keeps of a season (``season_cache.SeasonResults``) is read from. About one done file in
             thirty has its Plex markers read again, and each would otherwise end every season's kept reads.
+        reprise_skips_generation: Moves on every committed write to a table in ``_REPRISE_SKIP_TABLES``.
     """
 
     def __init__(self, db_path: str, *, clock: Callable[[], datetime] | None = None) -> None:
@@ -630,6 +642,7 @@ class MarkerStore:
         self._tx_owner: int | None = None
         self.data_generation = 0
         self.season_generation = 0
+        self.reprise_skips_generation = 0
         self._local = threading.local()  # this thread's read memo and how many writes it has made
         self._conn = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None, timeout=30)
         self._conn.row_factory = sqlite3.Row
@@ -866,6 +879,8 @@ class MarkerStore:
                         self.data_generation += 1
                         if not season_reads_unchanged:
                             self.season_generation += 1
+                    if seen.tables & _REPRISE_SKIP_TABLES:
+                        self.reprise_skips_generation += 1
 
     @contextmanager
     def read_memo(self) -> Iterator[None]:
