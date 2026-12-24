@@ -4,9 +4,10 @@ import type { Kind, Question } from './types';
 export const asked = $state({ list: [] as Question[] });
 const answered = new Map<string, number>();
 const key = (id: string, kind: Kind) => `${id}/${kind}`;
+export const settled = (id: string, kind: Kind) => answered.get(key(id, kind))! > Date.now() - 120000;
 
 export function keep(list: Question[]) {
-  asked.list = list.filter((q) => !(answered.get(key(q.episode.id, q.kind))! > Date.now() - 120000));
+  asked.list = list.filter((q) => !settled(q.episode.id, q.kind));
 }
 export function answer(id: string, kind: Kind) {
   answered.set(key(id, kind), Date.now());

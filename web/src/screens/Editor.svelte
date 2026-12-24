@@ -48,8 +48,8 @@
   let leaving = $state.raw<{ side: Side; go: () => void } | null>(null);
   let choice: 'save' | 'drop' | null = null;
   /** Something is being saved for someone who is leaving. */
-  let waiting = false;
-  /** Everything is settled as far as he can settle it: nothing keeps him any more. */
+  let waiting = $state(false);
+  /** He goes now, whatever the server still has to say. */
   let free = false;
   const atStake = () => !free && KINDS.some((k) => edit.sides[k].dirty || edit.sides[k].busy);
   const holding = $derived(atStake());
@@ -57,15 +57,20 @@
   $effect(() => {
     if (holding) underpin();
   });
-  /** A server that is slow to answer keeps him no longer than this: what he sent goes on without him. */
-  const soon = (answer: Promise<boolean>) => Promise.race([answer, new Promise<true>((go) => setTimeout(go, 4000, true))]);
-  /** What is under way finishes first; then each unsaved skip is asked about, one after the other. */
+  /** What is under way finishes first, and going back once more does not wait for it; then each unsaved skip is asked
+   * about, one after the other. */
   async function leave(to: () => void) {
-    if (waiting || leaving) return;
+    if (leaving) return;
+    if (waiting) {
+      free = true;
+      return to();
+    }
     waiting = true;
     for (const k of KINDS) {
       const s = edit.sides[k];
-      if (s.busy && !(await soon(s.pending))) {
+      const held = !s.busy || (await s.pending);
+      if (free) return;
+      if (!held) {
         waiting = false;
         return edit.show(k); // refused: he sees it, and why
       }
@@ -74,11 +79,8 @@
     ask(to);
   }
   function ask(to: () => void) {
-    const unsaved = [side, edit.sides.intro, edit.sides.credits].find((s) => s.dirty && !s.busy);
-    if (!unsaved) {
-      free = true;
-      return to();
-    }
+    const unsaved = [side, edit.sides.intro, edit.sides.credits].find((s) => s.dirty);
+    if (!unsaved) return to();
     edit.show(unsaved.kind);
     choice = null;
     leaving = { side: unsaved, go: to };
@@ -95,9 +97,9 @@
     if (choice === 'drop') about.reset();
     else {
       waiting = true;
-      const held = await soon(about.save());
+      const held = await about.save();
       waiting = false;
-      if (!held) return;
+      if (free || !held) return;
     }
     ask(to);
   }
@@ -147,6 +149,7 @@
   <footer class="do" aria-live="polite">
     {#if side.failed}<p class="bad"><Icon name="triangle-alert" />{side.failed}</p>
     {:else if side.asked}<p class="query">{side.asked === 'scene_follows' ? 'Does a scene follow the credits?' : 'The file calls part of this the story. Skip it anyway?'}</p>
+    {:else if waiting}<p class="len">Saving, then back</p>
     {:else if side.done && !side.dirty}<p class={['ok', { later: side.done.state === 'waiting' }]}><Icon name={side.done.state === 'waiting' ? 'clock' : 'circle-check'} />{side.done.message}</p>
     {:else if !side.dirty && side.skip?.state === 'waiting' && !q}<p class="ok later"><Icon name="clock" />Goes to Plex as soon as it can</p>
     {:else}<p class="len">{side.editing && edit.view ? `Skips ${long(side.end - side.start)}` : ''}</p>{/if}

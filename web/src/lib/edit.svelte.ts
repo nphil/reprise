@@ -1,7 +1,7 @@
-import { get, post, troubleOf } from './api';
+import { Failed, get, post, troubleOf } from './api';
 import { KINDS, toEnd } from './format';
 import { edge } from './pictures';
-import { answer, unanswer } from './questions.svelte';
+import { answer, settled, unanswer } from './questions.svelte';
 import type { Answer, Edge, EpisodePage, Kind, Span } from './types';
 
 type Two<T> = [T, T];
@@ -16,6 +16,9 @@ interface Outcome {
 /** The server takes credits that end closer than this to the end of the file all the way there, unless he says a
  * scene follows them. */
 const TAKEN_TO_THE_END_MS = 5000;
+const spot = (s: Span | null) => s && `${s.start_ms} ${s.end_ms}`;
+/** Whether these are two different skips. Plex keeps one within a few milliseconds of what it was told. */
+const apart = (a: Span | null, b: Span | null) => (a && b ? Math.abs(a.start_ms - b.start_ms) > 1000 || Math.abs(a.end_ms - b.end_ms) > 1000 : a !== b);
 
 /** The episode he is working on: its intro and its credits, each complete on its own, and which of them is shown. */
 export class Edit {
@@ -44,7 +47,11 @@ export class Edit {
     return mine;
   }
 
-  private fetch = () => get<EpisodePage>(`/api/app/episode/${encodeURIComponent(this.id)}`);
+  /** The episode as the server holds it now, without a question he has just answered. */
+  private fetch = async (): Promise<EpisodePage> => {
+    const page = await get<EpisodePage>(`/api/app/episode/${encodeURIComponent(this.id)}`);
+    return { ...page, questions: page.questions.filter((q) => !settled(this.id, q.kind)) };
+  };
 
   load = async (kind: Kind | null) => {
     this.lost = '';
@@ -62,14 +69,19 @@ export class Edit {
     this.sides[kind].open();
   };
 
-  /** What the server holds, after a change to `changed` that was not a save. The other skip follows it only where he has
-   * nothing of his own on it. */
-  refresh = async (changed: Side) => {
-    const was = KINDS.map((k) => JSON.stringify(this.sides[k].from));
+  /** What the server holds now, after `changed` was put back or because something else changed the episode. A skip he is
+   * moving stays as he has it, and he is told when it was changed elsewhere meanwhile; the others follow. One that was
+   * just saved already shows the server's answer (`saved`). */
+  refresh = async (changed: Side | null, saved = false) => {
+    const was = KINDS.map((k) => this.sides[k].from);
     this.view = await this.fetch();
     for (const [i, k] of KINDS.entries()) {
       const side = this.sides[k];
-      if (side === changed || (!side.dirty && !side.busy && JSON.stringify(side.from) !== was[i])) side.reset();
+      if (side === changed) {
+        if (!saved) side.renew();
+      } else if (side.dirty) {
+        if (apart(side.from, was[i]!)) side.overtaken();
+      } else if (spot(side.from) !== spot(was[i]!)) side.reset();
     }
   };
 }
@@ -156,15 +168,30 @@ export class Side {
     return this.unsure.at === this.at ? this.unsure.about : '';
   }
 
+  /** What the server holds after his change, with what was said about it. The pictures stay where the times do. */
+  renew() {
+    const { done } = this;
+    if (spot(this.from) !== spot(this.base)) this.reset();
+    this.done = done;
+  }
+  /** It was changed elsewhere while he was moving it: his times stay, and Save means them. */
+  overtaken() {
+    const { from } = this;
+    this.base = from && { start_ms: from.start_ms, end_ms: from.end_ms };
+    this.adding = !from;
+    this.failed = 'This was changed somewhere else meanwhile. Save puts yours in its place.';
+  }
+
   /** Back to what the server holds, with nothing said about it. */
   reset() {
     const { duration, question } = this;
     let span: Span | null = question ?? this.skip;
-    this.scene = false;
+    const kept = !question && !!this.skip?.scene;
+    this.scene = kept;
     this.short = null;
-    if (span && this.kind === 'credits' && span.end_ms < duration) {
+    if (span && this.kind === 'credits' && !kept && span.end_ms < duration) {
       // A proposal that close to the end is taken all the way there when he accepts it. A skip he has is where it is,
-      // unless only the last second is missing.
+      // unless only the last second is missing and he did not say that a scene follows.
       if (question ? span.end_ms > duration - TAKEN_TO_THE_END_MS : toEnd(span.end_ms, duration)) {
         this.short = span.end_ms;
         span = { start_ms: span.start_ms, end_ms: duration };
@@ -250,15 +277,26 @@ export class Side {
     return this.pending;
   }
 
-  private send = (rest: Record<string, unknown>) =>
-    post<Answer>('/api/reprise/skips', { media_version_id: this.edit.id, kind: this.kind, expected_revision: this.edit.view!.revision, ...rest });
+  /** Refused because something about the episode changed since: where that was not this skip, it is sent once more. */
+  private async send(rest: Record<string, unknown>) {
+    const ask = () => post<Answer>('/api/reprise/skips', { media_version_id: this.edit.id, kind: this.kind, expected_revision: this.edit.view!.revision, ...rest });
+    const was = this.from;
+    try {
+      return await ask();
+    } catch (error) {
+      if (troubleOf(error).status !== 409) throw error;
+      await this.edit.refresh(null);
+      if (!apart(this.from, was)) return ask();
+      throw new Failed({ text: this.failed || 'This was changed somewhere else meanwhile.', status: 409 });
+    }
+  }
 
   /** What the server holds now, after this skip was saved, taken out or put back. */
   private take(said: Answer, scene = false) {
     const view = this.edit.view!;
     const { skip } = said;
     const others = view.skips.filter((s) => s.kind !== this.kind);
-    this.edit.view = { ...view, revision: said.revision, skips: skip ? [...others, { ...skip, state: said.state }] : others, questions: view.questions.filter((q) => q.kind !== this.kind) };
+    this.edit.view = { ...view, revision: said.revision, skips: skip ? [...others, { ...skip, state: said.state, scene }] : others, questions: view.questions.filter((q) => q.kind !== this.kind) };
     answer(this.edit.id, this.kind);
     this.base = skip && { start_ms: skip.start_ms, end_ms: skip.end_ms };
     this.#start = skip?.start_ms ?? 0;
@@ -273,10 +311,16 @@ export class Side {
     const undo = () =>
       void this.run(async () => {
         const back = await post<Answer>('/api/reprise/skips/undo', { undo: said.undo });
-        this.take(back);
+        (undone ? answer : unanswer)(this.edit.id, this.kind);
+        // The answer names only a skip of his own, and Plex can have its own one back now.
+        await this.edit.refresh(this).catch(() => this.take(back));
         this.finish(back, !undone);
       });
     this.done = { state: said.state, message: said.message, undo, undone };
+  }
+  /** Looks again once this is done: something else can have changed the other skip since the page was opened. */
+  private after() {
+    void this.edit.turn(() => this.edit.refresh(this, true)).catch(() => undefined);
   }
 
   /** Saves what is on the screen. True when the server holds exactly that. */
@@ -287,6 +331,7 @@ export class Side {
       const said = await this.send({ ...sent, ...(scene && { scene_follows: true }), ...(this.story === this.at && { chapter_says_story: true }) });
       this.take(said, scene);
       this.finish(said);
+      this.after();
       return said.skip?.start_ms === sent.start_ms && said.skip.end_ms === sent.end_ms;
     });
   none = () =>
@@ -294,6 +339,7 @@ export class Side {
       const said = await this.send({ none: true });
       this.take(said);
       this.finish(said);
+      this.after();
     });
   /** "A scene follows": the skip stops before it, where it ended before or else half a minute short. */
   sceneFollows = () => {

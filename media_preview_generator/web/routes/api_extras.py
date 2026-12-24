@@ -89,8 +89,9 @@ def _saved_pairs(entry, rows):
 
 
 def server_payload(entry, value):
-    """``{"url", "verify_ssl", "on", "libraries": {id: on}, "folders": [{"plex", "here", "was"}]}`` as the entry saves
-    it. What is not named stays exactly as saved."""
+    """``{"url", "verify_ssl", "on", "libraries": {id: on}, "folders": [{"plex", "here", "was"}], "were": [the same]}``
+    as the entry saves it. What is not named stays exactly as saved. ``were`` is the list of folders the change was made
+    to: one that is no longer the saved one is refused, or a pair changed on another page would be lost."""
     payload = {k: value[k] for k in ("url", "verify_ssl") if k in value}
     if "on" in value:
         payload["enabled"] = bool(value["on"])
@@ -101,6 +102,8 @@ def server_payload(entry, value):
             on = bool(wanted.get(str(item["id"]), now))
             payload["libraries"].append(item if on == now else {**item, "enabled": on})
     if "folders" in value:
+        if value.get("were", folders_of(entry)) != folders_of(entry):
+            raise ValueError("The folders were changed somewhere else. Open this page again.")
         rows = [row for row in value["folders"] if row.get("plex") and row.get("here")]
         lost = next(
             (row["here"] for row in value["folders"] if row.get("here") and not os.path.isdir(row["here"])), None
@@ -281,7 +284,11 @@ def _lookback_hours(trigger):
 
 def _save_scan(value, schedule_id=None):
     """Make or change one. What a script set that has no place on the page (a library, an order) stays as it is."""
-    manager = get_schedule_manager()
+    with _scan_changes:
+        _write_scan(get_schedule_manager(), value, schedule_id)
+
+
+def _write_scan(manager, value, schedule_id):
     stored = manager.get_schedule(schedule_id) if schedule_id else None
     if schedule_id and stored is None:
         raise KeyError(schedule_id)
@@ -582,7 +589,7 @@ def add_extras(bp, owner):
     @bp.patch("/extras/servers/<server_id>")
     @owner
     def change_other(server_id):
-        value = _body({"on", "url", "verify_ssl", "libraries", "folders"})
+        value = _body({"on", "url", "verify_ssl", "libraries", "folders", "were"})
         if _server(server_id)["type"] not in ("emby", "jellyfin"):
             raise KeyError(server_id)  # Plex is changed with the other settings, where a new address is checked first
         change(server_id, lambda entry: server_payload(entry, value))

@@ -74,7 +74,7 @@
         <Field label="Address" type="url" value={o.url} set={(url) => put({ url })} />
         {#if o.url.startsWith('https')}<Switch label="Check its certificate" on={o.verify_ssl} set={(verify_ssl) => put({ verify_ssl })} />{/if}
         <h3>Folders</h3>
-        <Pairs list={o.folders} there="In {NAMES[o.type]}" hints={['/tv', '/media/tv']} none="Both see the same folders." save={(edit) => { const to = o.id; return tell('PATCH', `/servers/${to}`, () => ({ folders: edit(x.others.find((s) => s.id === to)!.folders) })); }} />
+        <Pairs list={o.folders} there="In {NAMES[o.type]}" hints={['/tv', '/media/tv']} none="Both see the same folders." save={(edit) => { const to = o.id; return tell('PATCH', `/servers/${to}`, () => { const were = x.others.find((s) => s.id === to)!.folders; return { folders: edit(were), were }; }); }} />
         <button class="btn" type="button" disabled={!!work.busy} onclick={remove}><Icon name="trash-2" />Remove this server</button>
       </More>
     {/if}

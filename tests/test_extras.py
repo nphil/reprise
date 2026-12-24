@@ -1,5 +1,8 @@
 """The five things beside skips: what each choice on its page changes where the work reads it."""
 
+import threading
+import time
+
 import pytest
 
 from tests.auth_helpers import sign_in
@@ -125,6 +128,32 @@ class TestScans:
         assert client.patch(at, json={"previews": False, "loudness": False}).status_code == 400
         assert took(client.delete(at))["scans"] == []
         assert client.patch(at, json={"on": True}).status_code == 404
+
+    def test_two_changes_to_one_scan_at_the_same_moment_both_stick(self, client, monkeypatch):
+        from media_preview_generator.web.routes import api_extras
+        from media_preview_generator.web.scheduler import get_schedule_manager
+
+        (scan,) = took(client.post("/api/app/extras/scans", json={"previews": True}))["scans"]
+        manager = get_schedule_manager()
+        read = manager.get_schedule
+
+        def slow(schedule_id):
+            found = read(schedule_id)
+            time.sleep(0.2)  # long enough for the other change to read the same state, were it let in
+            return found
+
+        monkeypatch.setattr(manager, "get_schedule", slow)
+        changes = [
+            threading.Thread(target=api_extras._save_scan, args=(change, scan["id"]))
+            for change in ({"on": False}, {"stop": "06:00"})
+        ]
+        for change in changes:
+            change.start()
+        for change in changes:
+            change.join()
+
+        kept = read(scan["id"])
+        assert (kept["enabled"], kept["stop_time"]) == (False, "06:00")
 
     def test_a_scripts_own_timetable_stays_until_a_time_is_picked(self, client):
         from media_preview_generator.web.scheduler import get_schedule_manager

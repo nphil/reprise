@@ -369,6 +369,21 @@ class TestPlexSettings:
         assert (pair["plex_prefix"], pair["local_prefix"]) == (at_plex, str(tmp_path))
         assert pair["webhook_prefixes"] == ["/downloads"]
 
+    def test_folders_changed_on_another_page_are_not_put_back(self, owner, saved, tmp_path):
+        were = owner.get("/api/app/settings").get_json()["plex"]["folders"]
+
+        def save(**row):
+            change = {"folders": [{**were[0], "here": str(tmp_path), **row}], "were": were}
+            return owner.patch("/api/app/settings", json={"plex": change})
+
+        assert save(plex="/television").status_code == 200
+        late = save()
+
+        assert late.status_code == 400
+        assert late.get_json()["message"] == "The folders were changed somewhere else. Open this page again."
+        (pair,) = plex_of(saved)["path_mappings"]
+        assert (pair["plex_prefix"], pair["webhook_prefixes"]) == ("/television", ["/downloads"])
+
     def test_two_rows_for_one_plex_folder_are_each_kept(self, make_app, saved, tmp_path):
         pairs = []
         for name in ("a", "b"):

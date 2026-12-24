@@ -38,7 +38,7 @@
   <Connect done={(list) => ((missing = list), again())} />
 {:else}
   {#if part === 'folders'}
-    <Pairs list={plex!.folders} there="In Plex" hints={['/tv', '/media/tv']} none="Plex and Reprise see the same folders." save={(edit) => put(() => ({ plex: { folders: edit(s.plex!.folders) } }))} />
+    <Pairs list={plex!.folders} there="In Plex" hints={['/tv', '/media/tv']} none="Plex and Reprise see the same folders." save={(edit) => put(() => ({ plex: { folders: edit(s.plex!.folders), were: s.plex!.folders } }))} />
   {:else if part === 'sources'}
     <h3>Online</h3>
     <Switch label="Look up times online" on={s.online} set={(online) => put({ online })} />

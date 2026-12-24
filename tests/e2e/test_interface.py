@@ -45,6 +45,9 @@ LIBRARIES = [
 ]
 
 
+PLEXS_INTRO = {"start_ms": 10_000, "end_ms": 40_000}
+
+
 def _server(kind, folder):
     plex = {"output": {"plex_config_folder": folder, "preview_thumbnails": True}, "loudness": {"enabled": True}}
     return {
@@ -123,9 +126,10 @@ def _settled(app):
 
 def _open_all(app, path):
     app.open(path)
-    more = app.page.get_by_role("button", name="More", exact=True)
+    more = app.page.locator("button.more")
     if more.count():
         more.click()
+        expect(more).to_have_attribute("aria-expanded", "true")
 
 
 @pytest.mark.parametrize("path", PAGES)
@@ -134,6 +138,7 @@ def test_every_switch_stays_as_it_was_put_and_changes_only_itself(app, path):
     names = [s.strip() for s in app.page.locator("[role=switch]").all_inner_texts()]
     before = app.kept()
     for name in names:
+        _open_all(app, path)  # a switch that hides others leaves them closed when it is on again
         switch = app.page.get_by_role("switch", name=name, exact=True)
         was = switch.get_attribute("aria-checked")
         switch.click()
@@ -295,8 +300,8 @@ ADDED_CREDITS = (DURATION - 90_000, DURATION, False)
 
 @pytest.fixture
 def shows(start, tmp_path):
-    """The app with one show Reprise has read and no skip anywhere: two episodes of season 1 and one of season 2.
-    Gives the app, the episodes' ids and the store the app keeps its skips in."""
+    """The app with one show Reprise has read: two episodes of season 1, where the second has an intro of Plex's own, and
+    one of season 2. Gives the app, the episodes' ids and the store the app keeps its skips in."""
     library, folder, config = tmp_path / "library", tmp_path / "plex", tmp_path / "config"
     library.mkdir()
     config.mkdir()
@@ -322,6 +327,7 @@ def shows(start, tmp_path):
             "title": f"Episode {episode} of season {season}",
             "remote_part_path": str(path),
             "mapping_fingerprint": _mapping_fingerprint(cfg, cfg.libraries[0]),
+            "candidates": [{"kind": "intro", "source": "plex", **PLEXS_INTRO}] if key == 2 else [],
         }
         store.register_media(version, identity, server_id="plex", metadata=metadata)
         ids.append(version.id)
@@ -362,6 +368,19 @@ def _add(page):
 
 def _saved(page):
     expect(page.locator("footer.do .ok")).to_contain_text("Saved")
+
+
+def _start(page):
+    """Where the skip starts, as the long bar says it."""
+    return page.locator(".whole").get_by_role("slider", name="Skip starts")
+
+
+def _elsewhere(app, version_id, **skip):
+    """The same episode, changed on another page."""
+    token = app.page.locator("meta[name=csrf-token]").get_attribute("content")
+    body = {"media_version_id": version_id, **skip}
+    answer = app.page.request.post(app.url + "/api/reprise/skips", data=body, headers={"x-csrftoken": token})
+    assert answer.ok, answer.text()
 
 
 def _skip_posts(page):
@@ -471,6 +490,60 @@ def test_each_skip_is_saved_on_its_own_while_the_other_is_under_way(shows):
     assert _stored(store, first) == {"intro": ADDED_INTRO, "credits": (DURATION - 90_000, DURATION - 30_000, True)}
 
 
+def test_undo_shows_the_skip_plex_has_of_its_own_again(shows):
+    app, (_, second, _), store = shows
+    page = app.page
+    app.open(f"/skip/{second}?kind=intro")
+    expect(_start(page)).to_have_attribute("aria-valuenow", "10000")
+    _start(page).press("ArrowRight")
+    _key(page, "Save").click()
+    _saved(page)
+    _key(page, "Undo").click()
+    expect(page.locator("footer.do .ok")).to_contain_text("Undone")
+    expect(_start(page)).to_have_attribute("aria-valuenow", "10000")
+    assert _stored(store, second) == {}
+
+
+def test_a_skip_changed_on_another_page_is_not_overwritten_unseen(shows):
+    app, (first, *_), store = shows
+    page = app.page
+    app.open(f"/skip/{first}?kind=intro")
+    for kind in ("Intro", "Credits"):
+        _tab(page, kind).click()
+        _add(page)
+        _key(page, "Save").click()
+        _saved(page)
+    app.open(f"/skip/{first}?kind=credits")
+    _start(page).press("ArrowLeft")
+    theirs = (DURATION - 60_000, DURATION, False)
+    _elsewhere(app, first, kind="credits", start_ms=theirs[0], end_ms=theirs[1])
+
+    # the intro was not touched there, so it is saved; the credits were, and he is told before he can replace them
+    _tab(page, "Intro").click()
+    _start(page).press("ArrowRight")
+    _key(page, "Save").click()
+    _saved(page)
+    assert _stored(store, first) == {"intro": (5000, 90_000, False), "credits": theirs}
+    _tab(page, "Credits").click()
+    expect(page.locator("footer.do .bad")).to_contain_text("changed somewhere else")
+    expect(_start(page)).to_have_attribute("aria-valuenow", str(DURATION - 95_000))
+    _key(page, "Save").click()
+    _saved(page)
+    assert _stored(store, first)["credits"] == (DURATION - 95_000, DURATION, False)
+
+
+def test_credits_that_stop_a_second_before_the_end_for_a_scene_stay_that_way(shows):
+    app, (first, *_), store = shows
+    page = app.page
+    app.open(f"/skip/{first}?kind=credits")
+    _elsewhere(app, first, kind="credits", start_ms=DURATION - 90_000, end_ms=DURATION - 1000, scene_follows=True)
+    app.open(f"/skip/{first}?kind=credits")
+    _start(page).press("ArrowLeft")
+    _key(page, "Save").click()
+    _saved(page)
+    assert _stored(store, first) == {"credits": (DURATION - 95_000, DURATION - 1000, True)}
+
+
 def test_leaving_with_an_unsaved_skip_asks_first(shows):
     app, (first, *_), store = shows
     page = app.page
@@ -516,15 +589,46 @@ def test_two_unsaved_skips_are_asked_about_one_after_the_other(shows):
 # ── slow answers ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_a_save_that_gets_no_answer_does_not_keep_him(shows):
+def test_going_back_waits_for_a_save_and_going_back_again_does_not(shows):
     app, (first, *_), _store = shows
     page = app.page
     app.open(f"/skip/{first}")
     _add(page)
     page.route("**/api/reprise/skips", lambda route: None)
     _key(page, "Save").click()
-    page.get_by_role("button", name="Back", exact=True).click()
-    expect(page).to_have_url(app.url + "/", timeout=10_000)
+    back = page.get_by_role("button", name="Back", exact=True)
+    back.click()
+    expect(page.get_by_text("Saving, then back")).to_be_visible()
+    expect(page).to_have_url(re.compile("/skip/"))
+    back.click()
+    expect(page).to_have_url(app.url + "/")
+
+
+def test_half_an_answer_is_no_answer(app):
+    page = app.page
+    half = {"status": 200, "content_type": "application/json", "body": '{"shows": ['}
+    page.route("**/api/app/library", lambda route: route.fulfill(**half))
+    page.goto(app.url + "/library")
+    expect(page.get_by_text("Reprise did not answer.")).to_be_visible()
+
+
+def test_a_page_he_has_left_asks_for_nothing_more(app):
+    page, asked = app.page, []
+    page.clock.install()
+
+    def refuse(route):
+        asked.append(route.request.url)
+        route.fulfill(status=500, json={"message": "Not now."})
+
+    page.route("**/api/app/library", refuse)
+    page.goto(app.url + "/library")
+    expect(page.get_by_text("Not now.")).to_be_visible()
+    page.clock.run_for(6000)
+    _until(page, lambda: len(asked) == 2)  # it tries again while he looks at it
+    page.get_by_role("link", name="Activity").click()
+    page.clock.run_for(30_000)
+    page.wait_for_timeout(300)
+    assert len(asked) == 2
 
 
 def test_a_page_that_gets_no_answer_says_so(app):

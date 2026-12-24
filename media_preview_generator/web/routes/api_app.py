@@ -625,8 +625,8 @@ def _change_plex(_service, payload):
 
 
 def _set_plex(service, value):
-    """``{"url"}``, ``{"verify_ssl"}``, ``{"libraries": {id: on}}``, ``{"folders": [{"plex", "here", "was"}]}``."""
-    if not isinstance(value, dict) or set(value) - {"url", "verify_ssl", "libraries", "folders", "database"}:
+    """``{"url"}``, ``{"verify_ssl"}``, ``{"libraries": {id: on}}``, ``{"folders": [{"plex", "here", "was"}], "were"}``."""
+    if not isinstance(value, dict) or set(value) - {"url", "verify_ssl", "libraries", "folders", "were", "database"}:
         raise ValueError("That can't be changed here.")
     plex = _plex_server(get_settings_manager())
     if plex is None:

@@ -2,11 +2,13 @@
 
 # ruff: noqa: F811 - the fixtures are imported from the other tests
 
+import time
 from types import SimpleNamespace
 
 from media_preview_generator.reprise import approvals, screens
 from tests.reprise.test_approvals import client, lab  # noqa: F401 - fixtures
-from tests.reprise.test_onestep import held, intro  # noqa: F401 - fixtures
+from tests.reprise.test_autosend import DURATION
+from tests.reprise.test_onestep import held, intro, post  # noqa: F401 - fixtures
 
 
 def test_a_change_plex_does_not_have_yet_is_shown_as_he_set_it(client, lab, held):
@@ -19,6 +21,45 @@ def test_a_change_plex_does_not_have_yet_is_shown_as_he_set_it(client, lab, held
     (skip,) = screens.episodes(lab.service, [ep.vid], live=True)[ep.vid]["skips"]
 
     assert skip == {"kind": "intro", "start_ms": 5_500, "end_ms": 20_500, "state": "waiting"}
+
+
+def test_credits_with_a_scene_after_them_say_that_he_said_so(client, lab, held):
+    ep = lab.episode(1)
+    held["why"] = "Waiting: Reprise is paused while Plex is playing."
+    assert post(client, ep, "credits", start_ms=70_000, end_ms=DURATION - 1_000, scene_follows=True).status_code == 200
+
+    (skip,) = screens.episodes(lab.service, [ep.vid])[ep.vid]["skips"]
+
+    assert (skip["end_ms"], skip["scene"]) == (DURATION - 1_000, True)
+
+
+def test_a_question_he_has_just_answered_is_not_asked_from_an_older_list(client, lab, held, monkeypatch):
+    ep = lab.episode(1)
+    intro(client, ep)
+    card = {"media_version_id": ep.vid, "kind": "intro", "bucket": approvals.NEEDS, "start_ms": 1_000, "end_ms": 9_000}
+    card["revision"] = lab.store.get_result(ep.vid).result_revision
+    monkeypatch.setattr(approvals, "queue_view", lambda *_, **__: {"cards": [card]})
+    assert len(screens.questions(lab.service, about=ep.vid)) == 1
+
+    intro(client, ep, 6_000, 21_000)
+
+    assert screens.questions(lab.service, about=ep.vid) == []
+
+
+def test_a_plex_that_does_not_answer_is_waited_for_once_and_not_on_every_page(lab, monkeypatch):
+    ep = lab.episode(1)
+    monkeypatch.setattr(screens, "PLEX_SLOW_S", 0.1)
+    asked = []
+
+    def hang(*_):
+        asked.append(1)
+        time.sleep(0.2)
+        return {}, {}, {"Plex did not answer"}
+
+    monkeypatch.setattr(approvals, "_plex_view", hang)
+    for _ in range(3):
+        assert ep.vid in screens.episodes(lab.service, [ep.vid], live=True)
+    assert len(asked) == 1
 
 
 def test_a_show_is_opened_without_reading_every_file_again_and_still_shows_new_ones(lab, monkeypatch):

@@ -93,7 +93,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       if (method === 'DELETE') extras[list] = extras[list].filter((r) => r.id !== id);
       else if (method === 'PATCH') {
         const row = extras[list].find((r) => r.id === id);
-        const { libraries, ...rest } = b;
+        const { libraries, were, ...rest } = b;
         if (libraries) turn(row.libraries, libraries);
         if (rest.folders) rest.folders = kept(rest.folders);
         Object.assign(row, rest);
@@ -164,7 +164,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
       if (b.kind === 'intro' && end >= film - 2000) return [422, "Plex can't safely skip the last two seconds of an episode."];
       if (b.kind === 'credits' && b.start_ms < 2000) return [422, "Plex can't start the credits in the first two seconds."];
       if (b.media_version_id === 'winter-allotment-1-2' && b.kind === 'intro' && !b.chapter_says_story) return [422, { error: 'chapter_story', message: "The file's chapters call part of this story: skip it anyway?", ask: 'chapter_says_story' }];
-      return answer(e, b.kind, { kind: b.kind, start_ms: b.start_ms, end_ms: end, state: 'in_plex' }, 'Saved. Plex skips it now.');
+      return answer(e, b.kind, { kind: b.kind, start_ms: b.start_ms, end_ms: end, state: 'in_plex', scene: !!b.scene_follows }, 'Saved. Plex skips it now.');
     },
     '/api/reprise/skips/undo': (b) => { const u = undos.get(b.undo); return answer(u.e, u.kind, u.old, 'Undone. Plex has the old one again.'); },
     '/api/app/leave': (b) => {
@@ -183,7 +183,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
         if (k === 'introdb_key') settings[k] = true;
         else if (k in expert) expert[k] = v;
         else if (k === 'plex') {
-          const { libraries, database, ...rest } = v;
+          const { libraries, database, were, ...rest } = v;
           if (rest.folders) rest.folders = kept(rest.folders);
           Object.assign(settings.plex, rest);
           for (const l of settings.plex.libraries) if (libraries && l.id in libraries) l.on = libraries[l.id];

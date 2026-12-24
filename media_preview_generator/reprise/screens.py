@@ -18,14 +18,16 @@ from ..quiet_hours import quiet_hours_weekly_mask
 from . import approvals, onestep, recovery
 from .autosend import LOCAL_FAILED_KEY, UNCERTAIN_KEY
 from .identity import one_look
-from .models import is_owner_span
+from .models import is_owner_span, scene_follows
 from .queuewatch import GROWING_KEY
 from .report import TOLERANCE_MS
 
 KINDS = approvals.KINDS
 WATCHED = 7  # the one he watched last and what came before it
 WATCHED_FRESH_S = 15.0
-PLEX_PATIENCE_S = 4.0  # a page never waits longer for Plex
+PLEX_PATIENCE_S = 4.0  # a page never waits longer for Plex ...
+PLEX_SLOW_S = 1.0  # ... and after an answer that failed and took this long ...
+PLEX_REST_S = 30.0  # ... no page waits for it again for a while: the last known state is shown
 OWNER_ACCOUNT = 1  # Plex gives the server's owner account number 1 on every server
 ACTIVITY_DAYS = 30
 ACTIVITY_LIMIT = 300
@@ -106,7 +108,9 @@ def episodes(service, version_ids, *, live=False):
     served, hidden = {}, {}
     if live:
         asked = [(i, where[i][2]) for i in ids if i in where]
-        served, hidden, _errors = _within(PLEX_PATIENCE_S, lambda: approvals._plex_view(service, asked), ({}, {}, {}))
+        served, hidden, _ = _from_plex(
+            service, lambda: approvals._plex_view(service, asked), ({}, {}, set()), failed=lambda found: bool(found[2])
+        )
     found = {}
     for i in ids:
         if i not in where:
@@ -124,14 +128,15 @@ def episodes(service, version_ids, *, live=False):
                 plex = None
             else:
                 plex = [m for m in last_read if m["kind"] == kind]
-            approved = next(
+            own = next(
                 (
-                    {"start_ms": r.start_ms, "end_ms": r.end_ms}
+                    r
                     for r in (result.ranges if result else ())
                     if is_owner_span(r) and r.kind == kind and r.review_status == "approved"
                 ),
                 None,
             )
+            approved = own and {"start_ms": own.start_ms, "end_ms": own.end_ms}
             plex = plex and [{"start_ms": m["start_ms"], "end_ms": min(m["end_ms"], duration)} for m in plex]
             skip = _skip(kind, plex, wrote, approved, gone, sending)
             todo = under_way.get((i, kind))
@@ -143,6 +148,8 @@ def episodes(service, version_ids, *, live=False):
                 if skip:
                     skip["state"] = "waiting" if sending else "saved"
             if skip:
+                if own and scene_follows(own) and _same(skip, approved):
+                    skip["scene"] = True  # he said so, which the times alone do not show
                 skips.append(skip)
         found[i] = {
             **_head(i, *where[i]),
@@ -164,11 +171,23 @@ def _asked(card):
     return "story" if card.get("story") else "new"
 
 
+def _still_asked(store, card):
+    """Whether a question still stands. The list is worked out in the background, so for a moment it can hold one he has
+    just answered."""
+    version_id = card["media_version_id"]
+    if card.get("type") == "correction":
+        return store.correction(version_id, card["kind"]) is not None
+    stored = store.get_result(version_id)
+    return stored is not None and stored.result_revision == card["revision"]
+
+
 def questions(service, view=None, *, about=None):
     """Every open question, the most watched shows first: ``[{"episode", "kind", "start_ms", "end_ms", "asks", "was"}]``.
     ``was`` is the skip he set before, for the question whether to change it. ``about`` answers for one episode only."""
     cards = (view or approvals.queue_view(service, wait_s=0)).get("cards", [])
     cards = [c for c in cards if c["bucket"] == approvals.NEEDS and (about is None or c["media_version_id"] == about)]
+    if about is not None:
+        cards = [c for c in cards if _still_asked(service.store, c)]
     where = service.store.places({c["media_version_id"] for c in cards})
     return [
         {
@@ -203,6 +222,18 @@ def _within(seconds, look, otherwise):
     return box[0]
 
 
+def _from_plex(service, look, otherwise, failed=lambda found: False):
+    """What ``look`` reads from Plex, or ``otherwise`` where Plex does not answer in time or did not a moment ago, so a
+    Plex that is away costs one wait and not one on every tap."""
+    started = time.monotonic()
+    if started < getattr(service, "_plex_rests_until", 0.0):
+        return otherwise
+    found = _within(PLEX_PATIENCE_S, look, None)
+    if (found is None or failed(found)) and time.monotonic() - started >= PLEX_SLOW_S:
+        service._plex_rests_until = time.monotonic() + PLEX_REST_S
+    return otherwise if found is None else found
+
+
 class Watched:
     """The last things the owner watched, from Plex's own history, with what is playing now in front."""
 
@@ -216,7 +247,7 @@ class Watched:
         with self._lock:
             now = self._clock()
             if now - self._at >= WATCHED_FRESH_S:
-                self._items = _within(PLEX_PATIENCE_S, lambda: self._read(now), self._items)
+                self._items = _from_plex(self.service, lambda: self._read(now), self._items)
                 self._at = now
             return self._items
 

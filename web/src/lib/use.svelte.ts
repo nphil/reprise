@@ -75,7 +75,11 @@ export function remote<T>(url: () => string | null, every: () => number = () => 
   });
   $effect(() => () => {
     clearTimeout(later);
-    running?.abort();
+    path = null; // nothing is asked for a page that is gone
+    const last = running;
+    running = null;
+    last?.abort();
+    for (const done of waiting.splice(0)) done();
   });
 
   return {
@@ -94,6 +98,7 @@ export function remote<T>(url: () => string | null, every: () => number = () => 
     /** Asks anew; settles once an answer asked for from now on has come. */
     again: () =>
       new Promise<void>((done) => {
+        if (path === null) return done();
         waiting.push(done);
         ask();
       }),

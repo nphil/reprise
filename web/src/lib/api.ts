@@ -17,6 +17,7 @@ const TOO_LONG_MS = 120_000;
 
 export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
+  let value: unknown;
   const limit = new AbortController();
   const stop = () => limit.abort();
   const timer = setTimeout(stop, TOO_LONG_MS);
@@ -24,13 +25,18 @@ export async function api<T = void>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   try {
     const headers: Record<string, string> = method === 'GET' ? {} : { 'content-type': 'application/json', 'x-csrftoken': csrf() };
     response = await fetch(path, { method, signal: limit.signal, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await response.text();
+    try {
+      value = text ? JSON.parse(text) : undefined;
+    } catch (error) {
+      if (response.ok) throw error; // half an answer is none; a refusal in another form still has its status
+    }
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new Failed({ text: 'Reprise did not answer.', status: 0 });
   } finally {
     clearTimeout(timer);
   }
-  const value = (await response.json().catch(() => undefined)) as unknown;
   if (response.ok) return value as T;
   if (response.status === 401) on401.run();
   const said = value as { message?: string; error?: string; ask?: string } | undefined;

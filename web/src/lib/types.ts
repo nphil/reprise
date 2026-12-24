@@ -25,6 +25,8 @@ export interface Span {
 export interface Skip extends Span {
   kind: Kind;
   state: 'in_plex' | 'waiting' | 'saved';
+  /** He said a scene follows these credits. */
+  scene?: boolean;
 }
 /** An episode, or a film: that has no season. */
 export interface Episode {
