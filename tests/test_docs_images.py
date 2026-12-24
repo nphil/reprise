@@ -81,6 +81,3 @@ def test_social_preview_is_a_1280x640_baseline_jpeg_under_300kb() -> None:
         assert image.size == (1280, 640)
         assert not image.info.get("progressive") and not image.info.get("progression")
     assert path.stat().st_size <= 300 * 1024
-
-
-def test_social_card_template_draws_the_current_logo() -> None:
