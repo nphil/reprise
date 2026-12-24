@@ -565,7 +565,14 @@ def _native_audit(media, stream, start, end, cancel, pause, threads, ffmpeg_path
     ]
 
     def audited_timestamps():
-        parsed = json.loads(run(command, cancel, pause, 16 * 1024 * 1024, reject_stderr=True))
+        try:
+            output = run(command, cancel, pause, 16 * 1024 * 1024, reject_stderr=True)
+        except Cancelled:
+            raise
+        except DecodeError:
+            check_current(media)  # a file that changed while it was read is the reason, not its decoder
+            raise
+        parsed = json.loads(output)
         if not isinstance(parsed.get("frames"), list) or len(parsed["frames"]) > 100000:
             raise DecodeError("Native video audit record limit exceeded or invalid")
         pts = set()
