@@ -62,7 +62,7 @@ class TestSettingsAPIRoutes:
         # - thumbnail_interval default is 10s -- the BIF/Plex community
         #   convention and the value every other site in the codebase
         #   converged on after #238 (settings_manager.py,
-        #   config/__init__.py, settings.html, docs/reference.md)
+        #   config/__init__.py)
         assert data["plex_url"] == ""
         assert data["gpu_threads"] == 0
         assert data["thumbnail_interval"] == 10

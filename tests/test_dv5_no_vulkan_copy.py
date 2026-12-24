@@ -397,7 +397,7 @@ class TestDashboardWarning:
         assert "find / -xdev -name 'libGLX_nvidia.so*' 2&gt;/dev/null" in body, body
         assert "isn't passing them in" in body, body
         assert (
-            'href="https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/'
+            'href="https://github.com/nphil/reprise/blob/main/docs/previews-and-loudness.md'
             '#nvidia-graphics-files-missing-from-the-container"' in body
         ), body
         assert "installed without its graphics part" in body, body

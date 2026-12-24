@@ -1,27 +1,25 @@
-# Media Preview Generator
+# Reprise
 
-GPU-accelerated video preview thumbnail (BIF) generation for Plex Media Server. Uses FFmpeg hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) and parallel workers. Docker-only deployment with a web UI as the sole interface (no CLI).
+Finds intro and end-credits skips for a Plex library and writes them to Plex. Built on Media Preview Generator, whose
+preview, loudness and Emby/Jellyfin pipelines are still inside. Docker only; the web interface is the sole interface.
+Rules for every change are in `AGENTS.md`; setup and layout in `CONTRIBUTING.md`.
 
 ## Commands
 
 ```bash
 # Install
 pip install -e ".[dev]"
+make web                                        # build the interface into web/dist
 
-# Run (web UI)
+# Run
 gunicorn media_preview_generator.web.wsgi:app --bind 0.0.0.0:8080 --worker-class gthread --workers 1
 
-# Test — default runs parallel (xdist, worksteal), excludes gpu + e2e, keeps coverage
-pytest                                          # ~150s at 8 workers, ~18,950 tests, ~92% cov
-pytest --no-cov tests/test_config.py            # Single file, skip coverage
+# Test: default runs parallel (xdist, worksteal), excludes gpu, e2e and integration, keeps coverage
+pytest
+pytest --no-cov tests/test_utils.py             # single file
 pytest -m e2e -n 8 --no-cov                     # E2E: cap at 8 workers, NOT -n auto (see below)
-pytest -m e2e -n 0 --no-cov                     # E2E serial (also fine)
-pytest -n 0                                     # Serial mode (for debugging)
-
-# Docs (Jekyll, docs/) — after editing anything under docs/ (pages, _data/*.yml, nav), regenerate llms-full
-python scripts/generate_llms_full.py            # writes docs/llms-full.txt
-python scripts/generate_llms_full.py --check    # CI-style: non-zero exit if stale
-pytest --no-cov -n 0 tests/test_docs_site.py    # builds the site via host Bundler or the ruby:3.4 image
+pytest -m e2e -n 0 --no-cov                     # E2E serial
+pytest -n 0                                     # serial, for debugging
 ```
 
 **Tests run under `/dev/shm`:** `tests/conftest.py` points pytest's temp root (`tmp_path`,
@@ -42,11 +40,7 @@ victim, killing browser processes mid-test → "Not properly terminated"
 xdist failures. Verified via journalctl kernel logs during diagnostic runs
 in commit f856944 follow-up.
 
-The CI ships a different pattern: pytest-shard splits the e2e suite across
-4 GitHub Actions runners, each running `-n 0` (serial) on its own slice —
-411 e2e tests today, so ~100-107 per shard (measured 103/107/100/101; the
-largest takes 110s serially on this box). Locally, `-n 8` is empirically
-stable (verified 33/33 pass).
+CI runs the e2e suite in one job with `-n 0`.
 
 CI's unit-test job is also sharded: the `unit` matrix job runs 3 shards (each still
 `-n auto --dist worksteal`, pytest-shard splits by test count), uploading one
@@ -61,43 +55,16 @@ ruff check . --fix
 ruff format .
 
 # Docker
-docker build -t plex-previews:dev .
+docker build -t reprise:dev .
 ```
 
 ## Architecture
 
-```
-media_preview_generator/
-├── config/                # @dataclass Config, load_config(), paths, validation
-├── gpu/                   # GPU discovery (NVIDIA/AMD/Intel/Apple), VAAPI/Vulkan probes, FFmpeg capabilities
-├── jobs/                  # Orchestrator, dispatcher, worker pool, GPU->CPU fallback
-├── processing/            # Per-file pipeline: multi_server routing, FFmpeg runner, HDR detection, per-vendor enumeration
-├── servers/               # Plex/Emby/Jellyfin clients, ownership, registry
-├── output/                # Preview publishers: Plex bundle BIF, Emby sidecar, Jellyfin trickplay
-├── markers/               # Intro & Credits detection, decisions, publishers
-├── loudness/              # Loudness analysis jobs
-├── inspector/             # Per-file status for the Inspector page
-├── search/                # Library search query + ranking
-├── plex_client.py         # Plex API: library queries, path resolution, retry
-├── bif_reader.py          # BIF file parsing for web viewer
-├── utils.py               # Path sanitization, Docker detection
-├── logging_config.py      # Loguru + Rich console setup
-├── version_check.py       # GitHub release version checking
-├── upgrade.py             # Settings migration / schema upgrades
-└── web/
-    ├── wsgi.py            # Gunicorn entry point
-    ├── app.py             # App factory, SocketIO init (async_mode=threading)
-    ├── auth.py            # Token authentication (@login_required, @api_token_required)
-    ├── jobs.py            # Job state management + SocketIO events
-    ├── settings_manager.py# settings.json persistence, env migration, gpu_config
-    ├── scheduler.py       # APScheduler with SQLAlchemy jobstore
-    ├── webhooks.py        # Radarr/Sonarr/Tdarr webhook handlers
-    ├── routes/            # Modular API routes (api_*.py per area, job_runner, pages)
-    ├── templates/         # Jinja2 HTML pages and partials
-    └── static/            # CSS, JS, images
-```
+The layout table is in `CONTRIBUTING.md`; the engine and safety design in `DESIGN.md`. Reprise's own engine is
+`media_preview_generator/reprise/`, the interface is `web/` (Svelte).
 
-**Data flow**: Web UI -> `settings_manager` (settings.json) -> `load_config()` -> `job_runner` builds workers from `gpu_config` -> `WorkerPool` -> `process_item()` -> FFmpeg -> BIF
+**Preview data flow**: web UI -> `settings_manager` (settings.json) -> `load_config()` -> `job_runner` builds workers
+from `gpu_config` -> `WorkerPool` -> `process_item()` -> FFmpeg -> BIF
 
 ## Code Style
 
@@ -128,18 +95,17 @@ media_preview_generator/
     both of which take untrusted input;
   - is a **release commit or a Dockerfile change**, whatever it contains.
 
-  Skip it for docs, comments, logging, test-only, template/CSS-only, and dependency-bump commits —
+  Skip it for docs, comments, logging, test-only, CSS-only, and dependency-bump commits —
   `ruff`, the test suite and CI already cover those, and a review there finds style, not bugs.
 
   Block on HIGH severity findings; discuss MED before committing; LOW is informational. This catches
   the eight production-bug shapes that have shipped before — bug-blind tests, un-wrapped
   failure_scope, lazy-init races, vestigial blocking work, comments-vs-code drift.
 - **Docker awareness**: Check `utils.is_docker_environment()` for container-specific behavior.
-- **Lab servers for proofs**: see `docs/design/lab-servers.md` (stop, never remove).
 
 ## Security
 
-- Never log Plex tokens. Tokens come via `PLEX_TOKEN` env var.
+- Never log Plex tokens.
 - Web endpoints use `@login_required` or `@api_token_required` decorators.
 - File paths sanitized via `utils.sanitize_path()` and `_safe_resolve_within()`.
 - Write only preview outputs: Plex BIFs into the Plex config dir; Emby BIFs and default-layout Jellyfin

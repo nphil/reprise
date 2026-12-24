@@ -1,25 +1,20 @@
 ---
 paths:
   - "media_preview_generator/**"
+  - "web/**"
   - "Dockerfile"
   - "pyproject.toml"
 ---
 
 # Documentation Updates
 
-When modifying code, check if documentation needs updating.
+Docs say how Reprise works now. Change them in the same commit as the behaviour, and delete what stopped being true.
 
-## Trigger Conditions
+- **README.md**: what it does, install, first start
+- **DESIGN.md**: interface rules, engine and safety gate
+- **docs/reprise-api.md** and **docs/reprise-openapi.yaml**: playback and review API
+- **docs/reference.md**: environment variables, container paths, webhooks, script routes
+- **docs/remote-nodes.md**: helper machines
+- **docs/previews-and-loudness.md**: preview pictures, HDR, loudness, Emby and Jellyfin
 
-Update docs when: new features are added, APIs change, breaking changes occur, dependencies/requirements change, config options or env vars are modified, or code examples become outdated.
-
-## What to Update
-
-- **README.md**: Features list, installation steps, config examples
-- **docs/reference.md**: Endpoint signatures, request/response examples, env vars, config options, defaults
-- **docs/guides.md**: Web interface, webhooks, FAQ, troubleshooting
-- **Code examples**: Verify snippets still work after signature changes; update imports
-
-## Breaking Changes
-
-Document what changed, provide before/after examples, and include migration steps.
+`tests/test_doc_links.py` checks every relative link and heading anchor.

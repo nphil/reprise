@@ -83,9 +83,7 @@ test = [
     "vcrpy>=6.0.0",
     # tests/markers/credits/rapidocr_reference.py: the verbatim rapidocr post-processing uses shapely.
     "shapely==2.1.2",
-    # tests/test_docs_site.py builds the Jekyll site (docs/) through tests/docs_toolchain.py and
-    # shares one build across xdist workers with a file lock; the llms-full generator reads YAML.
-    "filelock>=3.12",
+    # tests/test_install_templates.py reads the Unraid and Compose templates.
     "pyyaml>=6.0",
 ]
 dev = [

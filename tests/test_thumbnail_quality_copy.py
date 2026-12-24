@@ -1,125 +1,19 @@
-"""Copy-direction guard for the thumbnail-quality scale (issue #286).
-
-`thumbnail_quality` is handed verbatim to FFmpeg's `-q:v`, which is a
-qscale: **lower is better**.  Every user-facing surface that named the
-scale drifted the other way and shipped, because nothing pinned the
-direction. These tests cover each remaining surface as its own cell.
-"""
+"""`thumbnail_quality` is handed verbatim to FFmpeg's `-q:v`, a qscale where lower is better (issue #286)."""
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-QUALITY_COPY_SURFACES = {
-    "faq.md": REPO_ROOT / "docs/faq.md",
-    "reference.md": REPO_ROOT / "docs/reference.md",
-    "llms.txt": REPO_ROOT / "docs/llms.txt",
-}
-
-# The wording each surface must carry, one entry per key above.
-# ``test_every_surface_has_a_direction_row`` fails if the two drift apart.
-DIRECTION_PHRASE = {
-    "faq.md": "lower numbers = higher quality",
-    "reference.md": "lower = better quality",
-    "llms.txt": "lower = sharper",
-}
-
-# Tells that the scale is being described the wrong way round.  Regexes,
-# not fixed phrases: the original substring list missed a reworded FAQ
-# sentence ("10 really is as sharp as it goes") that meant the opposite
-# of the copy it replaced.
-INVERTED_PATTERNS = (
-    r"higher\s*(?:=|is)\s*better",
-    r"\b10\s*(?:=|is|really is)(?![^.]{0,30}lower)[^.]{0,30}sharp",
-    r"\braise\b[^.]{0,40}sharp(?:er|est)",
-    r"\b1\s*=\s*smallest and blurriest",
-    r"raise if thumbs look blocky",
-    r"\b10\s*=\s*highest",
-)
-
-
-# How to carve the quality copy out of each surface.  Explicit windows
-# rather than a keyword line-filter: the first version kept only lines
-# containing "quality", which silently excluded the FAQ paragraph about
-# the qscale clamp — inverting that paragraph left every test green.
-# Every pattern here must match, so a template restructure fails loudly
-# instead of shrinking the guarded region to nothing.
-SURFACE_SCOPE: dict[str, tuple[str, ...]] = {
-    # The whole FAQ answer, question heading to the next question heading. The heading may end in the
-    # <a id> that keeps the old MkDocs link to it working.
-    "faq.md": (r"^### What does thumbnail quality 1-10 change\?(?:<a id=\"[^\"]+\"></a>)?\n.*?(?=\n### )",),
-    "reference.md": (r"^.*[Pp]review quality.*$",),
-    "llms.txt": (r"^.*thumbnail quality.*$",),
-}
-
-
-def _quality_copy(name: str) -> str:
-    """Return only the copy that talks about thumbnail quality, lower-cased.
-
-    Scoped rather than whole-file: a whole-file match would let an unrelated
-    "lower is better" elsewhere satisfy the guard while this control's
-    copy re-inverted.
-    """
-    text = QUALITY_COPY_SURFACES[name].read_text(encoding="utf-8")
-    chunks = []
-    for pattern in SURFACE_SCOPE[name]:
-        found = re.findall(pattern, text, re.DOTALL | re.MULTILINE)
-        assert found, f"{name}: scope pattern matched nothing — {pattern!r}"
-        chunks.extend(found)
-    return "\n".join(chunks).lower()
-
-
-def test_every_surface_has_a_scope() -> None:
-    """A new surface must not be added without saying how to scope it."""
-    assert set(SURFACE_SCOPE) == set(QUALITY_COPY_SURFACES), (
-        f"surfaces without a scope pattern: {set(QUALITY_COPY_SURFACES) - set(SURFACE_SCOPE)}"
-    )
-
-
-@pytest.mark.parametrize("name", sorted(QUALITY_COPY_SURFACES))
-def test_surface_never_claims_higher_is_better(name: str) -> None:
-    """No user-facing surface may describe the qscale as higher-is-better."""
-    text = _quality_copy(name)
-    for pattern in INVERTED_PATTERNS:
-        hit = re.search(pattern, text)
-        assert not hit, f"{name} describes thumbnail quality backwards: {hit.group(0)!r} matches {pattern!r}"
-
-
-@pytest.mark.parametrize(("name", "expected"), sorted(DIRECTION_PHRASE.items()))
-def test_surface_states_the_direction(name: str, expected: str) -> None:
-    """Each surface must state the direction, not merely avoid stating it wrong.
-
-    Every key in ``QUALITY_COPY_SURFACES`` gets a row here — the first
-    version of this file listed ``reference.md`` as a covered surface but
-    never asserted on it, so inverting that table cell stayed green.
-    """
-    assert expected in _quality_copy(name), f"{name} no longer states the quality direction ('{expected}')"
-
-
-def test_every_surface_has_a_direction_row() -> None:
-    """Guard the guard: a new surface must not be added without a cell."""
-    assert set(DIRECTION_PHRASE) == set(QUALITY_COPY_SURFACES), (
-        f"surfaces without a direction assertion: {set(QUALITY_COPY_SURFACES) - set(DIRECTION_PHRASE)}"
-    )
 
 
 def test_setting_reaches_ffmpeg_as_qscale(tmp_path) -> None:
-    """Anchor the copy to the behaviour it describes.
-
-    Asserted at the ``subprocess.Popen`` boundary rather than by grepping
+    """Asserted at the ``subprocess.Popen`` boundary rather than by grepping
     ``ffmpeg_runner.py``: a source-text match would break on a ``ruff
     format`` reflow and would still pass if a later ``args +=`` overrode
-    ``-q:v``. If this fails the mapping changed and every string above
-    needs re-deriving.
+    ``-q:v``. If this fails the mapping changed and the interface's
+    quality choices need re-deriving.
     """
     config = SimpleNamespace(
         ffmpeg_path="/usr/bin/ffmpeg",
