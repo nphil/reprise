@@ -1991,17 +1991,16 @@ class RepriseService:
     def checkpoint_for_shutdown(self):
         """The app was told to stop: leave every running analysis ready to be resumed, in the few seconds a stop allows.
 
-        The episode being analyzed is cut off by the stop, not by anything wrong with it: its attempt is given back, so a
-        deploy never counts toward setting an episode aside. One quick write per running job; the job itself stays
+        The work is cut off by the stop, not by anything wrong with it (see ``recovery.stopped``), so a deploy never counts
+        toward setting an episode aside or pausing a job. One quick write per running job; the job itself stays
         running, and the next start resumes it (a job is only failed or completed by what happened to its episodes).
         """
         self._resume_stop.set()
         for job in self.job_manager.get_all_jobs():
-            running = recovery.queue_of(job.config).get("running")
-            if job.kind != "reprise" or job.status.value != "running" or not running:
+            if job.kind != "reprise" or job.status.value != "running":
                 continue
             try:
-                self._queue_set(job.id, lambda queue, running=running: recovery.give_back(queue, running))
+                self._queue_set(job.id, recovery.stopped)
             except Exception:
                 logger.opt(exception=True).warning("Could not checkpoint Reprise job {} for the stop", job.id[:8])
 

@@ -159,6 +159,17 @@ def give_back(queue: dict[str, Any], media_id: str) -> dict[str, Any]:
     return {**queue, "attempts": attempts, "running": None}
 
 
+def stopped(queue: dict[str, Any]) -> dict[str, Any]:
+    """The app was told to stop while this job worked (an update, a restart by its owner), which says nothing against the
+    job: the episode it cut off is given back, and the resume it worked in does not count toward the loop guard, also
+    while it was still reading its library. Asking twice changes nothing."""
+    out = give_back(queue, queue["running"]) if queue.get("running") else {**queue}
+    if resumes := list(out.get("resumes") or []):
+        resumes[-1] = {key: value for key, value in resumes[-1].items() if key != "began"}
+        out["resumes"] = resumes
+    return out
+
+
 def note_restart(queue: dict[str, Any], now: datetime, *, wait: bool = True) -> dict[str, Any]:
     """The process stopped with this job unfinished. An episode still marked running was cut off without warning
     and keeps its counted attempt. ``wait`` leaves the job waiting for the resume pass (not for one the owner holds).

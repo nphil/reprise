@@ -692,6 +692,30 @@ def test_an_interrupted_refresh_runs_once_more_and_then_finishes(plant):
     assert done["status"] == "completed" and done["recovery"]["state"] == "resumed"
 
 
+@pytest.mark.parametrize("new_files", [False, True])
+def test_deploys_never_pause_a_job_that_still_reads_its_library(plant, new_files):
+    plant.monkeypatch.setattr(RepriseService, "_run_refresh", lambda *args, **kwargs: shutdown.request_shutdown())
+    request = {"server_id": "server", "library_id": "library"}
+    job = library_job(plant) if new_files else plant.job([], refresh_request=request)
+    plant.run(job.id)
+    for number in range(4):  # each deploy comes while it reads, minutes after the one before
+        plant.service.checkpoint_for_shutdown()
+        assert plant.restart() == [job.id]
+        assert plant.service.resume_after_restart(SETTLED + timedelta(minutes=number)) == ([job.id], [])
+        plant.run(job.id)
+    plant.service.checkpoint_for_shutdown()
+    noted = plant.queue(job.id)
+    plant.service.checkpoint_for_shutdown()
+    assert plant.queue(job.id) == noted  # a second notice of the same stop changes nothing
+
+    assert plant.restart() == [job.id]
+    plant.service.resume_after_restart(SETTLED + timedelta(minutes=5))
+    plant.manager.start_job(job.id)
+    plant.service._queue_set(job.id, recovery.begun)  # and then it dies without a word: that still counts
+    assert plant.restart() == [job.id]
+    assert plant.service.resume_after_restart(SETTLED + timedelta(minutes=6)) == ([], [])
+
+
 def test_a_refresh_that_keeps_stopping_is_not_run_a_third_time_by_itself(plant):
     job = refresh_job(plant, {"now": "crash"})
     plant.crash(job.id)
