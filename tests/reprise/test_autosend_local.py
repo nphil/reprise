@@ -327,10 +327,11 @@ def test_a_cut_off_send_is_taken_back_after_a_restart_and_the_owner_is_told(lab)
     ep = credits_episode(lab)
     before = lab.rows()
     revision = lab.revision(ep)
-    [piece] = [r for r in lab.store.get_result(ep.vid).ranges if r.kind == "credits"]
+    bindings = lab.service._bindings(ep.vid)
+    pieces = lab.local._runs(ep.vid, lab.store.get_result(ep.vid), bindings, bindings[0][2])[0]["credits"]
     # What the sender had done when the process died after preparing: the skip set, a change prepared, "working".
     lab.local._record(ep.vid, revision, "working", now=T0, range_ids=["x"])
-    _, new_revision = lab.local._approve(ep.vid, revision, [piece], T0)
+    _, new_revision = lab.local._approve(ep.vid, revision, pieces, T0)
     lab.publisher.prepare(ep.vid, new_revision, lab.service._bindings(ep.vid)[0][0], AUTO_ACTOR)
     assert [s.kind for s in owner_spans(lab, ep)] == ["credits"]
 

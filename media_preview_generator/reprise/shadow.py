@@ -58,9 +58,6 @@ class Capability:
     model: bool  # whether it ever asks the local vision model
     max_pending: float = 1.0  # the share of its answers that may still wait for the owner's answer and be ready
     acts: bool = True  # False: it only watches for now, because what acting would take is not built (yet)
-    holds: bool = (
-        False  # while it watches it already keeps some automatic sends back, so it can be kept off and back on
-    )
 
 
 CAPABILITIES: dict[str, Capability] = {
@@ -179,11 +176,10 @@ CAPABILITIES: dict[str, Capability] = {
         Capability(
             TALK_INSIDE,
             "Somebody talking under a skip",
-            "reads the subtitles under a skip and writes down where somebody of the episode talks there; where somebody "
-            "is still talking when the skip starts, it holds the automatic send for your approval; it moves nothing",
+            "starts a skip later or ends it earlier where somebody of the episode talks under it, so nothing that is "
+            "said gets skipped; it never makes a skip longer, and the skips that stand when it is turned on stay as "
+            "they are; until it is on it only holds back a send where somebody is still talking as the skip starts",
             True,
-            acts=False,
-            holds=True,
         ),
     )
 }
@@ -628,17 +624,11 @@ class Shadow:
 
     def turn_on(self, name: str, now: float | None = None) -> bool:
         """The owner turned an ability on themselves, whatever its record. Its record starts afresh. An ability that
-        cannot act yet (``Capability.acts``) stays a watcher: turning on one that ``holds`` and was kept off only has it
-        watch and hold again."""
+        cannot act yet (``Capability.acts``) stays a watcher."""
         spec = CAPABILITIES.get(name)
-        if spec is None:
+        if spec is None or not spec.acts:
             return False
         now = self._clock() if now is None else now
-        if not spec.acts:
-            if not (spec.holds and self.state(name)["state"] == KEPT_OFF):
-                return False
-            self._set(name, WATCHING, now, note="")
-            return True
         self._set(
             name,
             ON,
@@ -777,10 +767,7 @@ class Shadow:
                     + "."
                 )
             elif not spec.acts:
-                what = (
-                    "Holding sends back, moving nothing: " if spec.holds else "Watching only, and it cannot act yet: "
-                )
-                text = what + counts + "."
+                text = "Watching only, and it cannot act yet: " + counts + "."
             else:
                 text = "Watching only: " + counts + f" ({min(figures['checked'], MIN_CHECKED)}/{MIN_CHECKED} needed)."
             found.append(
@@ -790,7 +777,7 @@ class Shadow:
                     "does": spec.does,
                     "uses_model": spec.model,
                     "acts": spec.acts,
-                    "can_keep_off": spec.acts or spec.holds,
+                    "can_keep_off": spec.acts,
                     "status": status,
                     "text": text,
                     "needed": MIN_CHECKED,

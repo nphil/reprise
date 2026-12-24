@@ -49,6 +49,7 @@ REPOSITION_MS = 5000  # a proposal this close to Plex's marker in length, at ano
 PARTIAL_SHARE = 0.7  # a piece the comparison confirmed that is shorter than this much of the season's length is partial
 
 STORY, DIFFERENT, CORRECTION, BLOCKED, REDETECTED = "story", "different", "correction", "blocked", "redetected"
+TALK = "talk"
 HELD = {
     "short": "too short to be a skip",
     "weak": "Plex has the same stretch and nothing but the AI model, or one source, says otherwise",
@@ -68,6 +69,7 @@ WHY = {
     CORRECTION: "What two independent sources agree on is clearly different from the skip you approved.",
     BLOCKED: "Reprise is sure of this one, but something you kept or locked is in the way.",
     REDETECTED: "Plex put a skip back that you removed. Nothing was changed.",
+    TALK: "Skipping this may cut what somebody says, so it needs your eyes.",
 }
 
 

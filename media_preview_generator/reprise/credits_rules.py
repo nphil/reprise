@@ -128,7 +128,14 @@ def stops_short(end_ms: int, duration_ms: int, marks: Sequence[tuple[str, int, i
 
 
 def automatic_problem(
-    kind: str, start_ms: int, end_ms: int, duration_ms: int, marks: Sequence[tuple[str, int, int]] | None = None
+    kind: str,
+    start_ms: int,
+    end_ms: int,
+    duration_ms: int,
+    marks: Sequence[tuple[str, int, int]] | None = None,
+    *,
+    scene_follows: bool = False,
+    unmoved: tuple[int, int] | None = None,
 ) -> str | None:
     """Why Reprise must not send this ``kind`` span by itself, in plain words, or None. The limit holds for every
     automatic send, however sure the finder was: credits are at least ten seconds long and start after half of the
@@ -137,7 +144,10 @@ def automatic_problem(
     of its end (``chapterfit.piece_problem``: a piece of an opening or ending is never sent as the whole). Given the
     file's chapters ``marks`` (empty for a file with none; None while they are not known: the publisher then checks
     them itself, see ``problems``), credits also leave a player nothing to get wrong: no stop short of the end of the
-    file with no story after it, no story under them.
+    file with no story after it, no story under them. ``scene_follows``: the credits were ended early because somebody
+    talks after them (see ``talkunder``), so stopping short of the end is what was meant. ``unmoved``: the span as it
+    was found, before talk was taken off it. A moved span is meant to be only a part of what was found, so whether it
+    is a piece of a chapter is asked of that one.
     Nothing is checked while the file's length is unknown."""
     if duration_ms <= 0:
         return None
@@ -156,8 +166,10 @@ def automatic_problem(
             return (
                 f"These credits start at {_clock(start_ms)}, in the first half of the file, so they are left for you."
             )
-        if marks is not None and (found := problems([(start_ms, end_ms)], duration_ms, marks)):
+        if marks is not None and (
+            found := problems([(start_ms, end_ms)], duration_ms, marks, scene_follows=scene_follows)
+        ):
             return " ".join(p.sentence for p in found) + " They are left for you."
     elif kind == "intro" and end_ms > duration_ms * AUTO_HALF:
         return f"This intro ends at {_clock(end_ms)}, in the second half of the file, so it is left for you."
-    return chapterfit.piece_problem(kind, start_ms, end_ms, duration_ms, marks)
+    return chapterfit.piece_problem(kind, *(unmoved or (start_ms, end_ms)), duration_ms, marks)

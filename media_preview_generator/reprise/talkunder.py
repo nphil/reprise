@@ -1,7 +1,12 @@
-"""Does somebody talk under a skip of this episode? The library side of ``talk``: the subtitle lines of the file, what
-the season says about them (the owner's confirmed skips, the lines other episodes share, a confirmed opening), and the
-local model for what stays open. It writes down what it finds (ability ``talk_inside``, which moves nothing) and holds
-an automatic send whose skip somebody certainly talks under (``talk.CERTAIN``), so the owner is asked instead."""
+"""Does somebody talk under a skip of this episode, and where may it run instead? The library side of ``talk``: the
+subtitle lines of the file, what the season says about them (the owner's confirmed skips, the lines other episodes
+share, a confirmed opening), and the local model for what stays open.
+
+Ability ``talk_inside`` (see ``shadow``). While it watches, it writes down what it finds and holds an automatic send
+whose skip somebody certainly talks under (``talk.CERTAIN``), so the owner is asked instead. While it is on, an
+automatic skip that comes up is moved instead: it runs over the longest stretch with none of the talk in it, never wider
+than it was, so it can cut nothing it would not have cut before. The skips that stood when it was turned on are left as
+they stand (and held as while watching)."""
 
 from __future__ import annotations
 
@@ -13,8 +18,9 @@ from typing import NamedTuple
 
 from loguru import logger
 
+from ..markers.publishers import plex_db
 from . import localvision, patterns, subtitlelines, talk, truthcases
-from .shadow import KEPT_OFF, OPENING_FILL, OPENING_MATCH, TALK_INSIDE
+from .shadow import KEPT_OFF, ON, OPENING_FILL, OPENING_MATCH, TALK_INSIDE
 
 LOGIC = "talk-1"  # change it when the rules change: episodes are then looked at again
 KINDS = ("intro", "credits")
@@ -26,6 +32,8 @@ CATALOGUE_KEPT_S = 600
 PER_PASS = 6  # skips looked at in one pass of the watch
 RETRY_S = 3600  # the model did not answer: try the episode again later
 SHOWN_CHARS = 60
+SNAP_MS = 1000  # a moved edge goes on to a cut of the picture this close to it
+MOVES_KEY = "talk_moves_since"  # which time of being turned on the standing skips were taken for
 
 
 class _Confirmed(NamedTuple):
@@ -35,6 +43,26 @@ class _Confirmed(NamedTuple):
     start_ms: int
     end_ms: int
     duration_ms: int
+
+
+class Verdict(NamedTuple):
+    """What the talk under it does to one automatic skip: ``keep`` (sent as it is), ``hold`` (not sent; ``note`` says
+    why), ``move`` (sent from ``start_ms`` to ``end_ms``, to its own end when that is None), ``nothing`` (talk all
+    through it, so none is sent; ``line`` is what is said) or ``wait`` (it cannot be judged now)."""
+
+    action: str
+    note: str = ""
+    start_ms: int = 0
+    end_ms: int | None = None
+    line: talk.Line | None = None
+
+
+KEEP = Verdict("keep")
+WAIT = Verdict("wait")
+
+
+def _said(line: talk.Line) -> str:
+    return f"at {line.start_ms // 60000}:{line.start_ms // 1000 % 60:02d}: “{line.text[:SHOWN_CHARS]}”"
 
 
 class TalkUnder:
@@ -48,10 +76,14 @@ class TalkUnder:
         ffmpeg: Callable[[], str],
         ask: talk.Ask | None = None,
         read: Callable = subtitlelines.read,
+        cuts: Callable[[str], Callable | None] | None = None,
+        model_on: Callable[[], bool] | None = None,
     ):
         self.service, self.state, self.record = service, state, record
         self._clock, self._ffmpeg, self._read_lines = clock, ffmpeg, read
         self._ask = ask or self._ask_model
+        self._cuts = cuts or (lambda version_id: service._cut_reader(service.store.get_media(version_id)))
+        self._model_on = model_on or (lambda: localvision.config().enabled)
         self._reads: OrderedDict[tuple[str, int, int], list | None] = OrderedDict()
         self._later: dict[tuple[str, str], float] = {}  # skips to try again, and when
         self._answers: tuple[object, dict] | None = None  # the confirmed skips by (show, kind), with their stamp
@@ -61,27 +93,28 @@ class TalkUnder:
 
     # ── one skip ────────────────────────────────────────────────────────────────────────────────────────────
 
-    def find(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> list[talk.Talk] | None:
-        """The lines of talk under the skip of ``kind`` from ``start_ms`` to ``end_ms``; empty when there are none or
-        the file has no text subtitles to tell by; None when only the model could tell and it gave no answer."""
+    def find(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> tuple[list[talk.Talk], bool]:
+        """``talk.story`` of the skip of ``kind`` from ``start_ms`` to ``end_ms``: the lines of talk under it (none
+        when there are none or the file has no text subtitles to tell by), and False when the model had to be asked
+        about some and gave no answer."""
         media = self.service.store.get_media(version_id)
         bindings = self.service._bindings(version_id) if media else []
         if not bindings:
-            return []
+            return [], True
         _, server_id, meta = bindings[0]
         lines = self._lines(version_id, start_ms - talk.NEXT_BEFORE_MS, end_ms)
         if not lines:
-            return []
+            return [], True
         if kind == "credits" and (opening := self._opening(version_id)):
             inside = self._lines(version_id, *opening)
             if inside and talk.out_of_step(inside, *opening):
-                return []  # this track's times belong to something else
+                return [], True  # this track's times belong to something else
         duration = media.duration_ms
         show, season, episode = patterns.show_of(server_id, meta), meta.get("season"), meta.get("episode") or 0
         confirmed = self._confirmed(show, kind, version_id, season, episode)
         edges_only = kind == "intro" and self._opening_confirmed(version_id, start_ms, end_ms, season, confirmed)
         if not talk.candidates(lines, start_ms, end_ms, duration, edges_only=edges_only):
-            return []
+            return [], True
         answered = [
             talk.Answered(theirs, c.start_ms, c.end_ms, c.duration_ms)
             for c in confirmed
@@ -99,46 +132,126 @@ class TalkUnder:
             edges_only=edges_only,
         )
 
-    def look(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> list[talk.Talk] | None:
-        """``find``, writing down talk that was found: the certain line when there is one, why it counts, and the skip
-        that would leave the talk alone (the certain talk alone when there is some)."""
-        found = self.find(version_id, kind, start_ms, end_ms)
+    def look(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> tuple[list[talk.Talk], bool]:
+        """``find``, writing down talk that was found."""
+        found, complete = self.find(version_id, kind, start_ms, end_ms)
         if found:
-            certain = [t for t in found if t.certain]
-            chosen = certain or found
-            first = chosen[0]
-            new = talk.shortened([t.line for t in chosen], start_ms, end_ms)
-            would: dict[str, object] = {
-                "span": [start_ms, end_ms],
-                "new": list(new) if new else None,
-                "line": [first.line.start_ms, first.line.end_ms, first.line.text[:SHOWN_CHARS]],
-                "why": first.why,
-                "certain": bool(certain),
-            }
-            if first.why == talk.SILENT:
-                would["reached"] = first.reached
-            self.record.record(TALK_INSIDE, version_id, kind, LOGIC, would, None, claim=True, acted=False)
-        return found
+            self._note(version_id, kind, start_ms, end_ms, found)
+        return found, complete
 
-    def hold(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> str | None:
+    def _note(self, version_id: str, kind: str, start_ms: int, end_ms: int, found: Sequence[talk.Talk]) -> None:
+        """Write down the talk under a skip: the certain line when there is one, why it counts, and the stretch that
+        would leave all of it alone. A skip that was already moved keeps what was written about it."""
+        row = self.record.row(TALK_INSIDE, version_id, kind)
+        if row and row["acted"]:
+            return
+        certain = [t for t in found if t.certain]
+        first = (certain or found)[0]
+        new = talk.free_stretch([t.line for t in found], start_ms, end_ms)
+        would: dict[str, object] = {
+            "span": [start_ms, end_ms],
+            "new": list(new) if new else None,
+            "line": [first.line.start_ms, first.line.end_ms, first.line.text[:SHOWN_CHARS]],
+            "why": first.why,
+            "certain": bool(certain),
+        }
+        if first.why == talk.SILENT:
+            would["reached"] = first.reached
+        self.record.record(TALK_INSIDE, version_id, kind, LOGIC, would, None, claim=True, acted=False)
+
+    # ── what an automatic send does about it ────────────────────────────────────────────────────────────
+
+    def moving(self) -> bool:
+        """Whether the ability is on. The first time this is asked after it was turned on, the skips standing then are
+        taken: those are never moved."""
+        state = self.record.state(TALK_INSIDE)
+        if state["state"] != ON:
+            return False
+        if self.state.get(MOVES_KEY) != state["changed_at"]:
+            self.service.store.take_standing_skips()
+            self.state.put(MOVES_KEY, state["changed_at"])
+        return True
+
+    def apply(self, version_ids: Sequence[str], kind: str, start_ms: int, end_ms: int) -> Verdict:
+        """What the talk under it does to this automatic skip of one episode (``version_ids``: its files, the one
+        being sent first). Kept off, nothing."""
+        if self.record.state(TALK_INSIDE)["state"] == KEPT_OFF:
+            return KEEP
+        try:
+            if self.moving() and not self.service.store.is_standing_skip(version_ids, kind, start_ms, end_ms):
+                return self._move(version_ids, kind, start_ms, end_ms)
+        except Exception as exc:
+            logger.warning("A skip could not be moved off the talk under it: {}", type(exc).__name__)
+            return WAIT
+        for version_id in version_ids:
+            if note := self._hold(version_id, kind, start_ms, end_ms):
+                return Verdict("hold", note)
+        return KEEP
+
+    def sent(self, version_id: str, kinds: Sequence[str]) -> None:
+        """The skips of these kinds were sent moved: an answer of the owner's with the talk under it counts against
+        the ability from now on."""
+        for kind in kinds:
+            self.record.mark_acted(TALK_INSIDE, version_id, kind)
+
+    def _hold(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> str | None:
         """Why this skip may not be sent without the owner, or None. Only certain talk holds it; a skip that cannot be
         judged is sent as before."""
-        if self.record.state(TALK_INSIDE)["state"] == KEPT_OFF:
-            return None
         try:
-            found = self.look(version_id, kind, start_ms, end_ms)
+            found, _ = self.look(version_id, kind, start_ms, end_ms)
         except Exception as exc:
             logger.warning("A skip could not be checked for talk: {}", type(exc).__name__)
             return None
-        line = next((t.line for t in found or () if t.certain), None)
+        line = next((t.line for t in found if t.certain), None)
         if line is None:
             return None
         word = "opening" if kind == "intro" else kind
-        at = f"{line.start_ms // 60000}:{line.start_ms // 1000 % 60:02d}"
-        return (
-            f"Somebody is still talking when the {word} skip starts (at {at}: “{line.text[:SHOWN_CHARS]}”), "
-            "so it needs your approval."
+        return f"Somebody is still talking when the {word} skip starts ({_said(line)}), so it needs your approval."
+
+    def _move(self, version_ids: Sequence[str], kind: str, start_ms: int, end_ms: int) -> Verdict:
+        """Every file of the episode gets the same skip, so talk found in any of them counts for all."""
+        found: list[talk.Talk] = []
+        for n, version_id in enumerate(version_ids):
+            its, complete = self.look(version_id, kind, start_ms, end_ms)
+            if not complete and self._model_on():
+                return WAIT
+            if n == 0:
+                primary = its
+            found += its
+        if not found:
+            return KEEP
+        if not primary:  # the talk is in another file's subtitles: written down for the one being sent
+            self._note(version_ids[0], kind, start_ms, end_ms, found)
+        said = min(found, key=lambda t: (not t.certain, t.line)).line
+        word = "opening" if kind == "intro" else kind
+        nothing = Verdict(
+            "nothing",
+            f"Somebody talks under nearly all of the {word} skip ({_said(said)}), so none is sent.",
+            line=said,
         )
+        span = talk.free_stretch([t.line for t in found], start_ms, end_ms)
+        if span is None:
+            return nothing
+        start, end = self._to_cuts(version_ids[0], span, (start_ms, end_ms))
+        if kind == "credits" and end < end_ms:
+            # talk follows, so story follows: Plex must not hold these as credits that run to the end of the file
+            lengths = [self.service.store.get_media(v).duration_ms for v in version_ids]
+            end = min(end, min(lengths) - plex_db.FINAL_TOLERANCE_MS - 1)
+        if end - start < talk.MIN_SKIP_MS:
+            return nothing
+        return Verdict("move", "", start, end if end < end_ms else None, said)
+
+    def _to_cuts(self, version_id: str, span: tuple[int, int], was: tuple[int, int]) -> tuple[int, int]:
+        """The moved edges taken on, away from the talk, to a cut of the picture when one is within ``SNAP_MS``."""
+        start, end = span
+        cuts = self._cuts(version_id)
+        if cuts is None:
+            return span
+        if start > was[0]:
+            start = next((c for c in cuts(start, start + SNAP_MS) if start <= c <= start + SNAP_MS), start)
+        if end < was[1]:
+            end = max((c for c in cuts(max(0, end - SNAP_MS), end) if end - SNAP_MS <= c <= end), default=end)
+        return (start, end) if end - start >= talk.MIN_SKIP_MS else span
 
     # ── the watch ───────────────────────────────────────────────────────────────────────────────────────────
 
@@ -146,6 +259,7 @@ class TalkUnder:
         """Judge the next few skips the owner has not answered. A skip is judged once; it is looked at again when its
         span or the rules change, or when an answer about it was given and taken back. While nothing in the library
         changes and nothing is left to do, a pass reads nothing."""
+        self.moving()  # so the standing skips are taken as soon as the ability is turned on
         generation = self.service.store.skips_generation()
         if self._todo is None or self._todo[0] != generation:
             self._todo = (generation, self._unjudged())
@@ -157,8 +271,8 @@ class TalkUnder:
         for key in due:
             version_id, kind = key
             self._later[key] = now + RETRY_S  # stands when this skip gets no answer or cannot be read
-            found = self.look(version_id, kind, *todo[key])
-            if found is None:
+            found, complete = self.look(version_id, kind, *todo[key])
+            if not found and not complete:
                 continue
             del self._later[key]
             done[f"{version_id}:{kind}"] = [LOGIC, *todo.pop(key)]

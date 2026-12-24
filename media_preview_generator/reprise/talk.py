@@ -353,9 +353,10 @@ def story(
     *,
     answered: Sequence[Answered] = (),
     **rules,
-) -> list[Talk] | None:
-    """The lines of talk that belong to the episode inside the skip, each with what says so, in time order; empty when
-    there are none, None when only the model could tell and it gave no answer. ``rules`` are ``candidates``' keywords."""
+) -> tuple[list[Talk], bool]:
+    """``(talk, complete)``: the lines of talk that belong to the episode inside the skip, each with what says so, in
+    time order. ``complete`` is False when only the model could tell about some lines and it gave no answer: ``talk``
+    is then only what was found without it. ``rules`` are ``candidates``' keywords."""
     found: list[Talk] = []
     open_lines: list[Line] = []
     for line in candidates(lines, start_ms, end_ms, duration_ms, **rules):
@@ -372,16 +373,19 @@ def story(
     for block in _blocks(open_lines):
         answer = ask(QUESTION.format("\n".join(line.text[:160] for line in block)), SCHEMA)
         if not answer or answer.get("answer") not in ("talking", "song"):
-            return sorted(found) or None
+            return sorted(found), False
         if answer["answer"] == "talking":
             found += [Talk(line, MODEL) for line in block]
-    return sorted(found)
+    return sorted(found), True
 
 
-def shortened(talk: Sequence[Line], start_ms: int, end_ms: int) -> tuple[int, int] | None:
-    """The skip that leaves the talk alone: after the last line when the talk is at its beginning, before the first when
-    it is at its end; None when neither leaves ``MIN_SKIP_MS`` (talk all through it)."""
-    after = (max(line.end_ms for line in talk), end_ms)
-    before = (start_ms, min(line.start_ms for line in talk))
-    best = max(after, before, key=lambda span: span[1] - span[0])
+def free_stretch(talk: Sequence[Line], start_ms: int, end_ms: int) -> tuple[int, int] | None:
+    """The longest stretch of the skip that holds none of the ``talk``: it starts after the last line in front of it and
+    ends before the first line behind it, so it is never wider than the skip at either end. None when no stretch of
+    ``MIN_SKIP_MS`` is left (talk all through it)."""
+    best, free_from = (start_ms, start_ms), start_ms
+    for line in sorted(talk):
+        best = max(best, (free_from, min(line.start_ms, end_ms)), key=lambda span: span[1] - span[0])
+        free_from = max(free_from, line.end_ms)
+    best = max(best, (free_from, end_ms), key=lambda span: span[1] - span[0])
     return best if best[1] - best[0] >= MIN_SKIP_MS else None

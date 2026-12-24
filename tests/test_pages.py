@@ -484,12 +484,12 @@ class TestPlexSettings:
         assert answer.status_code == 200, answer.text
         assert plex_of(saved)["url"] == "http://new-home:32400"
 
-    def test_a_check_that_holds_sends_back_while_it_watches_can_be_switched_off_and_on(self, owner):
+    def test_a_check_that_only_watches_can_be_switched_on_and_off(self, owner):
         def shown():
             return {a["name"]: a["on"] for a in owner.get("/api/app/settings/expert").get_json()["abilities"]}
 
-        assert shown()["talk_inside"] is True
-        for on in (False, True):
+        assert shown()["talk_inside"] is False
+        for on in (True, False):
             assert owner.post("/api/reprise/abilities", json={"name": "talk_inside", "on": on}).status_code == 200
             assert shown()["talk_inside"] is on
 

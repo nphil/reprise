@@ -31,7 +31,7 @@ from loguru import logger
 from ..shutdown import is_shutting_down
 from . import autosend, consensus, creditveto, recovery
 from .alerts import Alerts
-from .autosend import AutoSender, LocalModelSender, QueuedSender, RefineSender, label_of
+from .autosend import AutoSender, LocalModelSender, QueuedSender, RefineSender, TalkSender, label_of
 from .autostate import AutopilotState, Concerns
 from .examine import SelfReliance
 from .learning import Learner
@@ -278,9 +278,21 @@ class Autopilot:
             warn=self._warn_off,
             warn_pattern=self._warn_pattern,
         )
-        for sender in (self.sender, self.local_sender, self.refine_sender):
+        self.talk_sender = TalkSender(
+            service,
+            self.concerns,
+            self.state,
+            config_dir=config_dir,
+            kinds=self._local_kinds,
+            others=(self.sender, self.local_sender, self.refine_sender),
+            clock=clock,
+            backup=backup,
+            hold=lambda: self.playback.send_hold(),
+        )
+        for sender in (self.sender, self.local_sender, self.refine_sender, self.talk_sender):
             sender.before_send = self.selfreliance.before_send
-            sender.talk_under = self.selfreliance.talk.hold
+            sender.talk = self.selfreliance.talk
+            sender.plex_kinds = self.local_sender.offered
         self.learner.voided = self.shadow.voided
         self.learner.patterns_on = lambda: self.shadow.acting(SHOW_PATTERN)
         self.story_under = StoryUnder(
@@ -477,6 +489,7 @@ class Autopilot:
             self._step("sending sure matches to Plex", self.sender.sweep, now)
             self._step("sending the local model's high-confidence skips to Plex", self.local_sender.sweep, now)
             self._step("making Plex's own skips exact where sources agree", self.refine_sender.sweep, now)
+            self._step("moving Plex's own skips off somebody talking", self.talk_sender.sweep, now)
             self._step("sending phone notifications", self.notifier.run, now)
             self._step("checking for problems", self._watch, now)
             self._step("writing down how many skips wait in Review", self.queue_watch.run, now)

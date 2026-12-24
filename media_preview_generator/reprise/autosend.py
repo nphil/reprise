@@ -16,6 +16,10 @@ for your approval, exactly as before.
   copy is sure of exactly the same skip, and then all copies are approved and sent in one change; when any copy
   disagrees or is not ready, the whole episode is left to you.
 
+Somebody talking under a skip is heard about first (``talkunder``): while its ability only watches, a skip somebody
+certainly talks over the start of is not sent; once it is on, a skip is moved off the talk (never made wider) and sent
+as an exact skip of Reprise's own, and so is a skip of Plex's own with talk under it (``TalkSender``).
+
 Only the confirmed kind is replaced: sure credits leave Plex's intro exactly as it is, and the reverse. One episode is
 sent at a time. Every automatic change is journalled and can be undone from the report. Before the first automatic
 write of each day Plex's database is backed up; no backup, no write.
@@ -37,13 +41,16 @@ from . import consensus, credits_rules, patterns, plexbackup
 from .models import (
     AUTO_ACTOR,
     ORIGIN_OWNER,
+    ORIGIN_PLEX,
     REASON_OWNER_SPAN,
+    REASON_SCENE_FOLLOWS,
     DecisionRange,
     NothingToPublish,
     ReviewRefused,
     is_owner_span,
+    scene_follows,
 )
-from .policy import eligible_ranges
+from .policy import OWNER_TAIL_MS, eligible_ranges, end_in_file, protects
 from .publishing import needs_fresh_analysis, owner_sentence, plex_moved_on
 from .review import plex_projection
 from .store import RevisionConflict
@@ -108,6 +115,7 @@ def _attempts_ddl(table):
 _ATTEMPTS_TABLE = "reprise_autopilot_attempts"
 _LOCAL_ATTEMPTS_TABLE = "reprise_autopilot_local_attempts"
 _REFINE_ATTEMPTS_TABLE = "reprise_autopilot_refine_attempts"
+_TALK_ATTEMPTS_TABLE = "reprise_autopilot_talk_attempts"
 
 
 NO_SKIP_NOTE = "You removed Plex's {kind} skip from this episode, so Reprise sends none."
@@ -230,6 +238,29 @@ def _agreed_span(result, kind):
     )
 
 
+def _exact_span(kind, start_ms, end_ms, tracks, follows=False):
+    """The exact skip of Reprise's own these times become when it is approved; ``follows``: a scene comes after these
+    credits, so they end where they say."""
+    return DecisionRange(
+        f"auto-{kind}",
+        kind,
+        "skip",
+        start_ms,
+        end_ms,
+        "approved",
+        True,
+        ORIGIN_OWNER,
+        REASON_SCENE_FOLLOWS if follows else REASON_OWNER_SPAN,
+        "Set by you",
+        (),
+        tracks,
+    )
+
+
+def _tracks(bindings):
+    return tuple(sorted({identity.audio_stream_id for identity, _server, _meta in bindings}))
+
+
 def label_of(meta):
     """An episode as a person names it ("Show S01E02"), from its stored metadata."""
     show, season, episode = meta.get("show_title"), meta.get("season"), meta.get("episode")
@@ -249,8 +280,10 @@ class AutoSender:
     TABLE = _ATTEMPTS_TABLE  # where this sender writes down what it decided (a fixed name, never request data)
     # ``(version id, now)``: True while the episode has to wait for its next picks (``SelfReliance.before_send``).
     before_send: Callable[[str, float], bool] | None = None
-    # ``(version id, kind, start, end)``: why that skip may not be sent unasked (``TalkUnder.hold``).
-    talk_under: Callable[[str, str, int, int], str | None] | None = None
+    # What somebody talking under a skip does to it (``talkunder.TalkUnder``), and the kinds Reprise may set exact
+    # skips for, which a skip of Plex's own with talk under it needs.
+    talk = None
+    plex_kinds: Callable[[], tuple] = tuple
 
     def __init__(
         self,
@@ -435,13 +468,18 @@ class AutoSender:
 
     def _dispatch(self, version_id, revision, result, bindings, meta, runs, now):
         """Send ``runs`` (``{kind: pieces}``) when Plex can take them exactly and today's backup exists."""
-        runs, talked = self._without_talk(version_id, runs)
+        versions = (version_id, *self.service.store.other_copies(version_id))
+        heard = self._off_talk(versions, result, bindings, runs, now)
+        if heard is None:
+            return self._retry(version_id, revision, "It can't yet be told where somebody talks under it.", now)
+        runs, moves, plex, notes = heard
         if not runs:
-            return self._decline(version_id, revision, " ".join(talked), now)
-        kinds, why = self._projectable(result, bindings, runs)
+            return self._decline(version_id, revision, " ".join(notes) or "There is nothing to send.", now)
+        sending = self._as_sent(version_id, bindings, runs, moves)
+        kinds, why = self._projectable(result, bindings, sending)
         if not kinds:
             return self._decline(version_id, revision, why, now)
-        copies = self._copies(version_id, revision, runs, kinds, now)
+        copies = self._copies(version_id, revision, runs, moves, plex, kinds, now)
         if isinstance(copies, str):
             return copies
         cfg = self.service.registry.get_config(bindings[0][1])
@@ -450,21 +488,144 @@ class AutoSender:
             return self._decline(version_id, revision, "Reprise can't see Plex's database folder.", now)
         if not self._backed_up(database, now):
             return "waiting"
-        pieces = [piece for kind in kinds for piece in runs[kind]]
-        return self._send(version_id, revision, bindings[0][0], label_of(meta), kinds, pieces, now, copies)
+        pieces = [piece for kind in kinds for piece in sending[kind]]
+        outcome = self._send(version_id, revision, bindings[0][0], label_of(meta), kinds, pieces, now, copies)
+        if outcome == "sent" and (moved := [kind for kind in kinds if kind in moves]):
+            self.talk.sent(version_id, moved)
+            logger.info(
+                "Reprise moved the {} skip of {} off the talk under it: {}",
+                " and ".join(moved),
+                label_of(meta),
+                ", ".join(f"{sending[k][0].start_ms}-{sending[k][-1].end_ms} ms" for k in moved),
+            )
+        return outcome
 
-    def _without_talk(self, version_id, runs):
-        """``(runs, notes)`` without the kinds somebody talks under, in this file or another copy of the episode."""
-        kept, notes = dict(runs), []
-        if self.talk_under:
-            for copy in (version_id, *self.service.store.other_copies(version_id)):
-                for kind, pieces in list(kept.items()):
-                    if note := self.talk_under(copy, kind, pieces[0].start_ms, pieces[-1].end_ms):
-                        notes.append(note)
-                        del kept[kind]
-        return kept, notes
+    def _off_talk(self, versions, result, bindings, runs, now):
+        """``(runs, moves, plex, notes)`` once the talk under them is heard about (``talkunder``): without the kinds that
+        may not be sent, with the skips of Plex's own that have to be moved off talk (their kinds are in ``plex``), and
+        in ``moves`` the kinds that do not run where their pieces do. None when it cannot be told now."""
+        kept, moves, plex, notes = dict(runs), {}, set(), []
+        if not self.talk:
+            return kept, moves, plex, notes
+        for kind, pieces in runs.items():
+            verdict = self.talk.apply(versions, kind, pieces[0].start_ms, pieces[-1].end_ms)
+            if verdict.action == "wait":
+                return None
+            why = verdict.note
+            span = pieces[0].start_ms, pieces[-1].end_ms
+            if verdict.action == "move" and not (why := self._moved_problem(versions, kind, verdict, span)):
+                moves[kind] = verdict
+            elif verdict.action != "keep":
+                notes.append(why)
+                del kept[kind]
+        # A sender whose own kinds were all dropped sends nothing: a send of Plex's skips alone would be the episode's
+        # one automatic send, so it is left to ``TalkSender``, after the others have had their turn.
+        if not self.talk.moving() or (runs and not kept):
+            return kept, moves, plex, notes
+        store = self.service.store
+        for kind, marker in self._plex_skips(versions[0], result, bindings).items():
+            if kind in kept:
+                continue
+            start, end = marker["start_ms"], marker["end_ms"]
+            if store.is_standing_skip(versions, kind, start, end):
+                continue
+            end = min(end_in_file(kind, end, self._duration(versions[0])), self._duration(versions[0]) or end)
+            verdict = self.talk.apply(versions, kind, start, end)
+            if verdict.action == "wait":
+                return None
+            if verdict.action == "nothing":
+                line = verdict.line
+                store.ask_about_talk(versions[0], kind, start, end, line.start_ms, line.text[:60], now)
+                notes.append(verdict.note)
+            elif verdict.action == "move":
+                if why := self._moved_problem(versions, kind, verdict, (start, end)):
+                    notes.append(why)
+                    continue
+                kept[kind] = [_exact_span(kind, start, end, _tracks(bindings))]
+                moves[kind] = verdict
+                plex.add(kind)
+        return kept, moves, plex, notes
 
-    def _copies(self, version_id, revision, runs, kinds, now):
+    def _plex_skips(self, version_id, result, bindings):
+        """``{kind: marker}``: the skips of Plex's own of this episode that Reprise may set itself and nobody has
+        decided about. A kind the owner is being asked about for another reason (Reprise found another skip than
+        Plex's, or story under Plex's) is left to that question."""
+        from .localvision import SOURCE_NAME as LOCAL_MODEL
+        from .service import confident_picks
+
+        store = self.service.store
+        if any(is_owner_span(r) for r in result.ranges):
+            return {}
+        meta = bindings[0][2]
+        closed = set(self._removed(version_id)) | _paused(self.service, bindings, meta)
+        closed |= {row["kind"] for row in store.story_under_open([version_id]).get(version_id, ())}
+        closed |= store.talk_asked_kinds(version_id)
+        if store.story_under_kept([version_id]):
+            closed.add("credits")
+        decided = store.owner_decided_ids(version_id)
+        sure = {r.id for r in confident_picks(result.ranges, result.evidence)}
+        keeps = [*store.owner_keep_ranges(version_id), *((r.start_ms, r.end_ms) for r in result.ranges if protects(r))]
+        found = {}
+        for kind in self.plex_kinds():
+            markers = [w for w in meta.get("candidates", ()) if w.get("kind") == kind]
+            if kind in closed or len(markers) != 1:
+                continue
+            start, end = markers[0]["start_ms"], markers[0]["end_ms"]
+            ranges = [r for r in result.ranges if r.kind == kind and r.action == "skip"]
+            asked = any(
+                r.origin != ORIGIN_PLEX
+                and r.review_status == "proposed"
+                and not (r.suggested_by == (LOCAL_MODEL,) and r.id not in sure)  # a lone guess is no question
+                and (abs(r.start_ms - start) > consensus.EDGE_MS or abs(r.end_ms - end) > consensus.EDGE_MS)
+                for r in ranges
+            )
+            if asked or any(r.review_status != "proposed" or r.locked or r.id in decided for r in ranges):
+                continue
+            if not any(_meets(a, b, start, end) for a, b in keeps):
+                found[kind] = markers[0]
+        return found
+
+    def _moved_problem(self, versions, kind, move, found):
+        """Why the skip ``found`` may not be sent moved on one of the episode's files, or None."""
+        end = found[1] if move.end_ms is None else move.end_ms
+        for version_id in versions:
+            if why := credits_rules.automatic_problem(
+                kind,
+                move.start_ms,
+                end,
+                self._duration(version_id),
+                self._marks(version_id),
+                scene_follows=move.end_ms is not None,
+                unmoved=found,
+            ):
+                return why
+        return None
+
+    def _as_sent(self, version_id, bindings, runs, moves):
+        """What one file is sent: ``runs`` as they are, or, when a kind was moved, every kind as an exact skip (one
+        approval then covers them all)."""
+        if not moves:
+            return runs
+        duration, tracks = self._duration(version_id), _tracks(bindings)
+        sending = {}
+        for kind, pieces in runs.items():
+            move = moves.get(kind)
+            if not move and is_owner_span(pieces[0]):
+                sending[kind] = pieces
+                continue
+            start = move.start_ms if move else pieces[0].start_ms
+            ended_early = bool(move) and move.end_ms is not None
+            end = move.end_ms if ended_early else pieces[-1].end_ms
+            # Plex must hold these credits where they end and not run them on to the end of the file
+            follows = (
+                kind == "credits"
+                and end < duration - plex_db.FINAL_TOLERANCE_MS
+                and (ended_early or duration - end < OWNER_TAIL_MS)
+            )
+            sending[kind] = [_exact_span(kind, start, end, tracks, follows)]
+        return sending
+
+    def _copies(self, version_id, revision, runs, moves, plex, kinds, now):
         """The other copies of the episode, each ready to be sent together with this one (``[_Copy]``, empty when this
         is its only file), or the outcome (already recorded) when they cannot be: Plex keeps one set of skips for the
         episode, so every copy must be current and sure of exactly the same skips, or nothing is sent."""
@@ -483,12 +644,16 @@ class AutoSender:
             ):
                 return self._decline(version_id, revision, COPIES_NOTE, now)
             theirs, _ = self._runs(other, result, bindings, bindings[0][2])
+            if plex:  # a skip of Plex's own is the episode's: every file must be as free to move it
+                theirs.update({kind: runs[kind] for kind in self._plex_skips(other, result, bindings) if kind in plex})
             same = all(
                 kind in theirs
                 and (theirs[kind][0].start_ms, theirs[kind][-1].end_ms)
                 == (runs[kind][0].start_ms, runs[kind][-1].end_ms)
                 for kind in kinds
             )
+            if same:
+                theirs = self._as_sent(other, bindings, {kind: theirs[kind] for kind in kinds}, moves)
             if not same or self._projectable(result, bindings, theirs)[0] != kinds:
                 return self._decline(version_id, revision, COPIES_NOTE, now)
             found.append(_Copy(other, result.result_revision, bindings, [p for k in kinds for p in theirs[k]]))
@@ -514,8 +679,11 @@ class AutoSender:
 
     @staticmethod
     def _shape(result, bindings, runs, kinds):
-        """A dry run of the publisher's own rule: with only these runs approved, every audio track must project to
-        exactly what was found. Raises ``ValueError`` when it does not. Nothing is stored."""
+        """A dry run of the publisher's own rule: with only these runs approved (and the exact skips they become added),
+        every audio track must project to exactly what is to be sent. Raises ``ValueError`` when it does not. Nothing is
+        stored."""
+        spans = tuple(p for kind in kinds for p in runs[kind] if is_owner_span(p))
+        result = replace(result, ranges=(*result.ranges, *spans))
         approved = {piece.id for kind in kinds for piece in runs[kind]}
         trial = replace(
             result,
@@ -591,9 +759,36 @@ class AutoSender:
         return self._publish(version_id, revision, new_revision, identity, label, kinds, ids, now, copies)
 
     def _approve(self, version_id, revision, pieces, now):
-        """Approve the confirmed pieces; ``(ids, the episode's revision afterwards)``."""
-        ids = [piece.id for piece in pieces]
-        return ids, self.service.store.auto_approve(version_id, revision, ids).result_revision
+        """Approve what is to be sent, as Reprise: the confirmed pieces as they are, anything else as the exact skip it
+        is, through the review the owner's "approve the confident ones" uses. ``(ids, the episode's revision then)``."""
+        from .approvals import _hold_edits
+
+        store = self.service.store
+        if not is_owner_span(pieces[0]):
+            ids = [piece.id for piece in pieces]
+            return ids, store.auto_approve(version_id, revision, ids).result_revision
+        result = store.get_result(version_id)
+        if result is None or result.result_revision != revision:
+            raise RevisionConflict("result changed")
+        edits = list(_hold_edits(result.ranges).values())
+        edits += [
+            {
+                "range_id": None,
+                "kind": piece.kind,
+                "start_ms": piece.start_ms,
+                "end_ms": piece.end_ms,
+                "review_status": "approved",
+                "acknowledge_owner_span": True,
+                **({"scene_follows": True} if scene_follows(piece) else {}),
+            }
+            for piece in pieces
+        ]
+        saved = self.service.review(version_id, revision, edits, AUTO_ACTOR)
+        kinds = {piece.kind for piece in pieces}
+        ids = [r.id for r in saved.ranges if is_owner_span(r) and r.review_status == "approved" and r.kind in kinds]
+        earlier = self._attempt(version_id, revision)
+        self._record(version_id, revision, "working", now=now, tries=earlier["tries"] if earlier else 0, range_ids=ids)
+        return ids, saved.result_revision
 
     def _publish(self, version_id, revision, new_revision, identity, label, kinds, ids, now, copies=()):
         """Prepare and apply what was approved (on every copy together), the journal naming Reprise as the actor; put it
@@ -703,10 +898,12 @@ class AutoSender:
         return "waiting"
 
     def _take_back(self, version_id, revision, ids):
-        """Undo the automatic approval of ranges that were not sent after all (never an owner's own decision). Returns
-        the revision the episode is at afterwards (taking an approval back moves it on)."""
+        """Undo the automatic approval of what was not sent after all (never an owner's own decision): the exact skips
+        Reprise made go, as if never set, else the confirmed pieces go back to proposed. Returns the revision the
+        episode is at afterwards (taking an approval back moves it on)."""
         try:
-            self.service.store.auto_unapprove(version_id, revision, ids)
+            if self.service.store.discard_owner_spans(version_id, revision, AUTO_ACTOR) is None:
+                self.service.store.auto_unapprove(version_id, revision, ids)
         except RevisionConflict:
             logger.info("Reprise left an automatic approval alone: the episode was changed by hand since")
         except Exception:
@@ -1016,71 +1213,9 @@ class LocalModelSender(AutoSender):
         notes += [NO_SKIP_NOTE.format(kind=kind) for kind in self.offered() if kind in removed]
         if paused and not picks:
             notes.append(consensus.PAUSED_NOTE)
-        tracks = tuple(sorted({identity.audio_stream_id for identity, _server, _meta in bindings}))
-        runs = {
-            kind: [
-                DecisionRange(
-                    f"auto-{kind}",
-                    kind,
-                    "skip",
-                    pick[0].start_ms,
-                    pick[0].end_ms,
-                    "approved",
-                    True,
-                    ORIGIN_OWNER,
-                    REASON_OWNER_SPAN,
-                    "Set by you",
-                    (),
-                    tracks,
-                )
-            ]
-            for kind, pick in picks.items()
-        }
+        tracks = _tracks(bindings)
+        runs = {kind: [_exact_span(kind, pick[0].start_ms, pick[0].end_ms, tracks)] for kind, pick in picks.items()}
         return runs, notes or ["The AI model isn't sure about any skip for it."]
-
-    @staticmethod
-    def _shape(result, bindings, runs, kinds):
-        """The dry run with the exact skips these runs would become added to the result, as the publisher will see them."""
-        spans = tuple(span for kind in kinds for span in runs[kind])
-        AutoSender._shape(replace(result, ranges=(*result.ranges, *spans)), bindings, runs, kinds)
-
-    def _approve(self, version_id, revision, pieces, now):
-        from .approvals import _hold_edits
-
-        store = self.service.store
-        result = store.get_result(version_id)
-        if result is None or result.result_revision != revision:
-            raise RevisionConflict("result changed")
-        edits = list(_hold_edits(result.ranges).values())
-        edits += [
-            {
-                "range_id": None,
-                "kind": piece.kind,
-                "start_ms": piece.start_ms,
-                "end_ms": piece.end_ms,
-                "review_status": "approved",
-                "acknowledge_owner_span": True,
-            }
-            for piece in pieces
-        ]
-        saved = self.service.review(version_id, revision, edits, AUTO_ACTOR)
-        kinds = {piece.kind for piece in pieces}
-        ids = [r.id for r in saved.ranges if is_owner_span(r) and r.review_status == "approved" and r.kind in kinds]
-        earlier = self._attempt(version_id, revision)
-        self._record(version_id, revision, "working", now=now, tries=earlier["tries"] if earlier else 0, range_ids=ids)
-        return ids, saved.result_revision
-
-    def _take_back(self, version_id, revision, ids):
-        """Take away the exact skips this sender made, as if they had never been set. Returns the revision the episode is
-        at afterwards."""
-        try:
-            self.service.store.discard_owner_spans(version_id, revision, AUTO_ACTOR)
-        except RevisionConflict:
-            logger.info("Reprise left an automatic skip alone: the episode was changed by hand since")
-        except Exception:
-            logger.opt(exception=True).warning("Reprise could not take back an automatic skip")
-        result = self.service.store.get_result(version_id)
-        return result.result_revision if result else revision
 
     def _decline(self, version_id, revision, detail, now):
         outcome = super()._decline(version_id, revision, detail, now)
@@ -1242,6 +1377,53 @@ class RefineSender(LocalModelSender):
         result = self.service.store.get_result(version_id)
         for kind in {r.kind for r in (result.ranges if result else ()) if r.id in ids}:
             self._record_of().mark_acted(SAME_SEGMENT, version_id, kind)
+
+
+class TalkSender(LocalModelSender):
+    """Once ability ``talk_inside`` is on, moves a skip of Plex's own off the talk under it in an episode no other
+    sender sends (those move it with what they send). It looks at an episode when talk was found under one of its skips
+    and every other sender that is on is done with it, and follows the local sender's switches and rules."""
+
+    TABLE = _TALK_ATTEMPTS_TABLE
+
+    def __init__(self, service, concerns, state, *, config_dir, kinds, others, clock=time.time, backup=None, hold=None):
+        self._others = others
+        super().__init__(
+            service, concerns, state, config_dir=config_dir, kinds=kinds, clock=clock, backup=backup, hold=hold
+        )
+
+    def offered(self):
+        return super().offered() if self.talk and self.talk.moving() else ()
+
+    def _pending(self, now, limit):
+        from .shadow import TALK_INSIDE
+
+        done = "".join(
+            f"AND EXISTS (SELECT 1 FROM {other.TABLE} o WHERE o.version_id=r.version_id AND o.revision=r.revision "
+            "AND o.outcome IN ('declined','already','sent','uncertain')) "
+            for other in self._others
+            if other._enabled()
+        )
+        with self.service.store.marker_store._reading() as conn:
+            rows = conn.execute(
+                "SELECT r.version_id AS version_id, r.revision AS revision FROM reprise_decision_results r "
+                "JOIN (SELECT version_id, MAX(at) AS at FROM reprise_shadow WHERE name=? AND claim=1 AND acted=0 "
+                "GROUP BY version_id) f ON f.version_id=r.version_id "
+                f"LEFT JOIN {self.TABLE} a ON a.version_id=r.version_id AND a.revision=r.revision "
+                f"WHERE r.status='complete' AND r.policy_version IN ({','.join('?' for _ in ACCEPTED_POLICY_VERSIONS)}) "
+                "AND (a.version_id IS NULL OR (a.outcome='declined' AND a.at<f.at) "
+                "OR (a.outcome IN ('retry','failed') AND a.retry_after<=?)) "
+                "AND EXISTS (SELECT 1 FROM reprise_bindings b WHERE b.version_id=r.version_id AND b.active=1) "
+                f"{done}ORDER BY r.rowid LIMIT ?",
+                (TALK_INSIDE, *ACCEPTED_POLICY_VERSIONS, now, limit),
+            ).fetchall()
+        return [(row["version_id"], row["revision"]) for row in rows]
+
+    def _runs(self, version_id, result, bindings, meta):
+        return {}, []
+
+    def _decide(self, version_id, revision, result, bindings, meta, now):
+        return self._dispatch(version_id, revision, result, bindings, meta, {}, now)
 
 
 # ── approvals the owner made that could not be sent yet ──────────────────────────────────────────────────────────

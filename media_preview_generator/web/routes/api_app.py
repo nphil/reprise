@@ -540,13 +540,7 @@ def create_app_blueprint(service):
             log_level=str(settings.get("log_level", "INFO")).upper(),
             plex_folder=(plex.get("output") or {}).get("plex_config_folder", ""),
             abilities=[
-                {
-                    "name": a["name"],
-                    "title": a["title"],
-                    "text": a["text"],
-                    # One that holds sends back while it watches counts as on until it is kept off.
-                    "on": a["status"] == "on" if a["acts"] else a["status"] != shadow.KEPT_OFF,
-                }
+                {"name": a["name"], "title": a["title"], "text": a["text"], "on": a["status"] == shadow.ON}
                 for a in service.autopilot.abilities()
                 if a["can_keep_off"]
             ],
