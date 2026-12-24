@@ -67,6 +67,14 @@ REASON_OWNER_SPAN = "owner_span"
 # An owner span the owner gave with "a scene follows": its credits end where they said, although that is in the last
 # seconds of the file, so no rule runs them on to the end or refuses them for stopping short of it.
 REASON_SCENE_FOLLOWS = "owner_span_scene_follows"
+# An owner span the owner gave knowing that the file's chapters call part of it story: they saw the pictures, so no
+# check refuses it for the chapter titles, and nothing widens it. One skip can carry both words.
+REASON_OVER_CHAPTER = "owner_span_chapter_says_story"
+REASON_SCENE_FOLLOWS_OVER_CHAPTER = "owner_span_scene_follows_chapter_says_story"
+# An owner span the owner gave knowing that the file's chapters call part of it story: they saw the pictures, so no
+# check refuses it for the chapter titles, and nothing widens it. One skip can carry both words.
+REASON_OVER_CHAPTER = "owner_span_chapter_says_story"
+REASON_SCENE_FOLLOWS_OVER_CHAPTER = "owner_span_scene_follows_chapter_says_story"
 
 
 @dataclass(frozen=True)
@@ -96,7 +104,19 @@ def is_owner_span(r: DecisionRange) -> bool:
 
 def scene_follows(r: DecisionRange) -> bool:
     """Whether the owner said a scene follows this exact skip (see ``REASON_SCENE_FOLLOWS``)."""
-    return is_owner_span(r) and r.reason_code == REASON_SCENE_FOLLOWS
+    return is_owner_span(r) and r.reason_code in (REASON_SCENE_FOLLOWS, REASON_SCENE_FOLLOWS_OVER_CHAPTER)
+
+
+def chapter_says_story(r: DecisionRange) -> bool:
+    """Whether the owner set this exact skip over what the file's chapters call story (see ``REASON_OVER_CHAPTER``)."""
+    return is_owner_span(r) and r.reason_code in (REASON_OVER_CHAPTER, REASON_SCENE_FOLLOWS_OVER_CHAPTER)
+
+
+def owner_reason(said_scene_follows: bool, said_chapter_says_story: bool) -> str:
+    """The reason code of an owner span, carrying what the owner said about it."""
+    if said_chapter_says_story:
+        return REASON_SCENE_FOLLOWS_OVER_CHAPTER if said_scene_follows else REASON_OVER_CHAPTER
+    return REASON_SCENE_FOLLOWS if said_scene_follows else REASON_OWNER_SPAN
 
 
 @dataclass(frozen=True)

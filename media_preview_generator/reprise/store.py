@@ -19,8 +19,6 @@ from .models import (
     AUTO_ACTOR,
     ORIGIN_OWNER,
     ORIGIN_PLEX,
-    REASON_OWNER_SPAN,
-    REASON_SCENE_FOLLOWS,
     SUGGESTION_ORIGINS,
     AnalysisResult,
     ClientPrincipal,
@@ -29,7 +27,9 @@ from .models import (
     MediaVersion,
     PlaybackIdentity,
     ReviewRefused,
+    chapter_says_story,
     is_owner_span,
+    owner_reason,
     scene_follows,
 )
 from .policy import blocked_sentence, final_credits_end, owner_blockers, span_limit
@@ -1156,13 +1156,16 @@ class RepriseStore:
     def add_correction(self, media_version_id, kind, start_ms, end_ms, approved, source, reason, now):
         """Propose ``start_ms``-``end_ms`` for ``kind`` in place of the owner's approved ``approved`` ``(start, end)``.
         Returns False, adding nothing, when the owner already kept their approval against this proposal (a proposal
-        within a second at both ends counts as the same), or said a scene follows it and the proposal runs on into
-        that scene. Another open proposal for the same kind is replaced; the approval itself is never touched."""
+        within a second at both ends counts as the same), said a scene follows it and the proposal runs on into that
+        scene, or set it over a chapter's story and the proposal is wider. Another open proposal for the same kind is replaced; the approval itself is never touched."""
         with self.transaction() as c:
-            if end_ms > approved[1]:
+            later, earlier = end_ms > approved[1], start_ms < approved[0]
+            if later or earlier:
                 result = self._result(c, media_version_id)
                 if any(
-                    scene_follows(r) and r.kind == kind and r.review_status == "approved"
+                    r.kind == kind
+                    and r.review_status == "approved"
+                    and ((later and scene_follows(r)) or chapter_says_story(r))
                     for r in (result.ranges if result else ())
                 ):
                     return False
@@ -1876,13 +1879,16 @@ class RepriseStore:
     def _new_owner_span(c, media_version_id, rid, edit, duration_ms):
         """A new owner span from the type and times the owner gave: a skip, approved and locked, for every audio track
         the file can be played with (each one has a Plex binding). The owner may state those three facts, and that a
-        scene follows (``scene_follows``, for credits), but they cannot be anything else."""
+        scene follows (``scene_follows``) or that they skip what the chapters call story (``chapter_says_story``), both
+        for credits, but they cannot be anything else."""
         if (
-            set(edit) - {"kind", "start_ms", "end_ms", "action", "review_status", "locked", "scene_follows"}
+            set(edit)
+            - {"kind", "start_ms", "end_ms", "action", "review_status", "locked", "scene_follows", "chapter_says_story"}
             or edit.get("action", "skip") != "skip"
             or edit.get("review_status", "approved") != "approved"
             or edit.get("locked", True) is not True
             or type(edit.get("scene_follows", False)) is not bool
+            or type(edit.get("chapter_says_story", False)) is not bool
         ):
             raise ReviewRefused(
                 "A skip you set is always approved and locked. Give only its type (intro or credits) and its start "
@@ -1914,7 +1920,10 @@ class RepriseStore:
             "approved",
             True,
             ORIGIN_OWNER,
-            REASON_SCENE_FOLLOWS if edit.get("scene_follows") and edit["kind"] == "credits" else REASON_OWNER_SPAN,
+            owner_reason(
+                edit["kind"] == "credits" and edit.get("scene_follows", False),
+                edit["kind"] == "credits" and edit.get("chapter_says_story", False),
+            ),
             "Set by you",
             (),
             tracks,
@@ -2018,9 +2027,18 @@ class RepriseStore:
                 if existing and is_owner_span(original) and not is_owner_span(updated):
                     raise ReviewRefused("A skip you set stays a skip: reject it, or set it again.")
                 if is_owner_span(updated) and (not existing or updated != original):  # one left as it is stays so
-                    # "A scene follows" was said about that end: a new end is a new answer.
-                    if existing and scene_follows(updated) and updated.end_ms != original.end_ms:
-                        updated = replace(updated, reason_code=REASON_OWNER_SPAN)
+                    # "A scene follows" was said about that end: a new end is a new answer. So is widening a skip set
+                    # over a chapter's story, which the owner spoke about only as far as it went.
+                    if existing and (scene_follows(updated) or chapter_says_story(updated)):
+                        updated = replace(
+                            updated,
+                            reason_code=owner_reason(
+                                scene_follows(updated) and updated.end_ms == original.end_ms,
+                                chapter_says_story(updated)
+                                and original.start_ms <= updated.start_ms
+                                and updated.end_ms <= original.end_ms,
+                            ),
+                        )
                     updated = replace(
                         updated,
                         locked=True,

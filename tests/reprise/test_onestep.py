@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_preview_generator.reprise import approvals, autosend, credits_rules, onestep
+from media_preview_generator.reprise import approvals, autosend, chapters, credits_rules, onestep
 from media_preview_generator.reprise.autosend import QueuedSender
 from media_preview_generator.reprise.localvision import HIGH
+from media_preview_generator.reprise.models import chapter_says_story
 from tests.reprise.test_approvals import analyse, client, lab, owner_spans  # noqa: F401 - fixtures
 from tests.reprise.test_autosend import DURATION, _marker_times, _plex
 
@@ -298,3 +299,71 @@ def test_a_change_a_restart_cut_off_while_writing_is_sent_again(client, lab, hel
 
     assert next_pass(lab, held) == 1
     assert times(lab) == [(5_000, 20_000)] and lab.publisher.unfinished_writes() == 0
+
+
+# What We Do in the Shadows S6E7: "Credits" with the first names, then "Post-Credits Scene" to the end of the file, which
+# holds the scene (30 s) and then the rest of the names. The owner's skip runs from the end of the scene, 23:31.7, to the
+# end of the file, 24:22.7.
+SHADOWS_DURATION = 1_462_700
+SHADOWS_SKIP = (1_411_700, SHADOWS_DURATION)
+SHADOWS_CHAPTERS = [("Credits", 1_373_700, 1_381_700), ("Post-Credits Scene", 1_381_700, SHADOWS_DURATION)]
+
+
+def test_the_owners_exact_credits_over_a_chapters_story_are_refused_only_until_they_say_so():
+    refused = credits_rules.problems([SHADOWS_SKIP], SHADOWS_DURATION, SHADOWS_CHAPTERS, owner_confirmed=True)
+
+    assert [p.code for p in refused] == [credits_rules.OVER_STORY]
+    assert credits_rules.skips_story(*SHADOWS_SKIP, SHADOWS_DURATION, SHADOWS_CHAPTERS)
+    assert (
+        credits_rules.problems(
+            [SHADOWS_SKIP], SHADOWS_DURATION, SHADOWS_CHAPTERS, owner_confirmed=True, chapter_says_story=True
+        )
+        == []
+    )
+    # Reprise's own sends keep the rule as it was
+    assert credits_rules.automatic_problem("credits", *SHADOWS_SKIP, SHADOWS_DURATION, SHADOWS_CHAPTERS)
+
+
+# The same shape on the fixture's 100 s files: the story chapter runs to the end and the skip starts inside it.
+LAB_CHAPTERS = [("Credits", 60_000, 68_000), ("Post-Credits Scene", 68_000, DURATION)]
+
+
+@pytest.fixture
+def shadows(monkeypatch):
+    monkeypatch.setattr(chapters, "read", lambda ffprobe, path: LAB_CHAPTERS)
+
+
+def test_credits_over_a_chapters_story_are_sent_once_you_say_so_and_stay_that_wide(client, lab, held, shadows):
+    ep = lab.episode(1)
+
+    refused = post(client, ep, "credits", start_ms=80_000, end_ms=DURATION)
+
+    assert refused.status_code == 422
+    assert (refused.get_json()["error"], refused.get_json()["ask"]) == ("chapter_story", "chapter_says_story")
+    assert times(lab, "credits") == [] and lab.store.get_result(ep.vid) is None
+
+    accepted = post(client, ep, "credits", start_ms=80_000, end_ms=DURATION, chapter_says_story=True)
+
+    assert accepted.get_json()["state"] == "in_plex", accepted.get_json()
+    sent = times(lab, "credits")
+    assert sent != []
+    # Plex loses the marker: the same approval is sent again, past the same checks, also by Reprise itself
+    with_marker_gone(lab)
+    status, detail = approvals._send_one(lab.service, ep.vid)
+    assert status == "sent", detail
+    assert times(lab, "credits") == sent
+    with pytest.raises(approvals.ReviewRefused, match="not made any wider"):
+        approvals.add_correction(lab.service, ep.vid, "credits", 70_000, DURATION)
+    assert not lab.store.add_correction(ep.vid, "credits", 70_000, DURATION, (80_000, DURATION), "x", "y", 1.0)
+
+
+def test_undo_of_a_later_time_brings_back_the_skip_over_a_chapters_story_with_your_word(client, lab, held, shadows):
+    ep = lab.episode(1)
+    post(client, ep, "credits", start_ms=80_000, end_ms=DURATION, chapter_says_story=True)
+    newer = post(client, ep, "credits", start_ms=90_000, end_ms=DURATION, chapter_says_story=True)
+
+    back = take_back(client, newer)
+
+    assert back.get_json()["state"] == "in_plex", back.get_json()
+    (span,) = owner_spans(lab, ep)
+    assert (span.start_ms, chapter_says_story(span)) == (80_000, True)
