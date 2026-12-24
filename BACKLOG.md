@@ -127,6 +127,22 @@ Nothing.
    With three of them and a server at three to five times its capacity, Home and Activity answer in 0.2 to 1.5 s
    instead of 0.05 to 0.1 (measured 2026-12-24). A process of their own for the comparisons would end that; shorter
    turns between the threads (`sys.setswitchinterval`) gained nothing in a model.
+29. **A replaced file keeps the old file's skips until it is analysed.** Plex keeps an episode's skips when its file
+   changes. On 2026-12-24 twelve files were replaced: three episodes then showed a skip in the wrong place (two offered
+   "Skip credits" 21 minutes into the story) and a fourth one that lay past its end. When a new file of another length is
+   registered, take out the skips that are older than it (`made for an earlier file` is already known) instead of
+   waiting for the answer.
+30. **New files wait behind long lists.** An analysis keeps its start-up place (`job_gate.STARTUP_SLOTS`, 3) for its
+   whole list. On 2026-12-24 two lists of 39 and 55 episodes and a backfill held all three, and new-file jobs from
+   2026-11-23 were still waiting. Give the place back between two episodes when something of a higher priority waits.
+31. **"Remove this skip" fails on a file nobody has analysed.** `approvals._decide_removal` needs a saved result and
+   answers 404 ("Reprise couldn't find that"); setting a skip there works. A file that was just replaced is that case.
+32. **Wrong, doubled and cut-off files.** Nothing looks for them. Four quick checks found about 190 episodes in 15 shows on
+   2026-12-24: the size a file states about itself against its real size (5,058 files in 257 s); the same lines spoken in two
+   episodes of a show (subtitle files next to the videos, 4,775 episodes in under 2 minutes); the title in the download's
+   name against the titles of the other episodes; and the lines against the episode descriptions, for whole runs that are
+   shifted. Show them under Check with both pictures side by side. The scripts and the list are in the owner's workspace
+   (`/data/home/tmp/reprise/files-check/`).
 
 ## Owner decisions pending
 
