@@ -229,6 +229,8 @@ export interface Settings {
   gpu: boolean;
   alerts: boolean;
   phone: { enabled: boolean; quiet_from: string; quiet_until: string };
+  /** Minutes the server's clock is ahead of UTC. */
+  utc_offset: number;
 }
 export interface Hours {
   start: string;

@@ -116,11 +116,11 @@
       <div class="close"><b>Skips to the end</b><button class="btn" type="button" onclick={side.sceneFollows}>A scene follows</button></div>
     {:else}
       <div class="pair">
-        <Shot {id} at={seen.at} sheets={sheets(i)} label={seen.black ? (i ? 'Black, then you see' : 'You see, then black') : 'You see'} />
-        <Shot {id} at={i ? last : at} sheets={sheets(i)} label="Skipped" dim />
+        <Shot {id} at={seen.at} sheets={sheets(i)} blank={side.blank[i]} label={seen.black ? (i ? 'Black, then you see' : 'You see, then black') : 'You see'} />
+        <Shot {id} at={i ? last : at} sheets={sheets(i)} blank={side.blank[i]} label="Skipped" dim />
       </div>
-      {#if i === 0}<Film bind:at={side.start} min={0} max={side.end - 1000} sheets={sheets(0)} name={name(0)} side="start" />
-      {:else}<Film bind:at={side.end} min={side.start + 1000} max={duration} sheets={sheets(1)} name={name(1)} side="end" />{/if}
+      {#if i === 0}<Film bind:at={side.start} min={0} max={side.end - 1000} sheets={sheets(0)} blank={side.blank[0]} name={name(0)} side="start" />
+      {:else}<Film bind:at={side.end} min={side.start + 1000} max={duration} sheets={sheets(1)} blank={side.blank[1]} name={name(1)} side="end" />{/if}
     {/if}
   </section>
 {/snippet}

@@ -1,5 +1,6 @@
 """Tests for media_preview_generator.web.scheduler."""
 
+import logging
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime, tzinfo
@@ -2379,3 +2380,14 @@ class TestQuietHoursRecomputeDrainsPending:
         sm, mock_drain = self._run(in_window=True, currently_paused=False)
         assert sm.processing_paused is True, "window start sets the pause"
         mock_drain.assert_not_called()
+
+
+def test_the_apps_own_rounds_do_not_fill_the_log():
+    from media_preview_generator.web.scheduler import _is_news
+
+    def still_busy(job):
+        text = 'Execution of job "%s" skipped: maximum number of running instances reached (%d)'
+        return logging.LogRecord("apscheduler.scheduler", logging.WARNING, "", 0, text, (job, 1), None)
+
+    assert not _is_news(still_busy("run_reprise_autopilot (trigger: interval[0:01:00]) (id: __reprise_autopilot)"))
+    assert _is_news(still_busy("execute_scheduled_job (trigger: cron[hour='2']) (id: 5d1c)"))

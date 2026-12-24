@@ -4,13 +4,24 @@ import type { Edge, Skip } from './types';
 /** How long one picture stays when the file has not said so yet. */
 export const FRAME = 1000 / 23.976;
 
+/** A server with its hands full may answer later: it is asked three times. */
+async function patiently<T>(ask: () => Promise<T>): Promise<T> {
+  for (let left = 2; ; left--)
+    try {
+      return await ask();
+    } catch (error) {
+      if (!left) throw error;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+}
+
 const known = new Map<string, Promise<Edge>>();
 /** The pictures around one moment, asked once and ready to paint: every one close by, or with `wide` a rough row. */
 export function edge(id: string, at: number, wide = false): Promise<Edge> {
   const key = `${id}?at=${Math.max(0, Math.round(at))}${wide ? '&wide=1' : ''}`;
   let found = known.get(key);
   if (!found) {
-    found = get<Edge>(`/api/app/edge/${key}`).then(async (e) => {
+    found = patiently(() => get<Edge>(`/api/app/edge/${key}`)).then(async (e) => {
       const image = new Image();
       image.src = e.url;
       await image.decode().catch(() => undefined);

@@ -894,3 +894,20 @@ def test_real_devices_match_the_cpu_frame_for_frame_on_the_reference_clips(monke
     for accel, _allowed in detected:
         verdict = acceleration.verify(accel, ffmpeg)
         assert verdict.families == ALL, f"{accel.label}: {verdict.detail}"
+
+
+@pytest.mark.parametrize("device", [NVIDIA, INTEL], ids=["nvidia", "intel"])
+@pytest.mark.parametrize(
+    ("width", "wanted"), [(3840, 192), (1920, 640), (1920, 960), (1280, 960), (640, 640), (480, 640)]
+)
+def test_a_card_shrinks_a_picture_by_halves_and_never_below_what_the_page_shows(monkeypatch, device, width, wanted):
+    monkeypatch.setattr(acceleration, "plan", lambda ffmpeg: [device])
+    monkeypatch.setattr(acceleration, "eligible", lambda *a: True)
+    streams = json.dumps({"streams": [{"codec_type": "video", "width": width, "height": 1080}]})
+
+    (on, options, filters), cpu = acceleration.small_pictures("ffmpeg", streams, wanted)
+
+    left = width >> filters.count("iw/4")
+    assert left == width or left >= wanted
+    assert left < 2 * wanted
+    assert (on, options[-1], cpu) == (device, device.kind, (None, (), ""))

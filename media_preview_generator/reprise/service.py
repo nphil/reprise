@@ -6,6 +6,7 @@ import collections
 import hashlib
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import stat
@@ -22,7 +23,7 @@ from loguru import logger
 from ..gpu.ffmpeg_capabilities import ffmpeg_binary
 from ..servers.ownership import apply_path_mappings
 from ..shutdown import is_shutting_down
-from . import artwork, boundary, chapters, consensus, jump_preview, memory, patterns, recovery, reviewrules, scan_cache
+from . import artwork, chapters, consensus, jump_preview, memory, patterns, recovery, reviewrules, scan_cache
 from .admission import MAX_REFERENCES, admit_references, pair_provenance
 from .folders import plex_database_findings, sending_refusal
 from .identity import currency, media_version, one_look, realpath
@@ -482,7 +483,6 @@ class RepriseService:
         self._show_ids = {}
         self._resume_stop = threading.Event()
         self._frames = None  # the reader of stills and cuts for the approval screen, made on first use
-        self._boundary_cache = None
         self._pending_warmed = False
         self._warm_lock = threading.Lock()
         self._warm_queue = collections.deque(maxlen=256)
@@ -1146,7 +1146,9 @@ class RepriseService:
         if self._frames is None:
             from .frames import Frames
 
-            self._frames = Frames(ffmpeg_binary(), os.path.join(self.job_manager.config_dir, "reprise-frames"))
+            folder = self.job_manager.config_dir
+            shutil.rmtree(os.path.join(folder, "reprise-boundaries"), ignore_errors=True)  # videos no page shows now
+            self._frames = Frames(ffmpeg_binary(), os.path.join(folder, "reprise-frames"))
         return self._frames
 
     def open_stream(self, media_version_id):
@@ -1170,18 +1172,8 @@ class RepriseService:
             os.close(fd)
             raise
 
-    def boundary_video(self, media_version_id, start, window=boundary.WINDOW_MS):
-        file, version = self.open_stream(media_version_id)
-        with file:
-            with self._warm_lock:
-                if self._boundary_cache is None:
-                    directory = os.path.join(self.job_manager.config_dir, "reprise-boundaries")
-                    self._boundary_cache = boundary.BoundaryCache(directory)
-            return self._boundary_cache.open(file, version, start, ffmpeg_binary(), window)
-
     def warm_pending_reviews(self):
-        """Once per start: have the videos of every skip waiting for review made ahead of time, in the background and
-        within the same disk budget (the videos made before the start video changed are not used again and age out)."""
+        """Once per start: have the pictures of every skip waiting for review made ahead of time."""
         if self._pending_warmed:
             return
         self._pending_warmed = True
@@ -1189,7 +1181,7 @@ class RepriseService:
             self._warm_after_analysis(media_id)
 
     def _warm_after_analysis(self, media_id):
-        """Preview work is expendable, independent of a finished result, and serial across episodes."""
+        """Make the pictures his page will show of what an analysis asks him, one episode after the other."""
         with self._warm_lock:
             if media_id not in self._warm_queue:
                 self._warm_queue.append(media_id)
@@ -1199,6 +1191,7 @@ class RepriseService:
 
     def _warm_reviews(self):
         from .approvals import _decisions
+        from .frames import background
 
         while True:
             with self._warm_lock:
@@ -1207,34 +1200,21 @@ class RepriseService:
                     return
                 mid = self._warm_queue.popleft()
             try:
-                with boundary.background():
+                with background():
                     frames, version = self.picture_source(mid)
                     items = _decisions(mid, {}, self.store.get_result(mid), version.duration_ms)
-                    edges = dict.fromkeys((item[k], k == "start_ms") for item in items for k in ("start_ms", "end_ms"))
-                    for edge, is_start in edges:
-                        start = boundary.origin(edge)
-                        for part in ("picture", "strip", "video"):
+                    for at in dict.fromkeys(item[k] for item in items for k in ("start_ms", "end_ms")):
+                        for wide in (False, True):
                             while self._processing_paused() and not is_shutting_down():
                                 time.sleep(2)
                             if is_shutting_down():
                                 break
-                            if part == "picture":
-                                frames.still(version, edge, 480)
-                            elif part == "strip":
-                                count = min(6, (version.duration_ms - start + 1999) // 2000)
-                                frames.strip(version, start, 2000, count, 120)
-                            else:
-                                if is_start:  # the start's video begins at the start itself and lasts 12 s
-                                    self.boundary_video(
-                                        mid, boundary.start_origin(edge), boundary.START_WINDOW_MS
-                                    ).close()
-                                else:
-                                    self.boundary_video(mid, start).close()
+                            frames.edge(version, at, wide=wide)
             except FileNotFoundError as exc:
                 # Gone, replaced or outside the libraries since it was queued: nothing to warm, and not asked again.
-                logger.debug("Review previews skipped for {}: {}", mid, exc)
+                logger.debug("Pictures skipped for {}: {}", mid, exc)
             except Exception:
-                logger.exception("Could not warm the review previews for {}", mid)
+                logger.exception("Could not make the pictures of {} ahead of time", mid)
 
     def jump_preview(self, media_version_id, start_ms, end_ms):
         """Render the skip on demand, using the same authorized file handle as playback."""

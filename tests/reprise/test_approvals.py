@@ -908,24 +908,19 @@ def test_a_failed_backup_keeps_the_approval_queued_instead_of_losing_it(lab):
 
 
 class Pictures:
-    """Stands in for ffmpeg: the same three questions, answered from memory."""
+    """Stands in for ffmpeg: the same questions, answered from memory."""
 
     def __init__(self):
         self.asked = []
 
     def still(self, version, at_ms, width):
         self.asked.append(("still", at_ms, width))
+        if at_ms == 12_345:
+            raise OSError("Reprise could not read a picture from this episode.")
         return b"\xff\xd8still"
 
-    def strip(self, version, start_ms, step_ms, count, width):
-        self.asked.append(("strip", start_ms, step_ms, count, width))
-        return b"\xff\xd8strip"
-
-    def cuts(self, version, start_ms, end_ms):
-        self.asked.append(("cuts", start_ms, end_ms))
-        if end_ms == 12_345:
-            raise OSError("Reprise could not read the pictures around this time.")
-        return [start_ms + 500]
+    def edge(self, version, at_ms, *, wide=False):
+        self.asked.append(("edge", at_ms, wide))
 
 
 @pytest.fixture
@@ -1008,23 +1003,25 @@ def test_pictures_come_back_as_cacheable_jpegs_and_a_bad_ask_is_refused(client, 
     base = f"/api/reprise/media/{ep.vid}"
 
     still = client.get(f"{base}/frame?t_ms=6000&w=480")
-    strip = client.get(f"{base}/strip?start_ms=4000&step_ms=1000&count=8&w=160")
-    cuts = client.get(f"{base}/cuts?start_ms=5000&end_ms=9000")
 
     assert (still.status_code, still.mimetype, still.data) == (200, "image/jpeg", b"\xff\xd8still")
     assert still.headers["Cache-Control"] == "private, max-age=300"
-    assert (strip.status_code, strip.mimetype) == (200, "image/jpeg")
-    assert cuts.get_json() == {"cuts": [5500]}
-    assert cuts.headers["Cache-Control"] == "no-store"
-    assert lab.service._frames.asked == [
-        ("still", 6000, 480),
-        ("strip", 4000, 1000, 8, 160),
-        ("cuts", 5000, 9000),
-    ]
-    for bad in ("frame?t_ms=-1", "frame?t_ms=abc", "frame", "strip?start_ms=1&step_ms=0&count=1", "cuts?start_ms=9"):
+    assert lab.service._frames.asked == [("still", 6000, 480)]
+    for bad in ("frame?t_ms=-1", "frame?t_ms=abc", "frame"):
         assert client.get(f"{base}/{bad}").status_code == 400
     assert client.get("/api/reprise/media/nope/frame?t_ms=1").status_code == 404
-    assert client.get(f"{base}/cuts?start_ms=5000&end_ms=12345").status_code == 502
+    assert client.get(f"{base}/frame?t_ms=12345").status_code == 502
+
+
+def test_the_pictures_of_a_question_are_made_before_he_opens_it(lab):
+    ep = analyse(lab, lab.episode(1), ("intro", 6_000, 21_000, localvision.MEDIUM))
+    lab.service._frames = Pictures()
+    lab.service._warm_queue.append(ep.vid)
+
+    lab.service._warm_reviews()
+
+    asked = lab.service._frames.asked
+    assert asked == [("edge", at, wide) for at in (6000, 21000) for wide in (False, True)]
 
 
 # ── the list is shown at once and refreshed in place ──────────────────────────────────────────────────────────────

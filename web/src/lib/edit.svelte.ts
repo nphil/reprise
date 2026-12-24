@@ -100,6 +100,8 @@ export class Side {
   /** Around each end: every picture close by, and a rough row further out. */
   near = $state.raw<Two<Edge | null>>([null, null]);
   far = $state.raw<Two<Edge | null>>([null, null]);
+  /** The ends whose pictures did not come. */
+  blank = $state.raw<Two<boolean>>([false, false]);
   /** The skip he said to take although the file's chapters call part of it the story. */
   private story = '';
   /** What only he knows about the skip as it stands, by the name its answer is sent under. */
@@ -252,14 +254,19 @@ export class Side {
     const at = i ? this.#end : this.#start;
     const looked = this.looked!;
     looked[i] = at;
+    const here = () => this.looked === looked && looked[i] === at;
     const put = (which: 'near' | 'far') => (found: Edge) => {
-      if (this.looked !== looked || looked[i] !== at) return;
-      const both: Two<Edge | null> = [...this[which]];
-      both[i] = found;
-      this[which] = both;
+      if (here()) this[which] = i ? [this[which][0], found] : [found, this[which][1]];
     };
-    const none = () => undefined; // the sharp pictures still come, and every button works without the strip
-    void edge(this.edit.id, at).then(put('near'), none).then(() => edge(this.edit.id, at, true)).then(put('far'), none);
+    const blank = (it: boolean) => (this.blank = i ? [this.blank[0], it] : [it, this.blank[1]]);
+    blank(false);
+    void edge(this.edit.id, at).then(
+      (found) => {
+        put('near')(found);
+        void edge(this.edit.id, at, true).then(put('far'), () => undefined); // nothing is missed without these
+      },
+      () => here() && blank(true), // the sharp ones may still come, and every button works
+    );
   }
 
   /** One request at a time for this skip; what it says lands here, whatever is shown by then. */

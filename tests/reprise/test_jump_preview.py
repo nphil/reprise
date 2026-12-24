@@ -10,7 +10,7 @@ import pytest
 from flask import Flask
 
 from media_preview_generator.markers.store import MarkerStore
-from media_preview_generator.reprise import jump_preview
+from media_preview_generator.reprise import acceleration, jump_preview
 from media_preview_generator.reprise import service as reprise_service
 from media_preview_generator.reprise.identity import media_version
 from media_preview_generator.reprise.models import PlaybackIdentity
@@ -150,6 +150,16 @@ def test_preview_splices_the_two_windows_without_skipped_frames_or_audio(app, ma
     assert 1500 < max(abs(sample) for (sample,) in struct.iter_unpack("<h", pcm)) < 10000
 
 
+def test_a_graphics_card_that_fails_leaves_the_clip_to_the_processor(app, make_video, monkeypatch):
+    owner, register = app
+    path, streams, ffmpeg = make_video()
+    broken = acceleration.Accelerator("cuda", "cuda:0", "NVIDIA", "Test", ("-no_such_option", "1"))
+    monkeypatch.setattr(acceleration, "plan", lambda ffmpeg: [broken])
+    monkeypatch.setattr(acceleration, "eligible", lambda *a: True)
+    frames = _frames(ffmpeg, _clip(owner, register(path, streams), 2525, 3475))
+    assert list(dict.fromkeys(frames)) == [*range(5, 21), *range(28, 44)]
+
+
 @pytest.mark.parametrize(
     ("start", "end", "frames"),
     [(0, 3475, range(28, 44)), (2525, _DURATION, range(5, 21)), (2525, 10_000, range(5, 21))],
@@ -216,55 +226,12 @@ def test_busy_and_timed_out_encodes_fail_without_holding_a_slot(app, tmp_path, m
         jump_preview._SLOTS.release()
 
     def timeout(command, *, timeout, **_):
-        assert timeout == 15
+        assert timeout <= 40
         raise subprocess.TimeoutExpired(command, timeout)
 
     monkeypatch.setattr(jump_preview.subprocess, "run", timeout)
     for _ in range(3):
         assert owner.get(url).status_code == 404
-
-
-def test_seekable_boundary_reuses_bytes_and_rejects_replaced_media(app, make_video, monkeypatch):
-    from media_preview_generator.reprise.boundary import BoundaryCache
-
-    owner, register = app
-    path, streams, ffmpeg = make_video()
-    url = register(path, streams).replace("jump-preview", "boundary") + "?start_ms=4000"
-    assert owner.application.test_client().get(url).status_code == 401
-    clip = owner.get(url)
-    assert clip.status_code == 200
-    frames = _frames(ffmpeg, clip.data)
-    assert min(frames) >= 31 and max(frames) == 47  # starts at four seconds of the source, not its previous keyframe
-    pcm = _run(ffmpeg, "-v", "error", "-i", "pipe:0", "-vn", "-f", "s16le", "pipe:1", data=clip.data)
-    assert max(abs(sample) for (sample,) in struct.iter_unpack("<h", pcm)) > 1500  # default audio, not the silent track
-    monkeypatch.setattr(BoundaryCache, "_encode", lambda *a: pytest.fail("a seek must not re-encode the file"))
-    piece = owner.get(url, headers={"Range": "bytes=20-39"})
-    assert piece.status_code == 206 and piece.data == clip.data[20:40]
-    path.write_bytes(b"replacement")
-    assert owner.get(url).status_code == 404
-
-
-def test_boundary_budget_evicts_the_least_recently_reviewed(tmp_path):
-    import os
-
-    from media_preview_generator.reprise.boundary import BoundaryCache
-
-    cache = BoundaryCache(tmp_path, budget=12)
-    for i, stamp in enumerate((100, 103, 102)):
-        path = tmp_path / f"{i}.mp4"
-        path.write_bytes(b"123456")
-        os.utime(path, (stamp, stamp))
-    cache._prune()
-    assert {p.name for p in tmp_path.iterdir()} == {"1.mp4", "2.mp4"}
-
-
-def test_only_previews_made_ahead_of_time_run_at_low_priority():
-    from media_preview_generator.reprise import boundary
-
-    assert boundary.polite() == []  # a person is waiting for this one
-    with boundary.background():
-        assert boundary.polite()[1:] == ["-n", "19"]
-    assert boundary.polite() == []
 
 
 def test_one_look_remembers_a_file_only_inside_its_block(tmp_path):
@@ -281,55 +248,3 @@ def test_one_look_remembers_a_file_only_inside_its_block(tmp_path):
         path.unlink()
         assert identity.is_current(version)  # the same read never looks twice
     assert identity.currency(version) == "missing"  # the next read looks again
-
-
-def test_the_start_video_begins_at_the_start_and_lasts_past_eight_seconds_while_the_resume_video_is_unchanged():
-    from media_preview_generator.reprise import boundary
-
-    for edge in range(0, 3_600_000, 733):  # wherever the proposed start falls between two grid steps
-        begin = boundary.start_origin(edge)
-        assert begin <= edge < begin + boundary.GRID_MS
-        assert begin + boundary.START_WINDOW_MS >= edge + 8000  # at least 8 s of video after the start
-    assert boundary.origin(10_000) == 4000  # the resume video still opens 3 s ahead of its edge, on the grid
-
-
-def test_the_start_video_has_its_own_cache_entry_and_the_resume_video_keeps_its_old_one(tmp_path, monkeypatch):
-    import hashlib
-    import os
-    from types import SimpleNamespace
-
-    from media_preview_generator.reprise import boundary
-    from media_preview_generator.reprise.boundary import BoundaryCache
-
-    source = tmp_path / "episode.mkv"
-    source.write_bytes(b"x" * 10)
-    info = source.stat()
-    version = SimpleNamespace(
-        id="v1", size_bytes=info.st_size, mtime_ns=info.st_mtime_ns, duration_ms=60_000, stream_signature="{}"
-    )
-    lengths = []
-
-    def encode(file, start, version, output, ffmpeg, window=boundary.WINDOW_MS):
-        lengths.append((start, window))
-        output.write_bytes(b"clip")
-
-    monkeypatch.setattr(BoundaryCache, "_encode", staticmethod(encode))
-    cache = BoundaryCache(tmp_path / "clips")
-    with source.open("rb") as file:
-        cache.open(file, version, 8000, "ffmpeg").close()
-        cache.open(file, version, 8000, "ffmpeg", boundary.START_WINDOW_MS).close()
-        cache.open(file, version, 8000, "ffmpeg", boundary.START_WINDOW_MS).close()  # served from disk
-        with pytest.raises(ValueError):
-            cache.open(file, version, 8000, "ffmpeg", 11_000)
-    assert lengths == [(8000, 10_000), (8000, 12_000)]
-    old = hashlib.sha256(f"1:v1:{info.st_size}:{info.st_mtime_ns}:8000".encode()).hexdigest() + ".mp4"
-    assert old in os.listdir(tmp_path / "clips")  # the resume videos made before are still the ones used
-    assert len(os.listdir(tmp_path / "clips")) == 2
-
-
-def test_the_boundary_route_only_makes_the_lengths_the_review_uses(app, make_video):
-    owner, register = app
-    path, streams, ffmpeg = make_video()
-    url = register(path, streams).replace("jump-preview", "boundary") + "?start_ms=4000"
-    assert owner.get(url + "&length_ms=12000").status_code == 200
-    assert owner.get(url + "&length_ms=11000").status_code == 400

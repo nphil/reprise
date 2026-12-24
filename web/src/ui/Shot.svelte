@@ -2,10 +2,11 @@
   import { pictureAt } from '../lib/pictures';
   import type { Edge } from '../lib/types';
 
-  /** The picture at one moment: at once from the small ones, then the sharp one when it rests. */
-  let { id, at, sheets, label, dim = false }: { id: string; at: number; sheets: Edge[]; label: string; dim?: boolean } = $props();
+  /** The picture at one moment: at once from the small ones, then the sharp one when it rests. `blank`: the small ones did not come. */
+  let { id, at, sheets, blank, label, dim = false }: { id: string; at: number; sheets: Edge[]; blank: boolean; label: string; dim?: boolean } = $props();
   const rough = $derived(pictureAt(sheets, at));
   let sharp = $state({ at: -1, src: '' });
+  const clear = $derived(!!sharp.src && sharp.at === Math.max(0, Math.round(at)));
   let wide = $state(0);
   $effect(() => {
     const t = Math.max(0, Math.round(at));
@@ -21,9 +22,9 @@
 </script>
 
 <figure class={['shot', { dim }]}>
-  <div class="frame" role="img" aria-label={label} bind:clientWidth={wide}>
+  <div class={['frame', { wait: !rough && !clear && !blank }]} role="img" aria-label={label} bind:clientWidth={wide}>
     {#if rough}<i style="{rough.style};{rough.ratio >= 16 / 9 ? 'width:100%' : 'height:100%'}"></i>{/if}
-    {#if sharp.src && sharp.at === Math.max(0, Math.round(at))}<img src={sharp.src} alt="" />{/if}
+    {#if clear}<img src={sharp.src} alt="" />{:else if blank && !rough}<small>No picture</small>{/if}
   </div>
   <figcaption>{label}</figcaption>
 </figure>

@@ -18,7 +18,7 @@ export const SCREENS = [
   ['activity', '/activity?as=well'], ['activity-trouble', '/activity?as=trouble'], ['activity-empty', '/activity?as=empty'],
   ['settings', '/settings?as=well'], ['settings-skips', '/settings/skips'],
   ['settings-plex', '/settings/plex'], ['settings-folders', '/settings/plex?part=folders'], ['settings-sources', '/settings/plex?part=sources'], ['settings-addresses', '/settings/plex?part=sources', { then: tap('Show the addresses') }], ['settings-connect', '/settings/plex?as=unconnected'],
-  ['settings-times', '/settings/times?as=well'], ['settings-alerts', '/settings/alerts'],
+  ['settings-times', '/settings/times?as=well'], ['settings-times-clock', '/settings/times?as=trouble'], ['settings-alerts', '/settings/alerts'],
   ['settings-previews', '/settings/previews?as=more'], ['settings-previews-more', '/settings/previews?as=more', { then: tap('More') }], ['settings-previews-off', '/settings/previews?as=well'],
   ['settings-loudness', '/settings/loudness?as=more'], ['settings-loudness-off', '/settings/loudness?as=well'],
   ['settings-scans', '/settings/scans?as=more'], ['settings-scan', '/settings/scans?as=more', { then: `document.querySelector('.go').click()` }], ['settings-scan-more', '/settings/scans?as=more', { then: `document.querySelector('.go').click(); setTimeout(() => { ${tap('More')} }, 300)`, wait: 900 }], ['settings-scans-none', '/settings/scans?as=well'],

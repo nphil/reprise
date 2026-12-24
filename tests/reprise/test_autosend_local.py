@@ -500,6 +500,15 @@ def test_the_history_lists_what_reprise_sent_newest_first_with_what_its_undo_nee
     assert isinstance(entry["sent_at"], int | float) and len(entry["span_ids"]) == 1
 
 
+def test_the_history_reads_what_a_send_wrote_only_once(lab, monkeypatch):
+    credits_episode(lab, 1)
+    lab.local.sweep(T0)
+    first = approvals.recent_automatic(lab.service)
+    monkeypatch.setattr(approvals, "_what_was_sent", None)
+
+    assert approvals.recent_automatic(lab.service) == first != []
+
+
 def test_the_history_is_newest_first_and_honours_since_and_limit(lab):
     one, two = credits_episode(lab, 1), credits_episode(lab, 2)
     lab.local.sweep(T0)

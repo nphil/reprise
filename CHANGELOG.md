@@ -8,6 +8,10 @@
 - **Undo one change or a whole day** in Activity.
 - **Settings you can read.** A name, a value, and every option does what it says. What nobody could judge is gone from the screens; your saved values still count.
 - **Preview pictures, loudness, scheduled scans, helper machines, Emby and Jellyfin** each have one place in Settings and show in Activity while they run.
+- **4K episodes show their pictures in seconds, also on a busy server.** The graphics card reads them now and makes the **Play** clip too. Before, a busy server could take 40 seconds, or give up. Pictures on their way pulse; ones that do not come are asked for again, then say so.
+- **Activity opens at once**, instead of after a second or more.
+- **A wrong clock shows.** Where Reprise's clock is not yours (its container has no time zone), the quiet hours and the hours without questions say what time Reprise thinks it is.
+- **A log you can read.** Reprise's own rounds, every minute, no longer fill it.
 - **Fixed: a newly connected Plex started making preview pictures without being asked.**
 - **Fixed: a helper machine hid this machine's own number of files at once.**
 - **The talk check can now move a skip off the talk by itself.** Once you turn it on, a new or changed opening or credits skip with somebody of the episode talking under it starts later or ends earlier, then is sent as usual; Plex's own skips are moved too. It never makes a skip longer, leaves every skip that stands when you turn it on, and can be undone. Where nothing is left it sends nothing, and asks you once if Plex serves a skip there. Until you turn it on, nothing changes.

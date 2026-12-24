@@ -5,6 +5,7 @@ Uses APScheduler with SQLite storage for persistent scheduled jobs.
 
 import copy
 import json
+import logging
 import os
 import threading
 import uuid
@@ -1013,6 +1014,13 @@ def _start_scheduled_previews_job(
     return True
 
 
+def _is_news(record: logging.LogRecord) -> bool:
+    """Whether a line of APScheduler's belongs in the log: that one of the app's own every-minute jobs is still busy
+    with the last round does not, and it came hundreds of times a day."""
+    said = record.getMessage()
+    return not ("maximum number of running instances" in said and "(id: __" in said)
+
+
 class ScheduleManager:
     """Manages scheduled jobs using APScheduler.
 
@@ -1049,6 +1057,7 @@ class ScheduleManager:
         # Initialize scheduler with SQLite job store
         jobstores = {"default": SQLAlchemyJobStore(url=f"sqlite:///{self.db_path}")}
 
+        logging.getLogger("apscheduler.scheduler").addFilter(_is_news)
         self.scheduler = BackgroundScheduler(
             jobstores=jobstores,
             job_defaults={
@@ -1586,7 +1595,8 @@ class ScheduleManager:
 
     def _on_job_executed(self, event) -> None:
         """Handle successful job execution."""
-        logger.info("Scheduled job {} executed successfully", event.job_id)
+        level = "DEBUG" if event.job_id.startswith("__") else "INFO"  # the app's own, up to every minute, is no news
+        logger.log(level, "Scheduled job {} executed successfully", event.job_id)
 
     def _on_job_error(self, event) -> None:
         """Handle job execution error."""

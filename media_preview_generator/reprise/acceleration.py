@@ -22,6 +22,7 @@ FFmpeg's own checksum of what it wrote.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import subprocess
@@ -514,6 +515,47 @@ def eligible(
     with _lock:
         verdict = _verdicts.get((ffmpeg, accel.device))
     return verdict is not None and family in _families(accel, ffmpeg, verdict)
+
+
+# How a device halves a picture: each new sample is the mean of four, so nothing jags or flickers as it does when a
+# picture is shrunk many times over in one step.
+_HALVE = {
+    "cuda": "scale_cuda=w=trunc(iw/4)*2:h=trunc(ih/4)*2:interp_algo=bilinear",
+    "vaapi": "scale_vaapi=w=trunc(iw/4)*2:h=trunc(ih/4)*2",
+}
+
+
+def small_pictures(
+    ffmpeg: str, stream_signature: str, wanted: int
+) -> list[tuple[Accelerator | None, tuple[str, ...], str]]:
+    """The ways to read a file's pictures for a page that shows them ``wanted`` pixels wide, best first: ``(device,
+    input options, first filters)``. A GPU verified for the file's video decodes them and halves them while they stay
+    that wide, so the CPU neither decodes nor downloads whole pictures (a row of a 4K episode's: 2 seconds, not 40,
+    on the loaded server). The CPU, ``(None, (), "")``, always ends the list, for when there is no GPU or it fails."""
+    video: dict[str, Any] = next(
+        (
+            s
+            for s in json.loads(stream_signature).get("streams", ())
+            if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")
+        ),
+        {},
+    )
+    width = int(video.get("width") or 0)
+    shape = (
+        video.get("codec_name"),
+        video.get("profile"),
+        str(video.get("pix_fmt")),
+        width,
+        int(video.get("height") or 0),
+    )
+    ways: list[tuple[Accelerator | None, tuple[str, ...], str]] = [(None, (), "")]
+    device = next((accel for accel in plan(ffmpeg) if eligible(accel, ffmpeg, *shape)), None)
+    if device is not None:
+        halvings = (width // wanted).bit_length() - 1 if width >= wanted else 0
+        filters = [f"scale_{device.kind}=format=nv12", *[_HALVE[device.kind]] * halvings, "hwdownload", "format=nv12"]
+        options = (*device.args, "-hwaccel_output_format", device.kind)
+        ways.insert(0, (device, options, "".join(f"{f}," for f in filters)))
+    return ways
 
 
 def reduction_enabled() -> bool:

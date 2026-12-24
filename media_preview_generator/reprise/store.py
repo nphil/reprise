@@ -879,13 +879,14 @@ class RepriseStore:
         """The rows a ``json_group_array`` statement packed into its one answer, over the ids in ``ids``."""
         return json.loads(c.execute(sql, (json.dumps(ids),)).fetchone()[0])
 
-    def _media_and_bindings(self, c, ids):
-        """``({id: stored media version text}, {id: [(identity, server_id, metadata)] of its active bindings})``."""
+    def _media_and_bindings(self, c, ids, of_media="data"):
+        """``({id: stored media version text}, {id: [(identity, server_id, metadata)] of its active bindings})``;
+        ``of_media`` is the SQL of what is wanted instead of a version's whole text."""
         media = {
             version_id: data
             for version_id, data in self._packed(
                 c,
-                "SELECT json_group_array(json_array(id,data)) FROM reprise_media_versions "
+                f"SELECT json_group_array(json_array(id,{of_media})) FROM reprise_media_versions "  # noqa: S608
                 "WHERE id IN (SELECT value FROM json_each(?))",
                 ids,
             )
@@ -909,13 +910,14 @@ class RepriseStore:
         """``{version_id: (server_id, identity, metadata, duration_ms)}`` for the files a server still has."""
         ids = list(media_version_ids)
         with self.marker_store._reading(snapshot=True) as c:
-            media, bindings = self._media_and_bindings(c, ids)
+            # Only the length: a version's whole text is twenty kilobytes of tracks and pictures.
+            lengths, bindings = self._media_and_bindings(c, ids, "json_extract(data,'$.duration_ms')")
         found = {}
         for i in ids:
             remember(("bindings", i), bindings.get(i, []))
-            if i in media and i in bindings:
+            if i in lengths and i in bindings:
                 identity, server_id, metadata = bindings[i][0]
-                found[i] = (server_id, identity, metadata, json.loads(media[i])["duration_ms"])
+                found[i] = (server_id, identity, metadata, lengths[i])
         return found
 
     def has_media(self):

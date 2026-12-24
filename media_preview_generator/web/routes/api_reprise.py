@@ -1,14 +1,13 @@
 """Owner UI and separately authenticated playback-client endpoints."""
 
-import io
 import mimetypes
 import re
 from dataclasses import asdict, is_dataclass
 from functools import wraps
 
-from flask import Blueprint, Response, g, jsonify, request, send_file, stream_with_context
+from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
-from ...reprise import acceleration, approvals, boundary, onestep, queuewatch
+from ...reprise import acceleration, approvals, onestep, queuewatch
 from ...reprise import autopilot as automatic_work
 from ...reprise.api_auth import DEFAULT_SCOPES, SCOPES, bearer_secret, require_client
 from ...reprise.jump_preview import JumpPreviewBusy
@@ -645,32 +644,6 @@ def create_reprise_blueprint(service):
         file, version = service.open_stream(media_id)
         return _stream(file, version)
 
-    @bp.get("/api/reprise/media/<media_id>/boundary")
-    @owner
-    def media_boundary(media_id):
-        start = _query_int("start_ms", 0, 999_999_999)
-        window = _query_int("length_ms", 0, 999_999_999, boundary.WINDOW_MS)
-        if window not in boundary.WINDOWS:
-            raise ValueError("Choose a length the review uses.")
-        try:
-            file = service.boundary_video(media_id, start, window)
-        except JumpPreviewBusy:
-            return jsonify(error="Other previews are being prepared. Try again shortly."), 503
-        except OSError:
-            return jsonify(error="Short video unavailable. Check the pictures or try again."), 404
-        try:
-            size = file.seek(0, io.SEEK_END)
-            file.seek(0)
-            response = send_file(file, mimetype="video/mp4", conditional=False)
-            response.content_length = size
-            response.make_conditional(request.environ, accept_ranges=True, complete_length=size)
-            response.headers["Cache-Control"] = "private, max-age=300"
-            response.vary.update(("Cookie", "Authorization", "X-Auth-Token"))
-            return response
-        except BaseException:
-            file.close()
-            raise
-
     @bp.get("/api/reprise/media/<media_id>/jump-preview")
     @owner
     def media_jump_preview(media_id):
@@ -686,7 +659,7 @@ def create_reprise_blueprint(service):
         except JumpPreviewBusy:
             return jsonify(error="Reprise is making other previews. Try again shortly."), 503
         except OSError:
-            return jsonify(error="The jump preview isn't available for this skip."), 404
+            return jsonify(error="This clip could not be made. Try again."), 404
         return Response(data, mimetype="video/mp4")
 
     @bp.get("/api/reprise/media/<media_id>/frame")
@@ -699,37 +672,6 @@ def create_reprise_blueprint(service):
             return _picture(frames.still(version, at_ms, _query_int("w", 1, 4096, 480)))
         except OSError as exc:
             return jsonify(error=str(exc)), 502
-
-    @bp.get("/api/reprise/media/<media_id>/strip")
-    @owner
-    def media_strip(media_id):
-        """A row of ``count`` stills ``step_ms`` apart from ``start_ms`` as one picture (the thumbnail strip)."""
-        frames, version = service.picture_source(media_id)
-        start_ms = _query_int("start_ms", 0, max(version.duration_ms or 0, 1))
-        try:
-            return _picture(
-                frames.strip(
-                    version,
-                    start_ms,
-                    _query_int("step_ms", 1, 600000),
-                    _query_int("count", 1, 200),
-                    _query_int("w", 1, 4096, 160),
-                )
-            )
-        except OSError as exc:
-            return jsonify(error=str(exc)), 502
-
-    @bp.get("/api/reprise/media/<media_id>/cuts")
-    @owner
-    def media_cuts(media_id):
-        """Where the picture jumps to a different shot between ``start_ms`` and ``end_ms`` (milliseconds, ascending)."""
-        frames, version = service.picture_source(media_id)
-        top = max(version.duration_ms or 0, 1)
-        try:
-            cuts = frames.cuts(version, _query_int("start_ms", 0, top), _query_int("end_ms", 1, top))
-        except OSError as exc:
-            return jsonify(error=str(exc)), 502
-        return jsonify({"cuts": cuts})
 
     @bp.post("/api/reprise/media/<media_id>/preview")
     @owner

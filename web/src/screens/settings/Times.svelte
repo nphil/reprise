@@ -4,6 +4,7 @@
   import type { Hours, Put, Quiet, Settings } from '../../lib/types';
   import { inTurn, remote, wished } from '../../lib/use.svelte';
   import Choice from '../../ui/Choice.svelte';
+  import Clock from '../../ui/Clock.svelte';
   import Icon from '../../ui/Icon.svelte';
   import Switch from '../../ui/Switch.svelte';
   import Week from '../../ui/Week.svelte';
@@ -39,6 +40,7 @@
       </div>
     {/each}
     <button class="btn" type="button" onclick={() => set({ windows: [...q.windows, { start: '09:00', end: '12:00', days: ['sat', 'sun'] }] })}><Icon name="plus" />More hours</button>
+    <Clock offset={s.utc_offset} />
   {/if}
 {/if}
 {#if hours.failed || quiet.error}<p class="bad" role="alert"><Icon name="triangle-alert" />{hours.failed || quiet.error?.text}</p>{/if}

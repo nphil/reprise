@@ -2,19 +2,22 @@
 
 import json
 import math
-import shutil
 import subprocess
 import tempfile
 import threading
 from fractions import Fraction
 
+from loguru import logger
+
+from . import acceleration
+
 _CONTEXT_MS = 2000
-_TIMEOUT_S = 15
+_TIMEOUT_S = 40
 _MAX_BYTES = 4 * 1024 * 1024
 _SLOTS = threading.BoundedSemaphore(2)
-_NICE = shutil.which("nice")
 # Use only self-contained video demuxers, not playlists or other inputs that open a second path.
 _CONTAINERS = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,asf,flv,ogg"
+_WIDTH = 640
 _SCALE = (
     "scale=w='max(2,trunc(min(640,360*dar)/2)*2)':h='max(2,trunc(min(360,640/dar)/2)*2)',"
     "setsar=1,pad=640:360:(ow-iw)/2:(oh-ih)/2,format=yuv420p"
@@ -52,7 +55,14 @@ def encode(file, version, start_ms, end_ms, ffmpeg):
         raise JumpPreviewBusy
     try:
         with tempfile.TemporaryFile() as output:
-            _render(file.fileno(), output.fileno(), windows, video["index"], selected, ffmpeg)
+            for device, *way in acceleration.small_pictures(ffmpeg, version.stream_signature, _WIDTH):
+                try:
+                    _render(file.fileno(), output.fileno(), windows, video["index"], selected, ffmpeg, *way)
+                    break
+                except OSError as exc:
+                    if device is None:
+                        raise
+                    logger.warning("A clip could not be made on {} ({}); the CPU makes it", device.label, exc)
             data = output.read(_MAX_BYTES + 1)
         if not 0 < len(data) < _MAX_BYTES:
             raise OSError("Jump preview output is empty or too large")
@@ -61,9 +71,8 @@ def encode(file, version, start_ms, end_ms, ffmpeg):
         _SLOTS.release()
 
 
-def _render(source_fd, output_fd, windows, video, audio, ffmpeg):
+def _render(source_fd, output_fd, windows, video, audio, ffmpeg, options=(), small=""):
     command = [
-        *([_NICE, "-n", "10"] if _NICE else []),
         ffmpeg,
         "-nostdin",
         "-v",
@@ -76,8 +85,9 @@ def _render(source_fd, output_fd, windows, video, audio, ffmpeg):
         length_ms = stop - start
         length = f"{length_ms / 1000:.3f}"
         command += [
+            *options,
             "-threads",
-            "1",
+            "1" if options else "4",
             "-ss",
             f"{start / 1000:.3f}",
             "-t",
@@ -92,7 +102,7 @@ def _render(source_fd, output_fd, windows, video, audio, ffmpeg):
         # Discard out-of-window source frames before resampling, then cap each side again: a frame's display
         # time can straddle the right edge, which would push the next segment late and cut off its last frame.
         filters.append(
-            f"[{i}:{video}]trim=start=0:end={length},fps=24:start_time=0:round=down:eof_action=pass,"
+            f"[{i}:{video}]{small}trim=start=0:end={length},fps=24:start_time=0:round=down:eof_action=pass,"
             f"trim=end={length},{_SCALE}[v{i}]"
         )
         inputs.append(f"[v{i}]")
@@ -144,10 +154,10 @@ def _render(source_fd, output_fd, windows, video, audio, ffmpeg):
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=_TIMEOUT_S,
+            stderr=subprocess.PIPE,
+            timeout=_TIMEOUT_S / 2 if options else _TIMEOUT_S,
             pass_fds=(source_fd, output_fd),
             check=True,
         )
     except subprocess.SubprocessError as exc:
-        raise OSError("Reprise could not make a jump preview") from exc
+        raise OSError((exc.stderr or b"").decode(errors="replace")[-200:] or type(exc).__name__) from exc

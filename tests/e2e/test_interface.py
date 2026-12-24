@@ -167,6 +167,22 @@ def test_every_choice_stays_as_it_was_picked(app, path):
     assert groups
 
 
+def test_hours_on_another_clock_than_his_say_so(app):
+    said, switch = (
+        app.page.get_by_text("Reprise's clock says"),
+        app.page.get_by_role("switch", name="Rest at set times"),
+    )
+    app.open("/settings/times")
+    switch.click()
+    expect(switch).to_have_attribute("aria-checked", "true")
+    _settled(app)
+    expect(said).to_have_count(0)
+    browser = app.page.context.new_cdp_session(app.page)
+    browser.send("Emulation.setTimezoneOverride", {"timezoneId": "Pacific/Kiritimati"})  # no test machine is there
+    app.open("/settings/times")
+    expect(said).to_be_visible()
+
+
 def test_a_choice_that_is_refused_says_why_and_stays_as_it_was(app):
     app.open("/settings/skips")
     app.page.get_by_role("radio", name="When I say so").click()
@@ -488,6 +504,18 @@ def test_each_skip_is_saved_on_its_own_while_the_other_is_under_way(shows):
     held[0].continue_()
     _saved(page)
     assert _stored(store, first) == {"intro": ADDED_INTRO, "credits": (DURATION - 90_000, DURATION - 30_000, True)}
+
+
+def test_pictures_that_do_not_come_are_asked_for_again_then_said_to_be_missing(shows):
+    app, (_, second, _), store = shows
+    page, asked = app.page, []
+    page.on("request", lambda r: asked.append(r.url) if "/api/app/edge/" in r.url else None)
+    app.open(f"/skip/{second}?kind=intro")  # the file here is no video, so ffmpeg reads nothing from it
+    expect(page.get_by_text("No picture")).to_have_count(4, timeout=15_000)
+    assert len(asked) == 6
+    _start(page).press("ArrowRight")
+    _key(page, "Save").click()
+    _saved(page)
 
 
 def test_undo_shows_the_skip_plex_has_of_its_own_again(shows):

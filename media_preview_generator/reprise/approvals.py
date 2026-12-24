@@ -2084,30 +2084,23 @@ def recent_automatic(service, *, since=None, limit=50, exclude=()):
     holds change ids to leave out."""
     if service.publisher is None:
         return []
-    sql = (
-        "SELECT id,media_version_id,updated_at,json_extract(payload,'$.projection') AS projection,"
-        "json_extract(payload,'$.canonical') AS canonical FROM reprise_publication_changes "
-        "WHERE state='applied' AND actor=?"
-    )
+    sql = "SELECT id,media_version_id,updated_at FROM reprise_publication_changes WHERE state='applied' AND actor=?"
     args = [AUTO_ACTOR]
     if since is not None:
         sql += " AND updated_at>=?"
         args.append(since)
+    # What a send wrote never changes, and its record is a hundred kilobytes: each is read once.
+    known = service.__dict__.setdefault("_automatic_sends", {})
     with service.store.marker_store._reading() as conn:
         rows = conn.execute(sql + " ORDER BY updated_at DESC,rowid DESC LIMIT ?", (*args, limit)).fetchall()
+        rows = [row for row in rows if row["id"] not in exclude]
+        for row in rows:
+            if row["id"] not in known:
+                known[row["id"]] = _what_was_sent(conn, row["id"], row["media_version_id"])
     found = []
     for row in rows:
-        if row["id"] in exclude:
-            continue
         version_id = row["media_version_id"]
-        kinds = {kind for kind, _start, _end in json.loads(row["projection"] or "[]")}
-        entry = next((e for e in json.loads(row["canonical"] or "[]") if e["version"]["id"] == version_id), None)
-        spans = [
-            r["id"]
-            for r in (entry["result"]["ranges"] if entry else ())
-            if r["origin"] == "owner" and r["action"] == "skip" and r["review_status"] == "approved"
-            if r["kind"] in kinds
-        ]
+        kinds, spans = known[row["id"]]
         bindings = service._bindings(version_id)
         meta = bindings[0][2] if bindings else {}
         found.append(
@@ -2125,6 +2118,24 @@ def recent_automatic(service, *, since=None, limit=50, exclude=()):
             }
         )
     return found
+
+
+def _what_was_sent(conn, change_id, version_id):
+    """``(kinds, ids of the exact skips of Reprise's own among them)`` of one automatic send."""
+    row = conn.execute(
+        "SELECT json_extract(payload,'$.projection') AS projection,json_extract(payload,'$.canonical') AS canonical "
+        "FROM reprise_publication_changes WHERE id=?",
+        (change_id,),
+    ).fetchone()
+    kinds = {kind for kind, _start, _end in json.loads(row["projection"] or "[]")}
+    entry = next((e for e in json.loads(row["canonical"] or "[]") if e["version"]["id"] == version_id), None)
+    spans = [
+        r["id"]
+        for r in (entry["result"]["ranges"] if entry else ())
+        if r["origin"] == "owner" and r["action"] == "skip" and r["review_status"] == "approved"
+        if r["kind"] in kinds
+    ]
+    return kinds, spans
 
 
 def recent_removals(service, *, days=30, limit=50, exclude=()):

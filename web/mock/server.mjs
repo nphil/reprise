@@ -63,7 +63,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
   const undos = new Map();
   const left = new Map();
   const noPlex = () => as === 'unconnected' || as === 'jellyfin';
-  const settings = { send: 'auto', whole: true, online: true, introdb_key: false, vision: { enabled: true, base_url: 'http://192.168.1.20:8080/v1', model: 'small-vision' }, plex: { id: 'pretend', name: 'Living room', url: 'http://192.168.1.10:32400', verify_ssl: true, libraries: [{ id: '1', name: 'Shows', on: true }, { id: '2', name: 'Films', on: true }, { id: '3', name: 'Home videos', on: false }], folders: [{ plex: '/tv', here: '/media/tv' }, { plex: '/movies', here: '/media/movies' }] }, watching: 'transcodes', gpu: true, alerts: true, phone: { enabled: true, quiet_from: '22:00', quiet_until: '08:00' } };
+  const settings = { send: 'auto', whole: true, online: true, introdb_key: false, vision: { enabled: true, base_url: 'http://192.168.1.20:8080/v1', model: 'small-vision' }, plex: { id: 'pretend', name: 'Living room', url: 'http://192.168.1.10:32400', verify_ssl: true, libraries: [{ id: '1', name: 'Shows', on: true }, { id: '2', name: 'Films', on: true }, { id: '3', name: 'Home videos', on: false }], folders: [{ plex: '/tv', here: '/media/tv' }, { plex: '/movies', here: '/media/movies' }] }, watching: 'transcodes', gpu: true, alerts: true, phone: { enabled: true, quiet_from: '22:00', quiet_until: '08:00' }, utc_offset: -new Date().getTimezoneOffset() };
   const rows = (...names) => names.map((name, i) => ({ id: String(i + 1), name, on: true }));
   /** The five things beside skips: nothing on, or with `?as=more` some of everything. */
   const beside = (all) => ({
@@ -142,7 +142,7 @@ export function start({ port = 0, address = '127.0.0.1' } = {}) {
     },
     '/api/app/activity': () => ({ now: paused ? { held: 'you', until: null, episode: null, share: null, waiting: 212, besides } : as === 'empty' ? { held: null, until: null, episode: null, share: null, waiting: 0, besides } : { held: null, until: null, episode: at('copper-valley', 1, 2), share: 0.42, waiting: 212, besides }, problems, done: as === 'empty' ? [] : done }),
     '/api/app/extras': shown,
-    '/api/app/settings': () => ({ ...settings, plex: noPlex() ? null : { ...settings.plex, folders: standing(settings.plex.folders) } }),
+    '/api/app/settings': () => ({ ...settings, utc_offset: settings.utc_offset + (as === 'trouble' ? 300 : 0), plex: noPlex() ? null : { ...settings.plex, folders: standing(settings.plex.folders) } }),
     '/api/app/settings/expert': () => ({ ...expert, abilities, jobs: ['Whole library', 'New files', 'Harbour Lights'].map((name, i) => ({ id: `j${i}`, name, status: i === 1 ? 'failed' : 'completed', at: new Date(Date.now() - (i + 1) * 5400000).toISOString(), files: 12 * i, error: i === 1 ? 'Plex did not answer' : null })) }),
     '/api/quiet-hours': () => quiet,
     '/api/reprise/clients': () => keys,

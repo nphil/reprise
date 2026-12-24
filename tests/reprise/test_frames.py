@@ -1,6 +1,7 @@
-"""The pictures of the approval screen: stills, thumbnail strips and cut points, read by a real ffmpeg."""
+"""The pictures around the start and end of a skip, read by a real ffmpeg."""
 
 import io
+import json
 import os
 import subprocess
 from types import SimpleNamespace
@@ -8,8 +9,11 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from media_preview_generator.reprise import acceleration
 from media_preview_generator.reprise import frames as frames_module
 from media_preview_generator.reprise.frames import Frames
+
+VIDEO = {"codec_type": "video", "codec_name": "h264", "profile": "High", "pix_fmt": "yuv420p", "width": 320}
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +46,12 @@ def clip(tmp_path_factory):
     )
     stat = os.stat(path)
     return SimpleNamespace(
-        id="v1", size_bytes=stat.st_size, mtime_ns=stat.st_mtime_ns, canonical_path=str(path), duration_ms=6000
+        id="v1",
+        size_bytes=stat.st_size,
+        mtime_ns=stat.st_mtime_ns,
+        canonical_path=str(path),
+        duration_ms=6000,
+        stream_signature=json.dumps({"streams": [{**VIDEO, "height": 180}]}),
     )
 
 
@@ -66,13 +75,31 @@ def test_a_still_asked_past_the_end_is_the_last_picture(frames, clip):
     assert size_of(frames.still(clip, 99_000, 120))[0] == 120
 
 
-def test_a_strip_is_one_picture_with_a_tile_for_each_step(frames, clip):
-    width, height = size_of(frames.strip(clip, 0, 1000, 4, 120))
-    assert (width, height) == (480, 68)
+def test_every_picture_around_an_end_comes_with_its_time_and_where_the_scene_changes(frames, clip, monkeypatch):
+    found = frames.edge(clip, 3000)
+    assert len(found["times"]) == 60 and all(abs(t - i * 100) <= 1 for i, t in enumerate(found["times"]))
+    assert (found["cuts"], found["dark"], found["ratio"]) == ([3000], [], 1.7778)
+    assert size_of(frames.sheet(found["name"])) == (found["columns"] * 192, found["rows"] * 108)
+    monkeypatch.setattr(frames, "_run", lambda *a, **k: pytest.fail("the second read must come from the cache"))
+    assert frames.edge(clip, 3000) == found
 
 
-def test_a_strip_that_runs_past_the_end_keeps_its_width(frames, clip):
-    assert size_of(frames.strip(clip, 4000, 1000, 4, 120))[0] == 480
+def test_a_graphics_card_that_fails_leaves_the_pictures_to_the_processor(frames, clip, tmp_path, monkeypatch):
+    plain = Frames("ffmpeg", str(tmp_path / "plain"))
+    expected = plain.edge(clip, 3000), plain.still(clip, 1000, 160)
+    broken = acceleration.Accelerator("cuda", "cuda:0", "NVIDIA", "Test", ("-no_such_option", "1"))
+    monkeypatch.setattr(acceleration, "plan", lambda ffmpeg: [broken])
+    monkeypatch.setattr(acceleration, "eligible", lambda *a: True)
+    assert (frames.edge(clip, 3000), frames.still(clip, 1000, 160)) == expected
+
+
+def test_only_pictures_made_ahead_of_time_run_at_low_priority(frames, clip, monkeypatch):
+    ran, run = [], subprocess.run
+    monkeypatch.setattr(frames_module.subprocess, "run", lambda command, **k: ran.append(command) or run(command, **k))
+    frames.still(clip, 1000, 160)
+    with frames_module.background():
+        frames.still(clip, 2000, 160)
+    assert [command[1:3] == ["-n", "19"] for command in ran] == [False, True]
 
 
 def test_the_hard_cut_between_two_scenes_is_found_and_remembered(frames, clip, monkeypatch):
@@ -87,8 +114,6 @@ def test_the_hard_cut_between_two_scenes_is_found_and_remembered(frames, clip, m
     "ask",
     [
         lambda f, v: f.still(v, 0, 100),  # not one of the sizes
-        lambda f, v: f.strip(v, 0, 1000, 25, 120),  # too many pictures
-        lambda f, v: f.strip(v, 0, 100, 4, 120),  # too close together
         lambda f, v: f.cuts(SimpleNamespace(**{**vars(v), "duration_ms": 100_000}), 0, 31_000),  # too long a stretch
         lambda f, v: f.cuts(v, 3000, 3000),
     ],

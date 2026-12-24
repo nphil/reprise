@@ -1,46 +1,63 @@
-"""Still pictures and cut points around one time of an episode, for the approval screen.
+"""The pictures around the start and the end of a skip, for the page where the owner moves them.
 
-A browser cannot always play a file (a codec it lacks), but ffmpeg can always read pictures from it. The review screen
-shows a strip of pictures around the start or the end of a skip and lets the owner move that edge, so this module
-makes the strip, single pictures of any moment, and finds the cuts (a hard change of scene) an edge can snap to.
+A browser cannot always play a file (a codec it lacks), but ffmpeg can always read pictures from it: every one around a
+moment on one sheet, with the cuts (a hard change of scene) an edge can snap to, and single sharp ones.
 
-Files are read by ffmpeg, a couple at a time, and every picture is kept in a small cache folder that
-never grows past :data:`KEEP` files. A read that fails (a file that moved, a codec ffmpeg lacks) raises ``OSError`` with
-a plain sentence; nothing is invented in its place.
+Files are read by ffmpeg, a couple at a time, on the graphics card where it can, and every picture is kept in a small
+cache folder that never grows past :data:`KEEP` files. A read that fails (a file that moved, a codec ffmpeg lacks)
+raises ``OSError`` with a plain sentence; nothing is invented in its place.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 from collections import OrderedDict
 
-from .boundary import polite
+from loguru import logger
+
+from . import acceleration
 
 WIDTHS = (120, 160, 240, 320, 480, 640, 960)  # picture widths that can be asked for
 KEEP = 4000  # pictures kept on disk; the oldest go first
 BYTE_BUDGET = 128 * 1024 * 1024
-MAX_STRIP = 24  # most pictures in one strip
-MIN_STEP_MS = 250
-MAX_STEP_MS = 10000
 SCENE = 0.3  # how different two pictures must be (0 to 1) to count as a cut
 MAX_CUT_WINDOW_MS = 30000
 EDGE_MS = 4000  # every picture this far either side of one end of a skip
 WIDE_MS = 32000  # and a rough one now and then this far
+_SMALL = 192  # how wide a picture on the sheet is
 _COLUMNS = 12
 _MOST = 240  # pictures on one sheet
 _DARK = 26  # mean brightness (16 is black in video) below which a picture shows nothing
 _PRUNE_EVERY = 32  # include existing entries on the first write after a restart
 _CUT_MEMORY = 256  # cut lists kept in memory
+_NICE = shutil.which("nice")
+_thread = threading.local()
+
+
+@contextlib.contextmanager
+def background():
+    """Pictures made ahead of time yield to everything else; the ones a person is waiting for do not."""
+    _thread.background = True
+    try:
+        yield
+    finally:
+        _thread.background = False
+
+
+def _ahead():
+    return getattr(_thread, "background", False)
 
 
 class Frames:
-    """Makes and remembers the pictures of the approval screen. One instance serves the whole app."""
+    """Makes and remembers the pictures. One instance serves the whole app."""
 
     def __init__(self, ffmpeg, directory, *, slots=3, keep=KEEP):
         self.ffmpeg, self.directory, self.keep = ffmpeg, directory, keep
@@ -51,18 +68,37 @@ class Frames:
 
     # -- running ffmpeg -----------------------------------------------------------------------------------------
 
-    def _run(self, args, timeout, verbosity="error"):
-        command = [*polite(), self.ffmpeg, "-nostdin", "-v", verbosity, "-filter_threads", "1", "-threads", "1", *args]
+    def _run(self, args, timeout, verbosity="error", threads=1):
+        nice = [_NICE, "-n", "19"] if _NICE and _ahead() else []
+        command = [*nice, self.ffmpeg, "-nostdin", "-v", verbosity, "-filter_threads", "1", "-threads", str(threads)]
+        command += args
         if not self._slots.acquire(timeout=25):
             raise OSError("Pictures are taking too long. Try again shortly.")
         try:
             return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
-            raise OSError("Reading the picture took too long.") from exc
-        except (OSError, subprocess.SubprocessError) as exc:
+            raise TimeoutError("Reading the picture took too long.") from exc
+        except OSError as exc:
             raise OSError("Reprise could not run ffmpeg to read this episode.") from exc
         finally:
             self._slots.release()
+
+    def _read_small(self, version, width, seek, output, timeout, verbosity="error"):
+        """What ffmpeg says of ``output(first filters)`` over the file from ``seek`` on: on the graphics card where it
+        decodes the file, else on the processor (several cores while somebody waits)."""
+        for device, options, small in acceleration.small_pictures(self.ffmpeg, version.stream_signature, width):
+            args = [*options, *seek, "-i", version.canonical_path, "-an", "-sn", "-dn", *output(small)]
+            if device is None:
+                break
+            try:
+                done = self._run(args, 30, verbosity)
+                if done.returncode == 0:
+                    return done
+                reason = done.stderr.decode(errors="replace")[-200:]
+            except TimeoutError:
+                reason = "it took too long"
+            logger.warning("Pictures could not be read on {} ({}); the CPU reads them", device.label, reason)
+        return self._run(args, timeout, verbosity, 1 if _ahead() else 4)
 
     # -- the cache ----------------------------------------------------------------------------------------------
 
@@ -139,75 +175,19 @@ class Frames:
         cached = self._read(path)
         if cached:
             return cached
+        jpeg = ["-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-"]
         for seek in (at_ms, max(0, at_ms - 1500)):  # the last picture of a file cannot be reached by seeking to its end
-            done = self._run(
-                [
-                    "-ss",
-                    f"{seek / 1000:.3f}",
-                    "-i",
-                    version.canonical_path,
-                    "-an",
-                    "-sn",
-                    "-dn",
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    f"scale={width}:-2",
-                    "-f",
-                    "image2pipe",
-                    "-c:v",
-                    "mjpeg",
-                    "-q:v",
-                    "4",
-                    "-",
-                ],
+            done = self._read_small(
+                version,
+                width,
+                ["-ss", f"{seek / 1000:.3f}"],
+                lambda small: ["-frames:v", "1", "-vf", f"{small}scale={width}:-2", *jpeg],
                 60,
             )
             if done.stdout:
                 self._write(path, done.stdout)
                 return done.stdout
         raise OSError("Reprise could not read a picture from this episode.")
-
-    def strip(self, version, start_ms, step_ms, count, width):
-        """``count`` pictures, one every ``step_ms`` from ``start_ms``, side by side in one JPEG (one read of the
-        file instead of one per picture). Picture ``i`` shows ``start_ms + i * step_ms``."""
-        self._check_width(width)
-        if not MIN_STEP_MS <= step_ms <= MAX_STEP_MS or not 1 <= count <= MAX_STRIP:
-            raise ValueError("Unsupported strip")
-        start_ms = min(max(0, int(start_ms)), max(0, version.duration_ms - 1))
-        path = self._path(version, "strip", start_ms, step_ms, count, width)
-        cached = self._read(path)
-        if cached:
-            return cached
-        done = self._run(
-            [
-                "-ss",
-                f"{start_ms / 1000:.3f}",
-                "-t",
-                f"{(count * step_ms) / 1000:.3f}",
-                "-i",
-                version.canonical_path,
-                "-an",
-                "-sn",
-                "-dn",
-                "-vf",
-                f"fps=1000/{step_ms},scale={width}:-2,tile={count}x1",
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-c:v",
-                "mjpeg",
-                "-q:v",
-                "5",
-                "-",
-            ],
-            120,
-        )
-        if not done.stdout:
-            raise OSError("Reprise could not read the pictures around this time.")
-        self._write(path, done.stdout)
-        return done.stdout
 
     # -- the pictures around one end of a skip --------------------------------------------------------------------
 
@@ -225,7 +205,9 @@ class Frames:
         reach = WIDE_MS if wide else EDGE_MS
         start = max(0, at_ms - reach)
         for limit in ("", "fps=25,"):  # 50 or 60 pictures a second do not fit on the sheet: then every second one
-            done = self._run(
+            done = self._read_small(
+                version,
+                _SMALL,
                 [
                     *(["-skip_frame", "nokey"] if wide else []),
                     "-ss",
@@ -233,13 +215,11 @@ class Frames:
                     "-t",
                     f"{(at_ms + reach - start) / 1000:.3f}",
                     "-copyts",
-                    "-i",
-                    version.canonical_path,
-                    "-an",
-                    "-sn",
-                    "-dn",
+                ],
+                lambda small, limit=limit: [
                     "-filter_complex",
-                    f"[0:v:0]{limit}scale=192:-2,format=yuv420p,split[a][b];[a]showinfo@all,tile={_COLUMNS}x{_MOST // _COLUMNS}[out];"
+                    f"[0:v:0]{limit}{small}scale={_SMALL}:-2,format=yuv420p,split[a][b];"
+                    f"[a]showinfo@all,tile={_COLUMNS}x{_MOST // _COLUMNS}[out];"
                     f"[b]select='gt(scene,{SCENE})',showinfo@cut,nullsink",
                     "-map",
                     "[out]",

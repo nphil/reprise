@@ -5,7 +5,7 @@
   import Icon from './Icon.svelte';
 
   /** The film under a fixed line: pull it, or step by picture or by change of scene. */
-  let { at = $bindable(), min, max, sheets, name, side }: { at: number; min: number; max: number; sheets: Edge[]; name: string; side: 'start' | 'end' } = $props();
+  let { at = $bindable(), min, max, sheets, blank, name, side }: { at: number; min: number; max: number; sheets: Edge[]; blank: boolean; name: string; side: 'start' | 'end' } = $props();
   const TILE = 1500; // ms per picture
   let wide = $state(360);
   let high = $state(56);
@@ -50,7 +50,7 @@
   }
 </script>
 
-<div class={["film", { held }]} bind:clientWidth={wide} bind:clientHeight={high} role="slider" tabindex="0" aria-label={name} aria-valuemin={Math.round(min)} aria-valuemax={Math.round(max)} aria-valuenow={Math.round(at)} aria-valuetext={clock(at, true)} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onkeydown={key}>
+<div class={["film", { held, wait: !sheets.length && !blank }]} bind:clientWidth={wide} bind:clientHeight={high} role="slider" tabindex="0" aria-label={name} aria-valuemin={Math.round(min)} aria-valuemax={Math.round(max)} aria-valuenow={Math.round(at)} aria-valuetext={clock(at, true)} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onkeydown={key}>
   <div class="reel" style:transform="translate3d({wide / 2 - (at - origin) * PX}px,0,0)">
     {#each marks.slice(0, -1) as t, i (t)}
       {const till = $derived(marks[i + 1]!)}

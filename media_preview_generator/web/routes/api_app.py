@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import asdict
+from datetime import datetime
 
 import requests
 from flask import Blueprint, Response, jsonify, request
@@ -450,7 +451,12 @@ def create_app_blueprint(service):
     def edge(version_id):
         """The small pictures and changes of scene around one end of a skip (``wide``: rough, but further)."""
         frames, version = service.picture_source(version_id)
-        found = frames.edge(version, _query_int("at", 0, max(version.duration_ms, 1)), wide="wide" in request.args)
+        at = _query_int("at", 0, max(version.duration_ms, 1))
+        try:
+            found = frames.edge(version, at, wide="wide" in request.args)
+        except OSError as error:
+            logger.warning("No pictures around {} ms of {}: {}", at, version_id, error)
+            return refuse(str(error), 503)
         return jsonify({"url": f"/api/app/sheet/{found.pop('name')}", **found})
 
     @bp.get("/sheet/<name>")
@@ -509,6 +515,8 @@ def create_app_blueprint(service):
             "gpu": bool(acceleration.status().get("enabled")),
             "alerts": automatic["alerts"],
             "phone": phone,
+            # The hours he sets are read on this clock; the page says so where it is not his own.
+            "utc_offset": round(datetime.now().astimezone().utcoffset().total_seconds() / 60),
         }
 
     @bp.get("/settings")
