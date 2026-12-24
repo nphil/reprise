@@ -102,16 +102,19 @@ Nothing.
     0.5 to 5 s after the first name. A chapter can be late too: Futurama S2E2's starts 5.15 s after the first name, so the
     replay counts that send as wrong (limit 5 s). Moving a start back to the first name needs the last cut before the
     names and must never pass the last spoken line.
-22. **Talk under a skip, what is left.** `talk_inside` finds it and holds automatic sends (`DESIGN.md`). Left:
+22. **Talk under a skip, what is left.** `talk_inside` finds it and holds automatic sends where a line crosses the start
+    (`DESIGN.md`, with the measured figures by reason). Left:
     - **Move the edges:** after the last line when the talk is at the start of the skip, before the first when it is at
       the end, then the next picture cut within 1 s; no skip when less than 10 s is left or talk runs all through
-      (openings are held, never removed). The record already writes down the new span (`talk.shortened`).
-    - **False alarms:** 15.9 % of clean credits skips are flagged, the goal is 2 %. Try confirmed stretches by sound as
-      proof of lyrics, then a larger model on a night run (01:00 to 06:00), never one that pushes out the house's
-      evening models.
-    - **Missed:** 4 of 89 (Bob's Burgers 8x14, Corporate 1x9, Futurama 5x11, JUJUTSU KAISEN 2x17).
-    - **Ask once per show** where a show has no confirmed skips; today each such episode waits on its own.
-    - A button to stop the hold on the **To approve** page (the ability can only be kept off over the API).
+      (openings are held, never removed). The record already writes down the new span (`talk.shortened`). Use only
+      the certain findings (`talk.CERTAIN`) until more reasons earn it.
+    - **Make more talk certain:** today only 5 of 89 credits scenes are held, the rest are only written down. A reason
+      may join `talk.CERTAIN` at 2 % false alarms or fewer on clean credits and on openings. Try confirmed stretches by
+      sound as proof of lyrics, then a larger model on a night run (01:00 to 06:00), never one that pushes out the
+      house's evening models. One rule looked at but not adopted, because it was picked after trying many on the same
+      data: none of at least 10 confirmed skips talks there and the model agrees (13 of 89 held, 17 of 870 clean);
+      check it on new judgments first.
+    - **Missed altogether:** 6 of 89.
 23. **Stop before the joke.** Where the talk stands in the last seconds (a line at the end of the drawings in Bob's
     Burgers), the best skip runs from the first name to just before it (`scene_follows`). Learn that from the answers of
     this kind instead of proposing "no skip".

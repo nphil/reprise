@@ -214,17 +214,18 @@ def _announced_ms(lines: Sequence[Line]) -> float:
     return min((x.start_ms for x in lines if _NEXT_TIME_ON.search(x.text) or _NEXT.search(x.text)), default=math.inf)
 
 
-def habit(line: Line, start_ms: int, duration_ms: int, answered: Sequence[Answered]) -> bool | None:
+def habit(line: Line, start_ms: int, duration_ms: int, answered: Sequence[Answered]) -> tuple[bool | None, int]:
     """What the owner's confirmed skips say about ``line``: True when it is the show's habit (so no story), False when
-    they are silent where it stands (so it is), None when too few of them reach that place or they differ.
+    they are silent where it stands (so it is), None when too few of them reach that place or they differ. With it,
+    how many of them reach that place.
 
     The same words in ``HABIT_MIN`` confirmed skips are the show's tag. Else the place counts, from the skip's start and
     from the file's end. Talk another episode announced ("next time on") is not counted: it says nothing about talk
     that comes without the announcement, such as a last scene after the story."""
     words = said(line)
     if len(words) >= THEME_CHARS and sum(any(said(x) == words for x in o.lines) for o in answered) >= HABIT_MIN:
-        return True
-    shares = []
+        return True, len(answered)
+    shares, reached = [], 0
     for place in (
         lambda other: other.start_ms + line.start_ms - start_ms,
         lambda other: other.duration_ms - duration_ms + line.start_ms,
@@ -240,11 +241,12 @@ def habit(line: Line, start_ms: int, duration_ms: int, answered: Sequence[Answer
                 for x in other.lines
             )
         shares.append(talking / len(covering))
+        reached = max(reached, len(covering))
     if not shares:
-        return None
+        return None, 0
     if max(shares) >= HABIT_SHARE:
-        return True
-    return False if max(shares) < SILENT_SHARE else None
+        return True, reached
+    return (False if max(shares) < SILENT_SHARE else None), reached
 
 
 def candidates(
@@ -310,6 +312,27 @@ SCHEMA = {
 # ``(question, schema) -> the model's JSON object, or None``
 Ask = Callable[[str, dict], "dict | None"]
 
+# Why a line counts as talk of the episode.
+CROSSES = "crosses the start"
+RUNS_OVER = "runs over the end"  # of an opening that pictures, sound or the season confirm
+SILENT = "the season's confirmed skips are silent there"
+MODEL = "the model says it is talk"
+# The reasons sure enough to hold a send back on. Measured on skips the owner judged, only a line that crosses the start
+# stays under 2 false alarms in 100 on clean credits and on openings; the others are written down only (DESIGN.md).
+CERTAIN = frozenset({CROSSES})
+
+
+class Talk(NamedTuple):
+    """A line of talk under a skip: what says so, and for ``SILENT`` how many confirmed skips reach its place."""
+
+    line: Line
+    why: str
+    reached: int = 0
+
+    @property
+    def certain(self) -> bool:
+        return self.why in CERTAIN
+
 
 def _blocks(lines: Sequence[Line]) -> list[list[Line]]:
     out: list[list[Line]] = []
@@ -330,24 +353,28 @@ def story(
     *,
     answered: Sequence[Answered] = (),
     **rules,
-) -> list[Line] | None:
-    """The lines of talk that belong to the episode inside the skip, in time order; empty when there are none, None when
-    only the model could tell and it gave no answer. ``rules`` are ``candidates``' keywords."""
-    found: list[Line] = []
+) -> list[Talk] | None:
+    """The lines of talk that belong to the episode inside the skip, each with what says so, in time order; empty when
+    there are none, None when only the model could tell and it gave no answer. ``rules`` are ``candidates``' keywords."""
+    found: list[Talk] = []
     open_lines: list[Line] = []
     for line in candidates(lines, start_ms, end_ms, duration_ms, **rules):
-        certain = _crosses(line, start_ms) or rules.get("edges_only")
-        usual = None if certain else habit(line, start_ms, duration_ms, answered)
-        if certain or usual is False:
-            found.append(line)
-        elif usual is None:
-            open_lines.append(line)
+        if _crosses(line, start_ms):
+            found.append(Talk(line, CROSSES))
+        elif rules.get("edges_only"):
+            found.append(Talk(line, RUNS_OVER))
+        else:
+            usual, reached = habit(line, start_ms, duration_ms, answered)
+            if usual is False:
+                found.append(Talk(line, SILENT, reached))
+            elif usual is None:
+                open_lines.append(line)
     for block in _blocks(open_lines):
         answer = ask(QUESTION.format("\n".join(line.text[:160] for line in block)), SCHEMA)
         if not answer or answer.get("answer") not in ("talking", "song"):
             return sorted(found) or None
         if answer["answer"] == "talking":
-            found += block
+            found += [Talk(line, MODEL) for line in block]
     return sorted(found)
 
 

@@ -1,13 +1,14 @@
 """Does somebody talk under a skip of this episode? The library side of ``talk``: the subtitle lines of the file, what
 the season says about them (the owner's confirmed skips, the lines other episodes share, a confirmed opening), and the
-local model for what stays open. It writes down what it finds (ability ``talk_inside``, which only watches) and holds
-an automatic send whose skip has talk under it, so the owner is asked instead."""
+local model for what stays open. It writes down what it finds (ability ``talk_inside``, which moves nothing) and holds
+an automatic send whose skip somebody certainly talks under (``talk.CERTAIN``), so the owner is asked instead."""
 
 from __future__ import annotations
 
 import json
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from itertools import islice
 from typing import NamedTuple
 
 from loguru import logger
@@ -22,7 +23,7 @@ THEME_READ = 6  # and this many other episodes for the lines they share
 SAME_MS = 2000  # spans this close are the same opening
 READS_KEPT = 300
 CATALOGUE_KEPT_S = 600
-PER_PASS = 3  # episodes looked at in one pass of the watch
+PER_PASS = 6  # skips looked at in one pass of the watch
 RETRY_S = 3600  # the model did not answer: try the episode again later
 SHOWN_CHARS = 60
 
@@ -52,13 +53,15 @@ class TalkUnder:
         self._clock, self._ffmpeg, self._read_lines = clock, ffmpeg, read
         self._ask = ask or self._ask_model
         self._reads: OrderedDict[tuple[str, int, int], list | None] = OrderedDict()
-        self._later: dict[str, float] = {}
+        self._later: dict[tuple[str, str], float] = {}  # skips to try again, and when
         self._answers: tuple[object, dict] | None = None  # the confirmed skips by (show, kind), with their stamp
         self._shows: tuple[float, dict] | None = None  # the library's episodes by show, with when they were listed
+        # the skips still to be judged, with the library's generation they were listed at
+        self._todo: tuple[int, dict[tuple[str, str], tuple[int, int]]] | None = None
 
     # ── one skip ────────────────────────────────────────────────────────────────────────────────────────────
 
-    def find(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> list[subtitlelines.Line] | None:
+    def find(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> list[talk.Talk] | None:
         """The lines of talk under the skip of ``kind`` from ``start_ms`` to ``end_ms``; empty when there are none or
         the file has no text subtitles to tell by; None when only the model could tell and it gave no answer."""
         media = self.service.store.get_media(version_id)
@@ -96,22 +99,30 @@ class TalkUnder:
             edges_only=edges_only,
         )
 
-    def look(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> list[subtitlelines.Line] | None:
-        """``find``, writing down talk that was found next to the skip that would leave it alone."""
+    def look(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> list[talk.Talk] | None:
+        """``find``, writing down talk that was found: the certain line when there is one, why it counts, and the skip
+        that would leave the talk alone (the certain talk alone when there is some)."""
         found = self.find(version_id, kind, start_ms, end_ms)
         if found:
-            new = talk.shortened(found, start_ms, end_ms)
-            line = found[0]
-            would = {
+            certain = [t for t in found if t.certain]
+            chosen = certain or found
+            first = chosen[0]
+            new = talk.shortened([t.line for t in chosen], start_ms, end_ms)
+            would: dict[str, object] = {
                 "span": [start_ms, end_ms],
                 "new": list(new) if new else None,
-                "line": [line.start_ms, line.end_ms, line.text[:SHOWN_CHARS]],
+                "line": [first.line.start_ms, first.line.end_ms, first.line.text[:SHOWN_CHARS]],
+                "why": first.why,
+                "certain": bool(certain),
             }
+            if first.why == talk.SILENT:
+                would["reached"] = first.reached
             self.record.record(TALK_INSIDE, version_id, kind, LOGIC, would, None, claim=True, acted=False)
         return found
 
     def hold(self, version_id: str, kind: str, start_ms: int, end_ms: int) -> str | None:
-        """Why this skip may not be sent without the owner, or None. A skip that cannot be judged is sent as before."""
+        """Why this skip may not be sent without the owner, or None. Only certain talk holds it; a skip that cannot be
+        judged is sent as before."""
         if self.record.state(TALK_INSIDE)["state"] == KEPT_OFF:
             return None
         try:
@@ -119,65 +130,56 @@ class TalkUnder:
         except Exception as exc:
             logger.warning("A skip could not be checked for talk: {}", type(exc).__name__)
             return None
-        if not found:
+        line = next((t.line for t in found or () if t.certain), None)
+        if line is None:
             return None
-        line = found[0]
         word = "opening" if kind == "intro" else kind
         at = f"{line.start_ms // 60000}:{line.start_ms // 1000 % 60:02d}"
         return (
-            f"Somebody talks under the {word} skip (at {at}: “{line.text[:SHOWN_CHARS]}”), so it needs your approval."
+            f"Somebody is still talking when the {word} skip starts (at {at}: “{line.text[:SHOWN_CHARS]}”), "
+            "so it needs your approval."
         )
 
     # ── the watch ───────────────────────────────────────────────────────────────────────────────────────────
 
     def watch(self, now: float) -> None:
-        """The next few episodes whose skips have not been judged: the proposed ones first, then Plex's own."""
-        store = self.service.store
+        """Judge the next few skips the owner has not answered. A skip is judged once; it is looked at again when its
+        span or the rules change, or when an answer about it was given and taken back. While nothing in the library
+        changes and nothing is left to do, a pass reads nothing."""
+        generation = self.service.store.skips_generation()
+        if self._todo is None or self._todo[0] != generation:
+            self._todo = (generation, self._unjudged())
+        todo = self._todo[1]
+        due = list(islice((key for key in todo if self._later.get(key, 0) <= now), PER_PASS))
+        if not due:
+            return
         done = self.state.get("talk_inside") or {}
-        analysed = set(store.analysed_ids())
-        looked = 0
-        for row in sorted(store.catalogue(), key=lambda row: row["version_id"] not in analysed):
-            version_id = row["version_id"]
-            if done.get(version_id) == LOGIC or self._later.get(version_id, 0) > now:
+        for key in due:
+            version_id, kind = key
+            self._later[key] = now + RETRY_S  # stands when this skip gets no answer or cannot be read
+            found = self.look(version_id, kind, *todo[key])
+            if found is None:
                 continue
-            spans = self._spans(version_id, row["metadata"], version_id in analysed)
-            if not spans:
-                continue
-            found = {kind: self.look(version_id, kind, *span) for kind, span in spans.items()}
-            if None in found.values():
-                self._later[version_id] = now + RETRY_S
-            else:
-                done[version_id] = LOGIC
-                keep = {(version_id, kind) for kind, lines in found.items() if lines}
-                self.record.drop_unacted(TALK_INSIDE, {version_id}, keep)
-            looked += 1
-            if looked >= PER_PASS:
-                break
-        if looked:
+            del self._later[key]
+            done[f"{version_id}:{kind}"] = [LOGIC, *todo.pop(key)]
+            if not found:
+                self.record.drop_unacted(TALK_INSIDE, {version_id}, {(version_id, k) for k in KINDS if k != kind})
             self.state.put("talk_inside", done)
 
-    def _spans(self, version_id: str, meta: dict, analysed: bool) -> dict[str, tuple[int, int]]:
-        """The skips of an episode the owner has not answered: what Reprise proposes, else Plex's own marker."""
-        store = self.service.store
-        with store.marker_store._reading() as conn:
-            answered = truthcases.truth_of(conn, version_id)
-            marks = truthcases.plex_before_any_write(conn, version_id, meta)
-        removed = store.no_skip([version_id]).get(version_id, ())
-        result = store.get_result(version_id) if analysed else None
-        spans = {}
-        for kind in KINDS:
-            if kind in answered or kind in removed:
-                continue
-            proposed = [
-                r
-                for r in (result.ranges if result else ())
-                if r.kind == kind and r.action == "skip" and r.review_status == "proposed"
-            ]
-            if proposed:
-                spans[kind] = (min(r.start_ms for r in proposed), max(r.end_ms for r in proposed))
-            elif mark := next((m for m in marks if m["kind"] == kind), None):
-                spans[kind] = (int(mark["start_ms"]), int(mark["end_ms"]))
-        return spans
+    def _unjudged(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """The unanswered skips not judged at their present span, in the order to judge them. What was judged and is no
+        longer unanswered is forgotten, so an answer taken back has it judged again."""
+        spans = self.service.store.unanswered_skips()
+        was = self.state.get("talk_inside") or {}
+        open_keys = {f"{version_id}:{kind}" for version_id, kind in spans}
+        done = {key: said for key, said in was.items() if key in open_keys}
+        if done != was:
+            self.state.put("talk_inside", done)
+        return {
+            (version_id, kind): span
+            for (version_id, kind), span in spans.items()
+            if done.get(f"{version_id}:{kind}") != [LOGIC, *span]
+        }
 
     # ── what the season says ────────────────────────────────────────────────────────────────────────────────
 
