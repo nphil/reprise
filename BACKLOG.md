@@ -92,12 +92,26 @@ Nothing.
     It needs the song's end as evidence, e.g. the preview card `preview_tail` saw, available before the other trial is
     judged.
 21. **Credits skips that start in the last scene.** On 2026-12-23 every credits skip in the library was checked on
-    frames and 957 were set right by hand; about 300 of those had started over the story, from a few seconds to
+    frames and about 1,000 were set right by hand; about 300 of those had started over the story, from a few seconds to
     6 minutes (Ancient Aliens S11E1). A new episode still gets Plex's guess. Reading only the key pictures finds them in
     about 3 s per episode on a busy server
     (`-skip_frame nokey`), against a minute or more for every picture. Make it a check: with a named Credits chapter
     later than the start, and story pictures between them, the credits start at the last cut before the names.
     `story_inside` is for files without such a chapter.
+    The other way round is harmless but not exact: of 176 starts left as Plex set them, none cut story, and most come
+    0.5 to 5 s after the first name. A chapter can be late too: Futurama S2E2's starts 5.15 s after the first name, so the
+    replay counts that send as wrong (limit 5 s). Moving a start back to the first name needs the last cut before the
+    names and must never pass the last spoken line.
+22. **Talk under a skip.** (In progress: branch `talk-inside`.) On 2026-12-23 the subtitle lines inside every skip in the
+    library were read. Of 4,233 credits skips about 220 had people of the episode talking under them (jokes in Bob's
+    Burgers, Corporate, Portlandia and Workaholics; whole last scenes in The Boys S2E8, two endings of The Legend of
+    Korra, Sherlock S4E1), and 3 of 3,406 openings lay in the middle of the story (Futurama S2E1 and S2E3, One-Punch Man
+    S1E12). No check had seen any of it. Two traps: `ffmpeg -ss` hands out the lines of a built-in track up to 9 s too
+    late unless `-copyts` is given, and a subtitle file can belong to another cut or episode, so a stretch confirmed by
+    the season's pictures or sound outranks it.
+23. **Stop before the joke.** Where the talk stands in the last seconds (a line at the end of the drawings in Bob's
+    Burgers), the best skip runs from the first name to just before it (`scene_follows`). Learn that from the answers of
+    this kind instead of proposing "no skip".
 
 26. **Remove the old Intro & Credits finder.** Nothing starts it by itself any more (`markers/job_runner._end_unasked`),
     but manual runs, its job kind, the schedule choice and the Check servers code are still there. Reprise still calls
