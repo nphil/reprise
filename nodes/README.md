@@ -12,7 +12,7 @@ There are two kinds:
 
 The Plex database node was called the Plex marker agent before 5.2.0. An existing install keeps working.
 
-Overview with screenshots: [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/).
+How to add one in the interface: [Helper machines](../docs/remote-nodes.md).
 
 ## Worker node
 
@@ -59,7 +59,7 @@ Settings:
 | `NODE_KEY` | Your own key instead of a generated one: 16 to 200 printable characters, no spaces. Make one with `openssl rand -hex 24`. |
 | `FILE__NODE_KEY` | The path of a file holding the key, such as a Docker secret. Any node setting works this way except `MODE`, `PUID`, `PGID` and `TZ`. |
 
-All node settings are in the [reference](https://mediapreviewgenerator.dev/reference/#nodes).
+All node settings are in [Helper machines](../docs/remote-nodes.md#settings-of-a-helper).
 
 ### Update a worker node
 

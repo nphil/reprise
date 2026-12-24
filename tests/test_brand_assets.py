@@ -8,19 +8,16 @@ import pytest
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SITE_IMG = REPO_ROOT / "docs" / "assets" / "img"
 APP_IMG = REPO_ROOT / "web" / "public" / "assets"
 
 
 @pytest.mark.parametrize(
     ("path", "size"),
     [
-        (SITE_IMG / "favicon-32.png", 32),
-        (SITE_IMG / "apple-touch-icon.png", 180),
         (APP_IMG / "favicon-32.png", 32),
         (APP_IMG / "icon-512.png", 512),
     ],
-    ids=["site-favicon-32", "apple-touch-180", "app-favicon-32", "app-icon-512"],
+    ids=["app-favicon-32", "app-icon-512"],
 )
 def test_rendered_pngs_have_their_declared_size(path: Path, size: int) -> None:
     with Image.open(path) as image:

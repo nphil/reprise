@@ -70,7 +70,7 @@ A leaked token in a committed cassette is a credentials disclosure.
 
 `test_servers_markers_vcr`, `test_servers_emby_markers_vcr` and a few `test_servers_jellyfin_vcr` classes
 (`TestJellyfinItemMissingContract`, `TestJellyfinTrickplayRegistrationContract`) are recorded against throwaway lab
-servers (see `docs/design/lab-servers.md`), not the Docker-Compose test stack. They need:
+servers, not the Docker-Compose test stack. They need:
 
 - the Media Preview Bridge plugins installed on the Emby and Jellyfin lab servers;
 - a synthetic "Synth Chapters (2021)" show (S01E01, S01E01 - Extended, S01E02) indexed on every server, with nothing

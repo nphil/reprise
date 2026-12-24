@@ -1,80 +1,74 @@
----
-title: Use another machine's GPU for Plex, Emby and Jellyfin previews
-heading: Use another machine's GPU, or reach Plex on another machine
-description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux or Windows for markers and loudness.
----
-> The screens named on this page are those of the interface before December 2026. Where things are now: [Reprise's README](https://github.com/nphil/reprise#readme). The settings file, the API and the facts below still hold.
+# Helper machines
 
+A helper machine is another computer that does work for Reprise. Reprise keeps the queue, the schedules and your server
+sign-ins. You do not need one when Reprise runs on the machine that has the graphics card and Plex. (The code and logs
+call a helper machine a *node*.)
 
-A **node** is another machine that helps the app. The app keeps the queue, the schedules, your server tokens and
-every write to your servers. A node runs the heavy step it is handed and sends the result back.
+| Kind | What it does | Where it runs |
+|---|---|---|
+| **Worker** | Lends a GPU or CPU for preview pictures, loudness and the inherited intro and credits jobs. | Any machine that can read your media. |
+| **Plex database** | Opens Plex's database for loudness, chapter pictures and the inherited intro and credits jobs. | The machine Plex runs on. |
 
-![The Nodes page with two nodes, both Ready: gpu-box, a Linux worker with an NVIDIA GPU, and plex-windows, a Plex database node on Windows](images/nodes.webp)
+Reprise's own **Send to Plex** does not go through a helper machine: it needs Plex's folder shared into Reprise
+([Turn on sending to Plex](../README.md#turn-on-sending-to-plex)).
 
-## Do you need one?
+## Add a worker
 
-You need a node if any of these is true:
+A worker is the Reprise image started with `MODE=node`. Use **the same image as your app**: a worker built from another
+commit says it needs an update and gets no work.
 
-- Your GPU is in a different machine from the app, or you have GPUs in more than one machine. Use a **worker node**.
-- Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails or loudness in it. Use a
-  **Plex database node**. Previews alone don't need one: they only need Plex's config folder mounted.
-- Plex is installed on Windows without Docker. Use a **Plex database node** for Windows. Docker Desktop can't open
-  Plex's database safely through a Windows folder mount.
-
-If the app runs on the same machine as the GPU and Plex, you don't need a node.
-
-## Two kinds of node
-
-- **Worker node:** lends its GPU or CPU for previews, Intro & Credits detection and loudness. Run it on any machine
-  that can read your media. It never gets a server token and writes nothing outside its own temp folder.
-- **Plex database node:** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
-  natively on Windows.
-
-One container on the Plex machine can be both.
-
-## Set up a worker node
-
-1. On the other machine, start the app's image, the **same tag** as the app, with `MODE=node`. Mount your media
-   read-only and pass the GPU the same way you pass it to the app:
+1. On the other machine, start it. Mount your media read-only:
 
    ```bash
-   docker run -d --name media-preview-node -p 9494:9494 \
+   docker run -d --name reprise-node -p 9494:9494 \
      -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
      --device /dev/dri:/dev/dri \
      -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-     stevezzau/media_preview_generator:latest
+     ghcr.io/nphil/reprise@sha256:<the digest your app runs>
    ```
 
-   For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead of `--device /dev/dri:/dev/dri`. The node
-   prints its key once in `docker logs`.
-2. In the app, open **Settings → Nodes → Add node**. Enter a name, its address (`http://gpu-box:9494`) and its key,
-   then click **Connect**.
-3. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
-   access** (it checks real files from each library), then click **Save**. You can change the mappings later on the
-   node's **Media** tab.
-4. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
-   name.
+   `--device /dev/dri:/dev/dri` is for Intel and AMD; leave it out on a machine without it. For NVIDIA use
+   `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead.
+2. Read its key with `docker logs reprise-node`. It is printed on first start and kept in `/config/node.json`, so keep
+   `/config` mounted.
+3. In Reprise, open Settings, **Helper machines**, **Add a machine**. Give the **Address**
+   (`http://<that machine>:9494`) and the **Key**, then **Connect**.
 
-Update every worker node to the same tag whenever you update the app. Until then it says **Update needed** and gets
-no work.
+Reprise fills in the folders both sides know and gives the machine one file at a time. Open the machine to change
+**Files at once**, switch it off, or set **Folders** under **More** when it sees your media at another path.
 
-## Set up a Plex database node
+## Add a Plex database helper
 
-- **Plex in Docker, or on Linux, unRAID or a NAS:** run the `ghcr.io/stevezau/plex-marker-agent` image beside Plex
-  with Plex's config folder mounted. The [compose file and settings](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-  name the current tag.
-- **Plex installed on Windows:** download `PlexDbNode-windows.zip` from the newest **Plex database node** release on
-  the [Releases page](https://github.com/stevezau/media_preview_generator/releases). Unzip it and, signed in as the
-  Windows user Plex runs as, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. If Plex runs as a service
-  or starts before anyone signs in, add `-AtStartup` (that user must be an administrator), plus `-AddFirewallRule`
-  when the app is on another machine. With the app in Docker Desktop on the same PC, the node's address is
-  `http://host.docker.internal:9494`. See the [Windows node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md).
+Run it beside Plex, with Plex's config folder mounted, then add it the same way. To have intro and credits jobs write
+through it, open it and switch on **Writes the skips to Plex**.
 
-Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex → Edit → Connection → Plex database**.
-A Plex marker agent from before nodes moves to the Nodes page on upgrade and keeps working.
+- Plex in Docker, or on Linux, Unraid or a NAS: see [nodes/plex-db](../nodes/plex-db/README.md).
+- Plex installed on Windows: see [nodes/windows](../nodes/windows/README.md).
 
-## More detail
+These do not have to match Reprise's build, only be new enough (version 1.2.0 for loudness). Reprise says when one
+needs an update. The published images and programs are the original project's.
 
-The [Remote nodes guide](guides.md#remote-nodes) covers every node state, updating and removing nodes, one node with
-both roles, and running a node behind a reverse proxy. Environment variables are in the
-[reference](reference.md#nodes).
+## Update a helper
+
+Update Reprise, then give each worker the same image: pull it, remove the container and run the same command again.
+`/config` stays, so the helper keeps its key. Update a Plex database helper when Reprise asks for it
+([nodes/plex-db](../nodes/plex-db/README.md), [nodes/windows](../nodes/windows/README.md)).
+
+## Settings of a helper
+
+| Variable | What it does |
+|---|---|
+| `MODE=node` | Starts the helper instead of the app. |
+| `NODE_NAME` | The name Reprise shows. Default: the hostname. |
+| `NODE_PORT` | The port it listens on inside the container (`9494`). Change `-p` to match. |
+| `NODE_HOST` | The address it listens on. Default: all. |
+| `NODE_KEY` | Your own key: 16 to 200 printable characters, no spaces. `openssl rand -hex 24` makes one. |
+| `NODE_ROLES` | What it offers: worker, Plex database or both. Set by the image. |
+| `NODE_TEMP_DIR` | Its scratch folder. |
+| `PLEX_CONFIG_DIR` | Plex database helper only: Plex's "Plex Media Server" folder. |
+| `FILE__<name>` | Reads a setting from a file, such as a Docker secret. Not for `MODE`, `PUID`, `PGID` or `TZ`. |
+
+## Remove one
+
+Open it, then **More**, **Remove this machine**. If Reprise writes to Plex through it, switch
+**Writes the skips to Plex** off first. Then stop its container.

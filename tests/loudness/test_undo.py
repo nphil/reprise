@@ -303,7 +303,7 @@ def test_the_documented_command_uses_the_interpreter_the_images_ship():
 
     import media_preview_generator.loudness.undo as undo_module
 
-    page = (Path(__file__).resolve().parents[2] / "docs" / "plex-loudness-normalization.md").read_text()
+    page = (Path(__file__).resolve().parents[2] / "docs" / "previews-and-loudness.md").read_text()
     commands = [line for line in page.splitlines() if "media_preview_generator.loudness.undo" in line]
     assert commands and all("python3 -m" in line for line in commands), commands
     assert "python3 -m media_preview_generator.loudness.undo" in (undo_module.__doc__ or "")

@@ -1,40 +1,12 @@
 # Documentation
 
-> **Reprise fork notice:** These preserved Media Preview Generator guides may describe automatic marker publication and installation instructions that do not apply to Reprise. Plex publication is off by default and requires separate review, preparation and apply steps. See the [current Reprise README](../README.md) and [playback API guide](reprise-api.md).
+Install and use Reprise from the [main README](../README.md).
 
-> Media Preview Generator | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
-
-Pick the right doc for what you're trying to do.
-
-## Choose Your Path
-
-| I want to... | Go to |
+| Page | What it has |
 |---|---|
-| **Install and run it** — Docker, Docker Compose, GPU setup, Unraid | [Getting Started](getting-started.md) |
-| **Fix a specific problem**: slow Plex previews, GPUs, Jellyfin trickplay, Emby, Sonarr/Radarr, HDR | [How-to](how-to.md) |
-| **Operate it day-to-day** — Web UI, webhooks, schedules, Plex direct, Recently Added | [Guides](guides.md) |
-| **Add Emby or Jellyfin (and/or multiple Plex servers)** — how to connect each server, sign-in tips, and what to expect when more than one server contains the same file | [Multi-server](multi-server.md) |
-| **Look up a setting or endpoint** — config keys, env vars, REST API, WebSocket events | [Reference](reference.md) |
-| **Troubleshoot something** — common errors and fixes | [Guides — Troubleshooting](guides.md#troubleshooting) |
-| **Read common questions** — "does it work with…", "how many workers…", HDR behavior | [FAQ](faq.md) |
-| **Contribute code** — dev setup, tests, style, PRs | [Contributing](https://github.com/stevezau/media_preview_generator/blob/dev/CONTRIBUTING.md) |
-| **Film and image credits** | [Credits](credits.md) |
-
-## Quick Links
-
-| Task | Go to |
-|---|---|
-| First run in Docker | [Getting Started — Quick Start](getting-started.md#quick-start-docker) |
-| GPU acceleration setup | [Getting Started — GPU Acceleration](getting-started.md#gpu-acceleration) |
-| Unraid configuration | [Getting Started — Unraid](getting-started.md#unraid) |
-| Radarr / Sonarr webhooks | [Guides — Webhook Integration](guides.md#webhook-integration) |
-| Plex direct webhook / Recently Added scanner | [Guides — Auto-trigger from Plex](guides.md#auto-trigger-from-plex-no-sonarrradarr) |
-| Configuration priority | [Reference — Configuration Priority](reference.md#configuration-priority) |
-| REST API endpoints | [Reference — REST API](reference.md#rest-api) |
-| Path mappings | [Reference — Path Mappings](reference.md#path-mappings) |
-| Connect Emby or Jellyfin | [Multi-Media-Server — Adding a server](multi-server.md#adding-a-server) |
-| Universal webhook URL | [Multi-Media-Server — Webhook configuration](multi-server.md#webhook-configuration-per-vendor) |
-
----
-
-[Back to Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+| [reprise-api.md](reprise-api.md) | Playback and review API. [reprise-openapi.yaml](reprise-openapi.yaml) is its machine-readable form for the client and main owner routes. |
+| [reference.md](reference.md) | Environment variables, container paths, webhooks and routes for scripts. |
+| [remote-nodes.md](remote-nodes.md) | Helper machines. |
+| [previews-and-loudness.md](previews-and-loudness.md) | Preview pictures, HDR, loudness and its undo, Emby and Jellyfin. |
+| [credits.md](credits.md) | Where Reprise comes from. |
+| [images/](images) | Pictures the README uses. |

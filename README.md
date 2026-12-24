@@ -177,7 +177,7 @@ You can skip the mapping by sharing the folder at the same path Plex uses. Here 
 
 Open `http://<your server's IP>:8080`. Three steps, each once:
 
-1. **Choose a name and a password** (at least 8 characters). That is the only account. Do this straight after the first start: until it exists, anyone who can open the page can create it. If you forget the password, see [I forgot my password](docs/faq.md#i-forgot-my-password).
+1. **Choose a name and a password** (at least 8 characters). That is the only account. Do this straight after the first start: until it exists, anyone who can open the page can create it. If you forget the password, see [I forgot my password](#sign-in-and-your-account).
 2. **Connect Plex.** Sign in with your Plex account and pick your server.
 3. **Pick the libraries.** Reprise reads your episode list and starts looking. Nothing is sent to Plex until you [turn on sending](#turn-on-sending-to-plex).
 
@@ -445,7 +445,7 @@ An earlier two-cold-build comparison of revision `ac40` found matching runtime c
 
 Plex publication is off by default. Preparation may be reviewed without enabling writes; applying or undoing a change requires explicit enablement and current, approved, compatible results for every playable version. Unsupported, missing or mismatched versions and unsafe end-of-file ranges are refused rather than guessed. Before a Plex write, Reprise records intent separately; after interruption it compares the recorded before and after states and marks any other state uncertain rather than replaying blindly. Undo refuses when the affected Plex state has changed since publication. Back up Plex and validate on disposable data before considering production use.
 
-Saving or locking review decisions does not publish them. Prepare, inspect and apply are separate steps; incompatible disjoint or protected ranges are refused rather than merged into an unsafe Plex marker. Recovery does not blindly repeat an interrupted write. The retained upstream guides describe Media Preview Generator and can differ from this fork; use this README and the [Reprise API guide](docs/reprise-api.md) for current behavior.
+Saving or locking review decisions does not publish them. Prepare, inspect and apply are separate steps; incompatible disjoint or protected ranges are refused rather than merged into an unsafe Plex marker. Recovery does not blindly repeat an interrupted write. The [docs folder](docs/README.md) has the API, the reference and the helper machines.
 
 ## Attribution and provenance
 

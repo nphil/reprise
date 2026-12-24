@@ -117,7 +117,7 @@ it needs an update. Update the node before the app: a newer node still speaks th
 2. `docker compose down` in the node's folder.
 
 `docker compose down -v` also deletes the `/config` volume, with the loudness undo record in it. To undo loudness writes
-afterwards, start the node again first (see [Undoing it](../../docs/plex-loudness-normalization.md#undoing-it); run the
+afterwards, start the node again first (see [Undoing it](../../docs/previews-and-loudness.md#undoing-it); run the
 command in this container).
 
 ## What it touches
@@ -285,5 +285,5 @@ timestamp, chapter rows, and previous thumbnail references inside the same SQLit
 JPEGs must exist and match their submitted SHA-256 digests. The node derives every output path itself.
 The node adds content revisions to image URLs, but Plex's normal file checks can remove them.
 Plex may continue serving older cached thumbnails after replacement, including after its own native generation;
-these revisions do not guarantee cache invalidation. See the [chapter thumbnail cache limitation](../../docs/guides.md#plex-chapter-thumbnails).
+these revisions do not guarantee cache invalidation.
 Multipart and multiple-version items are refused until their chapter ownership has been verified.

@@ -101,7 +101,7 @@ Stop Plex, then in PowerShell:
 
 `--dry-run` only counts what would be put back; run it again without `--dry-run` to restore. It finds Plex's database
 from its own record, also when you installed with `-PlexConfigDir`. What it restores and what it leaves alone is in
-[Undoing it](../../docs/plex-loudness-normalization.md#undoing-it).
+[Undoing it](../../docs/previews-and-loudness.md#undoing-it).
 
 ## Why it starts at logon, or with a task, instead of as a Windows service
 

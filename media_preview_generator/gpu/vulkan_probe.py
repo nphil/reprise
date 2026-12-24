@@ -55,9 +55,7 @@ DV5_NO_VULKAN_EFFECT = (
 
 
 # Where the steps for a host whose NVIDIA graphics files don't reach the container live (issue #419).
-NVIDIA_GRAPHICS_FILES_DOCS = (
-    "https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-graphics-files-missing-from-the-container"
-)
+NVIDIA_GRAPHICS_FILES_DOCS = "https://github.com/nphil/reprise/blob/main/docs/previews-and-loudness.md#nvidia-graphics-files-missing-from-the-container"
 
 # What tells dv5_no_vulkan_fix which GPUs the container has.
 _RENDER_NODES_GLOB = "/dev/dri/renderD*"

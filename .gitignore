@@ -73,13 +73,13 @@ media_preview_generator/_version.py
 # populate it for offline dev, but the file is never committed.
 media_preview_generator/release_notes.json
 # Ad-hoc screenshots from Playwright UI verification — keep local only.
-# Real docs screenshots should live under docs/ and be added explicitly.
+# Screenshots the README uses live under docs/images/ and are added explicitly.
 *.png
 !docs/**/*.png
 !emby-plugin/thumb.png
 !jellyfin-plugin/thumb.png
 
-# Local lab credentials (sourced by docs/design/lab-servers.md tooling)
+# Local lab credentials
 docs/design/intro-credits/evidence/lab/env
 
 # Emby plugin build output (`dotnet build` locally and in CI)
@@ -87,12 +87,3 @@ emby-plugin/bin/
 emby-plugin/obj/
 emby-plugin/out/
 
-# Docs site build output (docs.yml builds into site/; a local Jekyll build into docs/_site/)
-site/
-docs/_site/
-docs/.jekyll-cache/
-docs/.bundle/
-docs/vendor/
-
-# benchmark_previews.py output: private until a quiet-GPU rerun is approved; publish with git add -f
-docs/benchmark/
