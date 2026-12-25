@@ -63,6 +63,8 @@ COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py
 RUN python3 /tmp/fetch_textdet_model.py --out /models
 
 FROM toolchain AS builder
+# The C library's headers, for the app's own compiled code (reprise/fastpicture.py).
+RUN apt-get update && apt-get install -y --no-install-recommends libc6-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 
 # ---------------------------------------------------------------------------

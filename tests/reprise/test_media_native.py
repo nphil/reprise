@@ -2103,3 +2103,21 @@ def test_reads_waiting_on_a_stretch_being_decoded_share_that_decode(tmp_path, mo
         second.join(30)
     assert results == {0: direct[0], 1: direct[1]}
     assert decodes == [(0, 4000)]
+
+
+def test_a_decoder_hands_its_frames_over_in_large_parts(monkeypatch):
+    """Each part costs the reader several turns at a busy interpreter: 64 KB parts made an analysis crawl."""
+    import fcntl
+
+    from media_preview_generator.reprise import media
+
+    asked = []
+    with subprocess.Popen(["true"], stdout=subprocess.PIPE) as decoder:
+
+        def refuse(pipe, command, size):
+            asked.append((pipe, command, size))
+            raise PermissionError("this user holds as much pipe memory as it may")
+
+        monkeypatch.setattr(fcntl, "fcntl", refuse)
+        media._widen(decoder.stdout)  # and the pipe stays as it is
+        assert asked == [(decoder.stdout.fileno(), fcntl.F_SETPIPE_SZ, 1024 * 1024)]

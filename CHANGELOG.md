@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Comparing episodes takes far less of your server.** The picture comparison that used most of the time is compiled now, and gives exactly the same results. Several episodes can be compared side by side, and the pages no longer wait for it.
+- **Comparing episodes takes far less of your server.** The picture comparison that used most of the time is compiled now, and gives exactly the same results. Pictures also reach it in larger parts, so a busy server no longer makes it crawl.
 - **A new interface.** Four places: Home, Library, Activity, Settings. Home says whether anything needs you. The old pages, help texts, tour and setup guide are gone, and old links lead to the right screen.
 - **Fix a wrong skip in a few taps.** Open the episode, drag, Save. It is saved and in Plex in one go, with Undo right after. Moving through the pictures no longer waits.
 - **A phone alert opens the question itself**, ready to answer.

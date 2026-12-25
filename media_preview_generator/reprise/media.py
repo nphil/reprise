@@ -7,6 +7,7 @@ values come from the decoder's presentation timestamps, never frame counts/FPS.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import queue
@@ -644,6 +645,18 @@ def _native_audit(media, stream, start, end, cancel, pause, threads, ffmpeg_path
 _SIDE_DATA_LINE = re.compile(rb"^\[Parsed_showinfo_\d+ @ [^\]]+\] \[info\](?!\s*(?:n:|color_range:|config ))")
 
 
+# A pipe holds 64 KB unless told otherwise, and a full-HD frame is 3 MB. Each part costs the reader three turns at the
+# interpreter (is the job paused, is there data, read it), and every turn waits for the threads that are comparing:
+# most of an analysis was spent handing frames over in small parts. 1 MB is the most Linux gives without privileges.
+_PIPE_BYTES = 1024 * 1024
+
+
+def _widen(pipe):
+    """Let ``pipe`` hold more of a decoder's output; one that may not (the user's limit on pipe memory) stays as it is."""
+    with contextlib.suppress(OSError, AttributeError):
+        fcntl.fcntl(pipe.fileno(), fcntl.F_SETPIPE_SZ, _PIPE_BYTES)
+
+
 def _bounded_log_lines(pipe, total_limit=16 * 1024 * 1024, *, uncounted=None):
     """Read records with bounded lines and an optional total byte cap. Lines ``uncounted`` accepts are not charged
     to the cap (they still may not exceed the per-line bound), so a known, ignorable per-frame payload cannot trip
@@ -842,6 +855,7 @@ class NativeFrameReader:
             start_new_session=True,
             bufsize=0,
         )
+        _widen(self.proc.stdout)
         self.worker = threading.Thread(target=self._metadata, name="reprise-frame-metadata", daemon=True)
         try:
             self.worker.start()
@@ -1377,6 +1391,8 @@ class _AudioLines:
             start_new_session=True,
             bufsize=0,
         )
+        if output == subprocess.PIPE:
+            _widen(self.proc.stdout)
         self.paused = False
         self.error = None
         self.threads = []
@@ -1627,7 +1643,7 @@ class NativeAudioChunkReader:
                 buffer = bytearray()
                 total = 0
                 while True:
-                    part = os.read(decoder.proc.stdout.fileno(), min(65536, expected - total + 1))
+                    part = os.read(decoder.proc.stdout.fileno(), min(_PIPE_BYTES, expected - total + 1))
                     if not part:
                         break
                     total += len(part)
