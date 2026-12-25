@@ -13,8 +13,8 @@ thread, cron entry or outside script, and nothing here needs an AI session. Each
 * **Watch for problems**: Plex unreachable, a full disk, episodes set aside, a job paused, a failed Plex backup. Each
   is one alert, never one per file, with a plain "fixed" follow-up. An analysis whose progress has not moved for
   ``STALL_S`` (time spent paused or waiting for a worker does not count) is stopped and says why in its log, so its
-  place goes to the next job. (Among jobs of the same priority, one someone asked for runs before Reprise's own
-  automatic ones: ``jobs.admission``.)
+  place goes to the next job. (Which job gets a place, and when a long one
+  gives its place back between two episodes, is ``jobs.admission``.)
 * **Check Plex's credits skips for story** (one at a time, only while nobody is watching and processing is not
   paused): a credits skip that covers a scene of the story is listed in To approve (``storyunder``). Plex is only read.
 """

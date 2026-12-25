@@ -16,9 +16,11 @@ Design choices:
   app).
 * **Priority by ``job.priority``** (1=high, 2=normal, 3=low) — matches the dispatcher's priority semantics so a
   Sonarr-webhook job starts up ahead of a scheduled full-scan, then by ``rank`` (0 = asked for, 1 = queued by the app's
-  own automatic work, which waits behind what someone asked for at the same priority), then FIFO.
+  own automatic work, which waits behind what someone asked for at the same priority), then FIFO. A request's policy
+  may move it while it waits (Reprise's own jobs: ``jobs.admission``).
 * **A kind with no open workers waits** — a job whose workers are all disabled or off-hours does not take a start-up
-  slot it could not use. Running jobs are never preempted.
+  slot it could not use. Running jobs are never preempted: a long one may ask :meth:`JobGate.outranked` between two
+  pieces of its work and queue again itself.
 """
 
 from __future__ import annotations
@@ -33,17 +35,18 @@ from dataclasses import dataclass
 from loguru import logger
 
 #: How many jobs may be starting up at once. Fixed, not a setting: it only protects the media servers from a burst
-#: of simultaneous enumerations, and a job gives its slot back as soon as its files are submitted.
+#: of simultaneous enumerations, and a job gives its slot back as soon as its files are submitted. A Reprise analysis
+#: keeps its slot while it analyses, and gives it back between two episodes when :meth:`JobGate.outranked` says so.
 STARTUP_SLOTS = 3
 
 
 @dataclass
 class _Request:
     token: object
-    order: tuple[int, str, str]
+    order: tuple[int, object, str]
     priority: int
     kind: str
-    policy: Callable[[bool], tuple[int, bool] | None]
+    policy: Callable[[bool], tuple | None]
     owner: object | None = None
     revision: int = 0
     ready: bool = False
@@ -98,7 +101,7 @@ class JobGate:
         self._capacity_errors: set[str] = set()
         self._cond = threading.Condition()
         self._active = 0
-        self._heap: list[tuple[int, tuple[int, str, str], object]] = []
+        self._heap: list[tuple[int, tuple[int, object, str], object]] = []
         self._seq = itertools.count()
         self._requests: dict[str, _Request] = {}
         self._refresh_lock = threading.Lock()
@@ -113,16 +116,21 @@ class JobGate:
         created_at: str,
         priority: int,
         kind: str,
-        policy: Callable[[bool], tuple[int, bool] | None],
+        policy: Callable[[bool], tuple | None],
         rank: int = 0,
+        sort: object = None,
     ) -> None:
         """Reserve queue order, without reserving capacity or starting a worker. At one priority a lower ``rank`` goes
         first, whenever the job was created: a job someone asked for (rank 0) is not queued behind the ones the app
-        made for itself (rank 1)."""
+        made for itself (rank 1 and up). Within a rank the lower ``sort`` goes first (``created_at`` when not given; all
+        requests of one rank must use comparable values).
+
+        ``policy(preflight_complete)`` returns ``(priority, ready)``, or ``(priority, ready, rank, sort)`` for a job whose
+        place changes while it waits; None retires the request."""
         with self._cond:
             if job_id in self._requests:
                 return
-            request = _Request(object(), (rank, created_at, job_id), priority, kind, policy)
+            request = _Request(object(), (rank, created_at if sort is None else sort, job_id), priority, kind, policy)
             self._requests[job_id] = request
             self._waiter_kinds[request.token] = kind
             heapq.heappush(self._heap, (priority, request.order, request.token))
@@ -210,18 +218,12 @@ class JobGate:
         limits = {kind: self._kind_limit(kind) for kind in {request.kind for request, _ in snapshots}}
         updates = []
         for request, revision in snapshots:
-            try:
-                policy = request.policy(request.preflight_complete)
-                priority, ready = policy if policy is not None else (request.priority, False)
-            except Exception:
-                policy = (request.priority, False)
-                priority, ready = request.priority, False
-            updates.append((request, revision, priority, ready, policy is None))
+            updates.append((request, revision, *self._ask(request)))
         with self._cond:
             current = {request.token: request for request in self._requests.values()}
             self._kind_limits.update(limits)
             retired = set()
-            for request, revision, priority, ready, terminal in updates:
+            for request, revision, priority, order, ready, terminal in updates:
                 if current.get(request.token) is not request:
                     continue
                 if terminal and request.owner is None and request.revision == revision:
@@ -230,9 +232,10 @@ class JobGate:
                     continue
                 if request.revision == revision:
                     request.priority = priority
+                    request.order = order
                     request.ready = ready and not request.preflight_waiting
             self._heap = [
-                (current[token].priority, order, token) if token in current else (priority, order, token)
+                (current[token].priority, current[token].order, token) if token in current else (priority, order, token)
                 for priority, order, token in self._heap
                 if token not in retired
             ]
@@ -242,6 +245,44 @@ class JobGate:
             heapq.heapify(self._heap)
             self._refreshed_epoch = epoch
             self._refresh_at = time.monotonic() + 0.1
+
+    @staticmethod
+    def _ask(request: _Request) -> tuple[int, tuple[int, object, str], bool, bool]:
+        """The request's policy now, as ``(priority, order, ready, terminal)``; a policy that fails is not ready."""
+        try:
+            answer = request.policy(request.preflight_complete)
+        except Exception:
+            return request.priority, request.order, False, False
+        if answer is None:
+            return request.priority, request.order, False, True
+        priority, ready, *turn = answer
+        return priority, (*turn, request.order[2]) if turn else request.order, ready, False
+
+    def outranked(self, job_id: str) -> bool:
+        """Whether the job holding a slot should give it back: every slot is taken and a job that is ready to start
+        goes ahead of this one. When so, the request takes the place in line it has now, for the next :meth:`acquire`.
+        A job nobody runs yet (registered, not claimed) is not given a slot back for.
+
+        The order is strict (priority, rank, sort, job id), so two jobs cannot keep handing a slot to each other.
+        """
+        self._refresh_requests()
+        with self._cond:
+            request = self._requests.get(job_id)
+            if request is None or self._active < STARTUP_SLOTS:
+                return False
+        priority, order, _, terminal = self._ask(request)
+        if terminal:
+            return False
+        with self._cond:
+            head = self._head()
+            if head is None or head[:2] >= (priority, order):
+                return False
+            if not any(other.token is head[2] and other.owner is not None for other in self._requests.values()):
+                return False
+            request.priority, request.order = priority, order
+            request.revision += 1
+            self._policy_epoch += 1
+            return True
 
     def _kind_limit(self, kind: str | None) -> int | None:
         """Read live policy outside the gate lock; unavailable policy admits no work."""
@@ -267,13 +308,18 @@ class JobGate:
     def _next_eligible(self) -> object | None:
         if self._active >= STARTUP_SLOTS:
             return None
+        head = self._head()
+        return None if head is None else head[2]
+
+    def _head(self) -> tuple | None:
+        """The waiting entry that goes next, whether or not a slot is free."""
         readiness = {request.token: request.ready for request in self._requests.values()}
         eligible = [
             entry
             for entry in self._heap
             if readiness.get(entry[2], True) and self._kind_can_admit(self._waiter_kinds[entry[2]])
         ]
-        return min(eligible, default=(0, 0, None))[2]
+        return min(eligible, default=None)
 
     def acquire(
         self,
@@ -298,7 +344,7 @@ class JobGate:
             kind: The job kind, for the open-workers check.
             on_resource_wait: Called instead of ``on_wait`` while the wait is for open workers.
             request_id: Job id of a request registered with :meth:`register_request`, which supplies the queue
-                order and readiness policy.
+                priority, order and readiness policy.
 
         Returns:
             True once admitted; False if ``cancel_check`` fired first.
@@ -308,7 +354,7 @@ class JobGate:
             token = request.token if request is not None else object()
             order = request.order if request is not None else (0, "", f"{next(self._seq):020}")
             if not any(entry[2] is token for entry in self._heap):
-                heapq.heappush(self._heap, (priority, order, token))
+                heapq.heappush(self._heap, (request.priority if request is not None else priority, order, token))
                 self._policy_epoch += 1
             self._waiter_kinds[token] = kind
         try:

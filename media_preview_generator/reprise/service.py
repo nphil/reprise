@@ -1471,11 +1471,14 @@ class RepriseService:
             take = set(fresh)
             for job in jobs:
                 c = job.config or {}
-                if job.status.value != "pending" or not take & set(c.get("media_version_ids") or ()):
+                if job.status.value != "pending" or not take & set(recovery.todo(c)):
                     continue
-                rest = [mid for mid in c["media_version_ids"] if mid not in take]
+                # Only what is left to do moves: a job that waits for its turn again keeps its place in its list.
+                done = recovery.position(recovery.queue_of(c))
+                rest = [mid for mid in c["media_version_ids"][done:] if mid not in take]
                 if rest:
-                    self.job_manager.update_job_config_if_pending(job.id, {**c, "media_version_ids": rest})
+                    ids_left = [*c["media_version_ids"][:done], *rest]
+                    self.job_manager.update_job_config_if_pending(job.id, {**c, "media_version_ids": ids_left})
                 else:
                     self.job_manager.cancel_job(job.id)
             job = self.job_manager.create_job(
@@ -1539,6 +1542,27 @@ class RepriseService:
             )
             _start_job_async(job.id, dict(job.config))
             return self._job_json(job)
+
+    def waiting_text(self, job_id):
+        """What an analysis that waits for one of the start-up places shows as its current step."""
+        job = self.job_manager.get_job(job_id)
+        config = (job.config if job else None) or {}
+        queue = recovery.queue_of(config)
+        total = len(queue.get("ids") or config.get("media_version_ids") or ())
+        done = recovery.position(queue)
+        return "Queued — waiting for its turn" + (f" ({done} of {total} episodes done)" if done else "")
+
+    def _place_of(self, media_version_id):
+        """``[class, file change time]``: where this episode of a new-files job stands in line (``jobs.admission``)."""
+        version = self.store.get_media(media_version_id)
+        if version is None:
+            return [recovery.BACKLOG, 0]
+        result = self.store.get_result(media_version_id)
+        if result and result.analysis_status in ("complete", "failed", "unsupported"):
+            return [recovery.BACKLOG, version.mtime_ns]  # tried before, or made by an older method
+        # Skips Plex worked out itself do not make a file old: they are rough, and the episode is as new.
+        replaced = self.store.replaced_a_file(media_version_id)
+        return [recovery.RECHECK if replaced else recovery.NEW, version.mtime_ns]
 
     def queue_episode_analysis(self, media_version_id):
         """Queue the ordinary analysis of one episode, at the low priority of Reprise's own other work, unless its file
@@ -2487,7 +2511,10 @@ class RepriseService:
             logger.warning("Online lookups failed: {}", type(exc).__name__)
             return {}
 
-    def run_job(self, job_id):
+    def run_job(self, job_id, outranked=None):
+        """Do the job's work. ``outranked()`` is asked between two episodes whether another job now goes ahead of this
+        one; when it says so the run ends there and returns True, with everything finished saved: the caller queues the
+        job again and a later call carries on."""
         from .analysis import (
             ENDING_WINDOW,
             FALLBACK_WINDOW_MS,
@@ -2528,6 +2555,10 @@ class RepriseService:
                         self.job_manager.cancel_job(job_id)
                     return
                 self._queue_set(job_id, lambda current: {**current, "ids": list(ids)})
+            if job.config.get("source") == AUTOPILOT_JOB_SOURCE:
+                places = {media_id: self._place_of(media_id) for media_id in ids}
+                self._queue_set(job_id, lambda current: recovery.ordered(current, places))
+                ids = self._queue(job_id)["ids"]
         if job.config.get("preview_request"):
             from .preview import build_preview
 
@@ -2693,6 +2724,8 @@ class RepriseService:
                 leave_out(index, mid, code, all_bindings)
                 continue
             if (job.config or {}).get("cross_check"):
+                if outranked and outranked():
+                    return True
                 # A second look with the cross-check rules: nothing is analysed again, nothing is sent from here.
                 self._cross_check_episode(mid, lookups, job, ffmpeg_path)
                 settle(index, mid, recovery.RESULT)
@@ -2706,6 +2739,8 @@ class RepriseService:
             if recovery.exhausted(self._queue(job_id), mid):
                 set_aside(index, mid, all_bindings)
                 continue
+            if outranked and outranked():
+                return True
             meta = bindings[0][2]
             movie = meta.get("kind") == "movie"
             candidates = [CandidateWindow(**c) for c in meta.get("candidates", [])]

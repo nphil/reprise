@@ -557,6 +557,17 @@ class RepriseStore:
         episode whichever copy plays, so a skip for one copy is a skip for all of them."""
         return self.copies_of([media_version_id]).get(media_version_id, [])
 
+    def replaced_a_file(self, media_version_id):
+        """Whether Reprise knew an earlier file of this episode that Plex no longer lists."""
+        with self.marker_store._reading() as c:
+            row = c.execute(
+                "SELECT 1 FROM reprise_bindings b JOIN reprise_bindings o "
+                "ON o.machine=b.machine AND o.rating_key=b.rating_key AND o.version_id<>b.version_id AND o.active=0 "
+                "WHERE b.version_id=? AND b.active=1 LIMIT 1",
+                (media_version_id,),
+            ).fetchone()
+        return row is not None
+
     def copies_of(self, media_version_ids):
         """``{version_id: other_copies}`` for those of these files whose episode has more than one, in one statement."""
         with self.marker_store._reading() as c:

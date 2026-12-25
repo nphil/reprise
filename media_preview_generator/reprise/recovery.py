@@ -7,6 +7,7 @@ jobs database like the rest of the job), so a restart picks the job up where it 
 * ``next`` - the position of the first episode not finished yet; episodes are finished strictly in order;
 * ``attempts`` - per episode, how many times its analysis started without finishing;
 * ``running`` - the episode being analyzed right now; still set after a restart, it was cut off;
+* ``places`` - for a new-files job, per episode where it stands in line (``jobs.admission``);
 * ``counts`` - how the finished episodes ended: ``results``, ``file`` (left out), ``refused`` and ``set_aside``;
 * ``resumes`` - every automatic resume with the number of episodes finished by then, and whether the job got a worker
   and began (``began``), so a restart loop shows but a job that only waited for a worker through restarts does not;
@@ -62,6 +63,9 @@ PAUSED_MESSAGES = {
     "resume_failed": "Analysis paused: it could not resume by itself. Resume when ready.",
 }
 
+# Where an episode of Reprise's own automatic work stands in line, best first (``jobs.admission``).
+UNREAD, NEW, RECHECK, BACKLOG = 1, 2, 3, 4
+
 # How a finished episode ended, as ``counts`` keys. Set-aside episodes are not "finished": they got no analysis.
 RESULT, FILE_LEFT_OUT, REFUSED, SET_ASIDE = "results", "file", "refused", "set_aside"
 
@@ -86,6 +90,24 @@ def todo(config: dict[str, Any] | None, limit: int | None = None) -> list[str]:
     queue = queue_of(config)
     ids = queue.get("ids") or config.get("media_version_ids") or []
     return [str(media_id) for media_id in ids[position(queue) :][:limit]]
+
+
+def next_place(config: dict[str, Any] | None) -> tuple[int, int] | None:
+    """``(class, file change time)`` of the next episode of a new-files job, or None while it has not sorted its
+    episodes (it has not looked at them yet, or an older version queued it). Cheap: the gate asks for every waiting job.
+    """
+    queue = (config or {}).get(QUEUE_KEY) or {}
+    ids, done = queue.get("ids") or [], position(queue)
+    place = (queue.get("places") or {}).get(ids[done]) if done < len(ids) else None
+    return (int(place[0]), int(place[1])) if place else None
+
+
+def ordered(queue: dict[str, Any], places: dict[str, list[int]]) -> dict[str, Any]:
+    """The queue with its unfinished episodes best first: by class, then the newest file. Finished ones stay where
+    they are, so the job's saved position still means what it did."""
+    ids, done = queue.get("ids") or [], position(queue)
+    rest = sorted(ids[done:], key=lambda media_id: (places[media_id][0], -places[media_id][1]))
+    return {**queue, "ids": [*ids[:done], *rest], "places": places}
 
 
 def analyzing(config: dict[str, Any] | None) -> bool:

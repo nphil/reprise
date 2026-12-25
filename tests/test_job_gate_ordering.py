@@ -187,3 +187,19 @@ def test_rank_never_beats_priority(make_gate):
     register(gate, "automatic-high", created="2026-02-01", priority=1, rank=1)
     gate._refresh_requests()
     assert gate._next_eligible() is gate._requests["automatic-high"].token
+
+
+def test_a_holder_is_outranked_only_by_a_waiter_that_goes_ahead_of_it_and_only_without_a_free_slot(make_gate):
+    gate = make_gate(1)
+    register(gate, "holder", created="2026-01-02", priority=2)
+    assert gate.acquire(2, lambda: False, request_id="holder", kind="loudness")
+    assert not gate.outranked("holder")
+    register(gate, "behind", created="2026-01-03", priority=2)
+    register(gate, "not-ready", priority=1, ready=False)
+    assert not gate.outranked("holder")
+    register(gate, "ahead", created="2026-01-01", priority=2)
+    assert not gate.outranked("holder")  # nothing runs it yet
+    gate.claim_request("ahead")
+    assert gate.outranked("holder")
+    gate.release()
+    assert not gate.outranked("holder")

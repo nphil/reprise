@@ -813,8 +813,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     acquired = get_job_gate().acquire(
                         priority=job.priority,
                         cancel_check=cancel,
-                        on_wait=lambda active: job_manager.update_progress(
-                            job_id, current_item=format_wait_message(active)
+                        on_wait=lambda _active: job_manager.update_progress(
+                            job_id, current_item=get_service().waiting_text(job_id)
                         ),
                         **admission_options(job_manager, job_id, JOB_KIND_PREVIEWS),
                     )
@@ -822,12 +822,16 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_manager.cancel_job(job_id)
                         return
                     _slot["held"] = True
-                    if runtime_capacity(JOB_KIND_PREVIEWS)["open"] and not paused():
-                        break
+                    if not runtime_capacity(JOB_KIND_PREVIEWS)["open"] or paused():
+                        _give_back_slot()
+                        continue
+                    job_manager.start_job(job_id)
+                    if not get_service().run_job(job_id, outranked=lambda: get_job_gate().outranked(job_id)):
+                        return
+                    # Another job goes first: this one waits again with what it has left.
+                    job_manager.requeue_job(job_id, get_service().waiting_text(job_id))
+                    job_manager.add_log(job_id, "INFO - Gave its place to a job that goes first; carries on later")
                     _give_back_slot()
-                job_manager.start_job(job_id)
-                get_service().run_job(job_id)
-                return
 
             try:
                 config = load_config()

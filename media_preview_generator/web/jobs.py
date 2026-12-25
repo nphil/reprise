@@ -550,7 +550,7 @@ class Job:
             queue = config.get("reprise_queue")
             if isinstance(queue, dict) and "ids" in queue:
                 # A whole library's episode list is long, and nothing that reads a job needs it.
-                config["reprise_queue"] = {key: value for key, value in queue.items() if key != "ids"}
+                config["reprise_queue"] = {key: value for key, value in queue.items() if key not in ("ids", "places")}
         return {
             "id": self.id,
             "status": self.status.value,
@@ -2285,6 +2285,18 @@ class JobManager:
         if started:
             logger.info("Started job {}", job_id)
         return job
+
+    def requeue_job(self, job_id: str, waiting: str) -> None:
+        """A running job that gave its start-up slot back waits again, showing ``waiting``; its progress stays."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.status is not JobStatus.RUNNING:
+                return
+            job.status = JobStatus.PENDING
+            job.progress.current_item = waiting
+            self._running_job_ids.discard(job_id)
+            self._persist_job(job)
+            self._emit_event("job_updated", job.to_dict())
 
     def _mirror_chain_resource_wait(self, job: Job, wait: dict) -> None:
         """A hidden attempt's capacity wait belongs on its visible chain head too (manager lock held)."""
