@@ -44,9 +44,9 @@ Reprise is unsure, it says nothing and leaves Plex unchanged. Asking the owner a
 
 ## Operating rules
 
-- Deploy only during the overnight pause (weekdays 18:00 to 07:00, weekends 17:00 to 07:00 America/New_York). Do not
-  deploy while an episode is mid-analysis or while sends are being applied. Every restart throws away the analysis that
-  is running at that moment.
+- Deploy only during the evening pause (18:00 to 23:00 America/New_York). Reprise analyses the rest of the day and the
+  night, at a processor priority far below the owner's other work. Do not deploy while an episode is mid-analysis or
+  while sends are being applied. Every restart throws away the analysis that is running at that moment.
 - Changes to Plex go only through Reprise's own publish paths, which make a backup first and can be undone. Never write
   to Plex's database directly.
 - Release only after both GitHub checks (CI and Container image) are green and the replay gate has passed.
