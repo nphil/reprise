@@ -84,18 +84,35 @@ def frame_declarations(frame):
 
 def descriptor(picture):
     """4x4 tile means of each canonical plane: where a frame may recur, never whether it does."""
-    values = []
-    for plane in picture:
-        for rows in np.array_split(plane, 4, axis=0):
-            for tile in np.array_split(rows, 4, axis=1):
-                values.append(tile.mean(dtype=np.float64))
-    return np.asarray(values, dtype=np.float32)
+    values = np.empty((len(picture), 16), dtype=np.float32)
+    for plane, means in zip(picture, values, strict=True):
+        if _is_compiled(plane) and not fastpicture.library.reprise_tiles(
+            plane.ctypes.data, *plane.shape, means.ctypes.data
+        ):
+            continue
+        tiles = (tile for rows in np.array_split(plane, 4, axis=0) for tile in np.array_split(rows, 4, axis=1))
+        means[:] = [tile.mean(dtype=np.float64) for tile in tiles]
+    return values.reshape(-1)
 
 
 def spatial_information(picture):
     """The largest within-plane population standard deviation of a canonical picture: a flat frame (black, a fade)
     recurs everywhere and is never a hint."""
-    return max(float(plane.std(dtype=np.float64)) for plane in picture)
+    return max(_deviation(plane) for plane in picture)
+
+
+def _deviation(plane):
+    found = ctypes.c_double()
+    if _is_compiled(plane) and not fastpicture.library.reprise_deviation(
+        plane.ctypes.data, *plane.shape, ctypes.byref(found)
+    ):
+        return found.value
+    return float(plane.std(dtype=np.float64))
+
+
+def _is_compiled(plane):
+    """Whether the compiled code (``fastpicture``) is there and takes this plane."""
+    return fastpicture.library is not None and plane.dtype == np.float32 and plane.flags.c_contiguous
 
 
 def perceptual_shifts(target, reference, speeds=((Fraction(1), Fraction(0)),)):

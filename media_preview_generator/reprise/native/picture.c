@@ -1,4 +1,5 @@
-/* The two slow parts of a picture comparison, compiled: canonical._area_means and recurrence.picture_excess.
+/* The slow parts of a picture comparison, compiled: canonical._area_means and recurrence's picture_excess, descriptor
+ * and spatial_information.
  *
  * Every number is the one numpy gives there, to the last bit: the same operations in the same order, in the same
  * precision (so build without -ffast-math and with -ffp-contract=off). The numpy code stays the definition; the tests
@@ -36,22 +37,24 @@ static void place(const double *edges, int64_t *index, int cells, int64_t size) 
     }
 }
 
-/* One row's sums over the cells: the samples before each edge (exact), plus the covered part of the cut sample. */
+/* One row's sums over the cells: the samples before each edge (exact), plus the covered part of the cut sample.
+ * ``before`` holds the sum of the samples before each one: one addition per sample, whatever the cells. */
 #define ROW(name, type)                                                                                              \
-    static void name(const type *row, const double *edges, const int64_t *index, int cells, int64_t size,            \
-                     double *out) {                                                                                  \
-        uint64_t total = 0;                                                                                          \
-        int64_t x = 0;                                                                                               \
-        double before = 0;                                                                                           \
+    FAST static void name(const type *restrict row, const double *restrict edges, const int64_t *restrict index,     \
+                          int cells, int64_t size, uint32_t *restrict before, double *restrict out) {                \
+        uint32_t total = 0;                                                                                          \
+        for (int64_t x = 0; x < index[cells]; x++) {                                                                 \
+            before[x] = total;                                                                                       \
+            total += row[x];                                                                                         \
+        }                                                                                                            \
+        before[index[cells]] = total;                                                                                \
+        double last = 0;                                                                                             \
         for (int k = 0; k <= cells; k++) {                                                                           \
-            uint32_t part = 0;                                                                                       \
-            for (; x < index[k]; x++) part += row[x];                                                                \
-            total += part;                                                                                           \
-            const double cut =                                                                                       \
-                index[k] < size ? (double)row[index[k]] * (edges[k] - (double)index[k]) : 0.0;       \
-            const double upto = (double)total + cut;                                                                 \
-            if (k) out[k - 1] = upto - before;                                                                       \
-            before = upto;                                                                                           \
+            const int64_t at = index[k];                                                                             \
+            const double cut = at < size ? (double)row[at] * (edges[k] - (double)at) : 0.0;                          \
+            const double upto = (double)before[at] + cut;                                                            \
+            if (k) out[k - 1] = upto - last;                                                                         \
+            last = upto;                                                                                             \
         }                                                                                                            \
     }
 ROW(row_u8, uint8_t)
@@ -96,13 +99,14 @@ FAST int reprise_plane(const uint8_t *data, int64_t height, int64_t width, int64
     int64_t bottom = (int64_t)ceil(row_edges[rows]);
     if (bottom > height) bottom = height;
     const int64_t size = bottom - top;
-    if (top < 0 || size < 1 || column_edges[0] < 0) return 1;
+    if (top < 0 || size < 1 || column_edges[0] < 0 || width > 65536) return 1; /* a row's sum fits 32 bits */
     const size_t n = (size_t)columns;
     double *edges = malloc(sizeof(double) * (size_t)(rows + 1));
     int64_t *index = malloc(sizeof(int64_t) * (size_t)(rows + 1)), *across = malloc(sizeof(int64_t) * (n + 1));
     double *block = malloc(sizeof(double) * n * (MAX_SEGMENT + 1)), *work = malloc(sizeof(double) * n * 13);
+    uint32_t *line = malloc(sizeof(uint32_t) * ((size_t)width + 1));
     int refused = 1;
-    if (!edges || !index || !across || !block || !work) goto done;
+    if (!edges || !index || !across || !block || !work || !line) goto done;
     for (int k = 0; k <= rows; k++) edges[k] = row_edges[k] - (double)top;
     place(edges, index, rows, size);
     place(column_edges, across, columns, width);
@@ -120,9 +124,9 @@ FAST int reprise_plane(const uint8_t *data, int64_t height, int64_t width, int64
             for (int64_t y = k ? 1 : 0; y <= count && from + y < size; y++) {
                 const uint8_t *row = data + (top + from + y) * stride;
                 if (bytes == 1)
-                    row_u8(row, column_edges, across, columns, width, block + y * n);
+                    row_u8(row, column_edges, across, columns, width, line, block + y * n);
                 else
-                    row_u16((const uint16_t *)row, column_edges, across, columns, width, block + y * n);
+                    row_u16((const uint16_t *)row, column_edges, across, columns, width, line, block + y * n);
             }
             if (plain) {
                 if (k) {
@@ -159,7 +163,7 @@ FAST int reprise_plane(const uint8_t *data, int64_t height, int64_t width, int64
     }
     refused = 0;
 done:
-    free(edges), free(index), free(across), free(block), free(work);
+    free(edges), free(index), free(across), free(block), free(work), free(line);
     return refused;
 }
 
@@ -257,4 +261,75 @@ FAST int reprise_excess(const float *left, const float *right, int h, int w, con
     }
     free(residual), free(sums), free(ys), free(xs);
     return refused;
+}
+
+/* Whether sums of these values are exact in double precision, whatever the order: each is zero or large enough (and
+ * small enough) that all are whole multiples of 2^-32 and a plane of them stays under 2^20. */
+FAST static int summable(const float *values, size_t count) {
+    int odd = 0;
+    for (size_t i = 0; i < count; i++) {
+        const float size = fabsf(values[i]);
+        odd |= !(size == 0 || (size >= 0x1p-8f && size < 1024));
+    }
+    return !odd && count < 0x1p20;
+}
+
+/* recurrence.descriptor for one plane: the means of its 4 x 4 tiles, split as numpy.array_split does. */
+int reprise_tiles(const float *plane, int h, int w, float *out) {
+    if (h < 4 || w < 4 || !summable(plane, (size_t)h * (size_t)w)) return 1;
+    for (int i = 0, top = 0; i < 4; i++) {
+        const int tall = h / 4 + (i < h % 4);
+        for (int j = 0, left = 0; j < 4; j++) {
+            const int wide = w / 4 + (j < w % 4);
+            double sum = 0;
+            for (int y = top; y < top + tall; y++) {
+                const float *row = plane + (int64_t)y * w + left;
+                double part = 0;
+                for (int x = 0; x < wide; x++) part += row[x];
+                sum += part;
+            }
+            *out++ = (float)(sum / (double)(tall * wide));
+            left += wide;
+        }
+        top += tall;
+    }
+    return 0;
+}
+
+/* numpy's pairwise sum of the squared distances from ``mean``. */
+FAST static double leaf(const float *v, int64_t n, double mean) {
+    double r[8] = {0}, total;
+    int64_t i;
+    if (n < 8) {
+        total = -0.0;
+        for (i = 0; i < n; i++) total += ((double)v[i] - mean) * ((double)v[i] - mean);
+        return total;
+    }
+    for (int k = 0; k < 8; k++) r[k] = ((double)v[k] - mean) * ((double)v[k] - mean);
+    for (i = 8; i < n - n % 8; i += 8)
+        for (int k = 0; k < 8; k++) {
+            const double far = (double)v[i + k] - mean;
+            r[k] += far * far;
+        }
+    total = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+    for (; i < n; i++) total += ((double)v[i] - mean) * ((double)v[i] - mean);
+    return total;
+}
+
+static double squares(const float *v, int64_t n, double mean) {
+    if (n <= 128) return leaf(v, n, mean);
+    int64_t half = n / 2;
+    half -= half % 8;
+    return squares(v, half, mean) + squares(v + half, n - half, mean);
+}
+
+/* The population standard deviation of one plane (recurrence.spatial_information). */
+FAST int reprise_deviation(const float *plane, int h, int w, double *out) {
+    const size_t count = (size_t)h * (size_t)w;
+    if (h < 1 || w < 1 || !summable(plane, count)) return 1;
+    double sum = 0;
+    for (size_t i = 0; i < count; i++) sum += plane[i];
+    const double mean = sum / (double)count;
+    *out = sqrt(squares(plane, (int64_t)count, mean) / (double)count);
+    return 0;
 }

@@ -37,6 +37,7 @@ def load(path=LIBRARY):
     try:
         library = ctypes.CDLL(str(path))
         plane, excess = library.reprise_plane, library.reprise_excess
+        tiles, deviation = library.reprise_tiles, library.reprise_deviation
     except (OSError, AttributeError):
         return None
     pointer, size, whole, real = ctypes.c_void_p, ctypes.c_int64, ctypes.c_int, ctypes.c_double
@@ -46,7 +47,9 @@ def load(path=LIBRARY):
         *(real, whole, real, pointer),
     ]
     excess.argtypes = [pointer, pointer, whole, whole, pointer, ctypes.c_float, real, ctypes.POINTER(real)]
-    plane.restype = excess.restype = whole
+    tiles.argtypes = [pointer, whole, whole, pointer]
+    deviation.argtypes = [pointer, whole, whole, ctypes.POINTER(real)]
+    plane.restype = excess.restype = tiles.restype = deviation.restype = whole
     return library
 
 

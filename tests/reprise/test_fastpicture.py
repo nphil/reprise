@@ -1,5 +1,6 @@
 """The compiled picture code gives the bytes numpy gives, for every kind of frame and framing a comparison meets."""
 
+import ctypes
 import shutil
 import subprocess
 from fractions import Fraction
@@ -122,6 +123,27 @@ def test_two_pictures_are_as_far_apart(both):
         assert fast == slow
         seen.append(slow)
     assert min(seen) < 1 < max(seen) and any(1 < s <= 2 for s in seen)
+
+
+def test_a_picture_has_the_same_hints(both, monkeypatch):
+    """The tile means and the spread that say where a frame may recur, for pictures of real frames and odd shapes."""
+    rng = np.random.default_rng(8)
+    for number in range(40):
+        size = (1920, 1080) if number % 2 else (int(rng.integers(64, 700)), int(rng.integers(64, 500)))
+        with monkeypatch.context() as patch:
+            patch.setattr(fastpicture, "library", None)
+            picture = canonical.picture(frame(rng, *size, depth=10 if number % 3 else 8, noise=number % 5 != 4))
+        fast, slow = both(lambda p=picture: (recurrence.descriptor(p), recurrence.spatial_information(p)))
+        assert fast[0].dtype == slow[0].dtype and fast[0].tobytes() == slow[0].tobytes()
+        assert fast[1] == slow[1]
+
+
+def test_values_whose_sum_is_not_exact_are_left_to_numpy(compiled):
+    plane = np.full((40, 40), 20, dtype=np.float32)
+    plane[3, 3] = 1e-7
+    found, means = ctypes.c_double(), np.empty(16, dtype=np.float32)
+    assert compiled.reprise_deviation(plane.ctypes.data, 40, 40, ctypes.byref(found))
+    assert compiled.reprise_tiles(plane.ctypes.data, 40, 40, means.ctypes.data)
 
 
 def test_small_and_transposed_planes(compiled, monkeypatch):
