@@ -98,6 +98,8 @@ RUN mkdir -p media_preview_generator && \
 # build, so declared any earlier it would invalidate Layer A's cache each time.
 # ---------------------------------------------------------------------------
 COPY media_preview_generator/ ./media_preview_generator/
+# The compiled half of the picture comparison (reprise/fastpicture.py), for this image's processor.
+RUN CC=gcc python3 media_preview_generator/reprise/fastpicture.py
 ARG SOURCE_DATE_EPOCH
 ARG SETUPTOOLS_SCM_PRETEND_VERSION=""
 RUN if [ -n "$SETUPTOOLS_SCM_PRETEND_VERSION" ]; then \
@@ -219,6 +221,8 @@ ENV GIT_BRANCH=${GIT_BRANCH} \
 COPY pyproject.toml ./
 COPY media_preview_generator/ ./media_preview_generator/
 COPY --from=web /web/dist/ ./media_preview_generator/web/pages/
+COPY --from=builder /build/media_preview_generator/reprise/native/libpicture.so ./media_preview_generator/reprise/native/
+RUN python3 -c "import ctypes; ctypes.CDLL('/app/media_preview_generator/reprise/native/libpicture.so').reprise_excess"
 # Retain the filtered detector source for the Reprise integration; do not install its obsolete requirements.
 COPY third_party/recurring-content-detector/ ./third_party/recurring-content-detector/
 

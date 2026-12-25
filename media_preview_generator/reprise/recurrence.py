@@ -5,6 +5,7 @@ analysis; this module retains only descriptors, interval vetoes and rolling spec
 """
 
 import bisect
+import ctypes
 import functools
 import math
 from collections import defaultdict, deque
@@ -13,7 +14,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import canonical
+from . import canonical, fastpicture
 from .verification_profile import PROFILE_SPEC
 
 CANDIDATE = PROFILE_SPEC["candidate"]
@@ -28,6 +29,7 @@ MIN_RUN_MS = PROFILE_SPEC["support"]["minimum_run_ms"]
 MAX_FRAME_GAP_MS = VIDEO["max_frame_gap_ms"]
 PICTURE_METRICS = ("peak", "local4", "local8", "concentration8", "signed8", "signed16", "signed32")
 NEAR_RATIO = VIDEO["near_ratio"]
+_LIMITS = np.array([VIDEO[name] for name in PICTURE_METRICS], dtype=np.float64)
 NEAR_SHARE = Fraction(VIDEO["near_share"])
 NEAR_REACH_MS = Fraction(VIDEO["near_window_ms"], 2)
 
@@ -338,6 +340,25 @@ def picture_metrics(left, right):
     return maxima
 
 
+def _compiled_excess(left, right, worst):
+    """``picture_excess`` of one plane pair by the compiled code (``fastpicture``), from ``worst`` on: the same number,
+    or None when it is not there or does not take these planes."""
+    if fastpicture.library is None or not (left.dtype == right.dtype == np.float32):
+        return None
+    left, right = np.ascontiguousarray(left), np.ascontiguousarray(right)
+    found = ctypes.c_double(worst)
+    refused = fastpicture.library.reprise_excess(
+        left.ctypes.data,
+        right.ctypes.data,
+        *left.shape,
+        _LIMITS.ctypes.data,
+        VIDEO["concentration_level"],
+        NEAR_RATIO,
+        ctypes.byref(found),
+    )
+    return None if refused else found.value
+
+
 def picture_excess(left, right):
     """How far two canonical pictures are from agreeing: the largest ratio of a metric to its limit over the planes.
     At most 1 is agreement within every limit; above ``near_ratio`` the pictures differ, and the answer is then only
@@ -347,6 +368,12 @@ def picture_excess(left, right):
     for a, b in zip(left, right, strict=True):
         if a.shape != b.shape:
             raise ValueError("Canonical pictures are not on one grid")
+        found = _compiled_excess(a, b, worst)
+        if found is not None:
+            worst = found
+            if worst > NEAR_RATIO:
+                return worst
+            continue
         for name, value in _plane_metrics(a, b):
             worst = max(worst, value / VIDEO[name])
             if worst > NEAR_RATIO:

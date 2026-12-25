@@ -201,6 +201,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -e ".[test]"
 
+      - name: Build the compiled picture comparison, as the image does
+        run: python media_preview_generator/reprise/fastpicture.py
+
       - name: Run tests (shard ${{ matrix.shard }}/3)
         # Deliberately does NOT clear addopts (pyproject.toml) and re-specify everything
         # it sets — that would duplicate the config and let a shard silently drift the

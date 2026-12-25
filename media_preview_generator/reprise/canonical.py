@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import fastpicture
 from .verification_profile import PROFILE_SPEC
 
 PICTURE = PROFILE_SPEC["canonical"]["picture"]
@@ -278,6 +279,30 @@ def _area_means(data, rows, columns):
     return sums / (np.diff(rows)[:, None] * np.diff(columns)[None, :])
 
 
+def _compiled_plane(plane, rows, columns, scale, full):
+    """One plane of ``picture`` by the compiled code (``fastpicture``): the same bytes, or None when it is not there
+    or does not take this plane. ``full`` maps a full-range plane onto the limited range (1: luma, 2: colour)."""
+    if fastpicture.library is None:
+        return None
+    data = plane_array(plane)  # refuses a buffer smaller than the plane it declares
+    out = np.empty((len(rows) - 1, len(columns) - 1), dtype=np.float32)
+    refused = fastpicture.library.reprise_plane(
+        data.ctypes.data,
+        *data.shape,
+        data.strides[0],
+        data.itemsize,
+        rows.ctypes.data,
+        out.shape[0],
+        columns.ctypes.data,
+        out.shape[1],
+        scale,
+        full,
+        219 / 255 if full == 1 else 224 / 255,
+        out.ctypes.data,
+    )
+    return None if refused else out
+
+
 @functools.lru_cache(maxsize=64)
 def _cells(region, sizes):
     """For each plane of a frame (``sizes``: their width and height in samples), the row and column boundaries of
@@ -347,6 +372,10 @@ def picture(frame, region=None):
     cells = _cells(region or whole(frame), tuple((plane.width, plane.height) for plane in frame.planes))
     planes = []
     for number, (plane, (rows, columns)) in enumerate(zip(frame.planes, cells, strict=True)):
+        kept = _compiled_plane(plane, rows, columns, scale, (2 if number else 1) if full else 0)
+        if kept is not None:
+            planes.append(kept)
+            continue
         values = _area_means(plane_array(plane), rows, columns) * scale
         if full:
             values = 16 + values * (219 / 255) if number == 0 else 128 + (values - 128) * (224 / 255)

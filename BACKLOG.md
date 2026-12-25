@@ -124,9 +124,9 @@ Nothing.
     are, so a dark scene of a 4K episode is hard to make out. Bring them to normal brightness once they are small
     (`Frames._read_small`, `jump_preview._render`); the light and dark check (`_DARK`) then reads the same values.
 28. **Pages wait while Reprise works on a crowded server.** The analyses run in the same Python process as the pages.
-   With three of them and a server at three to five times its capacity, Home and Activity answer in 0.2 to 1.5 s
-   instead of 0.05 to 0.1 (measured 2026-12-24). A process of their own for the comparisons would end that; shorter
-   turns between the threads (`sys.setswitchinterval`) gained nothing in a model.
+   The two calculations that held it most (73 % of the time, sampled on the live app 2026-12-25) are compiled since
+   (`fastpicture`). What is left holds it far less: reading frames, the sound comparison and `registration.estimate`.
+   Measure Home and Activity again on a crowded server before doing more.
 29. **A replaced file keeps the old file's skips until it is analysed.** Plex keeps an episode's skips when its file
    changes. On 2026-12-24 twelve files were replaced: three episodes then showed a skip in the wrong place (two offered
    "Skip credits" 21 minutes into the story) and a fourth one that lay past its end. When a new file of another length is
