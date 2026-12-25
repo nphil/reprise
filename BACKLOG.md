@@ -132,9 +132,6 @@ Nothing.
    "Skip credits" 21 minutes into the story) and a fourth one that lay past its end. When a new file of another length is
    registered, take out the skips that are older than it (`made for an earlier file` is already known) instead of
    waiting for the answer.
-30. **New files wait behind long lists.** An analysis keeps its start-up place (`job_gate.STARTUP_SLOTS`, 3) for its
-   whole list. On 2026-12-24 two lists of 39 and 55 episodes and a backfill held all three, and new-file jobs from
-   2026-11-23 were still waiting. Give the place back between two episodes when something of a higher priority waits.
 31. **"Remove this skip" fails on a file nobody has analysed.** `approvals._decide_removal` needs a saved result and
    answers 404 ("Reprise couldn't find that"); setting a skip there works. A file that was just replaced is that case.
 32. **Wrong, doubled and cut-off files.** Nothing looks for them. Four quick checks found about 190 episodes in 15 shows on

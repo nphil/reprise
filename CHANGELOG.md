@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **New episodes no longer wait behind long lists.** Between two episodes a long analysis now gives up its place when something should go first: what you ask for, then brand-new files (newest first), then replaced files, then the old backlog. It carries on later where it stopped. Jobs already waiting are ordered this way too.
 - **A new interface.** Four places: Home, Library, Activity, Settings. Home says whether anything needs you. The old pages, help texts, tour and setup guide are gone, and old links lead to the right screen.
 - **Fix a wrong skip in a few taps.** Open the episode, drag, Save. It is saved and in Plex in one go, with Undo right after. Moving through the pictures no longer waits.
 - **A phone alert opens the question itself**, ready to answer.

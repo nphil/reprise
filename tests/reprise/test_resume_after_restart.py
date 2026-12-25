@@ -1,5 +1,6 @@
 """A restart or a deploy never fails a Reprise analysis: it carries on where it stopped, and never in a useless loop."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -95,29 +96,44 @@ class Plant:
         self.markers.close()
 
     def add_episodes(self, count, duration_ms=7000):
-        cfg = self.registry.get_config("server")
         for number in range(1, count + 1):
-            name = f"ep{number}"
-            path = self.library / f"{name}.mkv"
-            path.write_bytes(name.encode() * 50)
-            version = media_version(str(path), duration_ms, "sig")
-            identity = PlaybackIdentity(
-                "machine", f"rk-{number}", name, name, f"/part/{name}", path.stat().st_size, duration_ms, "123"
-            )
-            metadata = {
-                "library_id": "library",
-                "remote_part_path": str(path),
-                "show_key": "show",
-                "show_title": "Community",
-                "title": name,
-                "season": 1,
-                "episode": number,
-                "candidates": [{"kind": "intro", "start_ms": 1000, "end_ms": 6000, "source": "fixture"}],
-                "mapping_fingerprint": _mapping_fingerprint(cfg, cfg.libraries[0]),
-            }
-            self.store.register_media(version, identity, server_id="server", metadata=metadata)
-            self.versions[name] = version
+            self.add_episode(f"ep{number}", number, duration_ms)
         return [version.id for version in self.versions.values()]
+
+    def add_episode(self, name, number, duration_ms=7000, *, skips=True, changed=None, rating_key=None):
+        """One registered file: ``skips`` says whether Plex serves a skip for it, ``changed`` is its file time."""
+        cfg = self.registry.get_config("server")
+        path = self.library / f"{name}.mkv"
+        if not path.exists():
+            path.write_bytes(name.encode() * 50)
+            if changed is not None:
+                os.utime(path, (changed, changed))
+        version = media_version(str(path), duration_ms, "sig")
+        identity = PlaybackIdentity(
+            "machine",
+            rating_key or f"rk-{number}",
+            name,
+            name,
+            f"/part/{name}",
+            path.stat().st_size,
+            duration_ms,
+            "123",
+        )
+        intro = {"kind": "intro", "start_ms": 1000, "end_ms": 6000, "source": "fixture"}
+        metadata = {
+            "library_id": "library",
+            "remote_part_path": str(path),
+            "show_key": "show",
+            "show_title": "Community",
+            "title": name,
+            "season": 1,
+            "episode": number,
+            "candidates": [intro] if skips else [],
+            "mapping_fingerprint": _mapping_fingerprint(cfg, cfg.libraries[0]),
+        }
+        self.store.register_media(version, identity, server_id="server", metadata=metadata)
+        self.versions[name] = version
+        return version.id
 
     def behave(self, default="ok", **by_name):
         """What each episode's analysis does: ``ok``, ``refuse``, ``crash`` (the process is killed), or a stop that

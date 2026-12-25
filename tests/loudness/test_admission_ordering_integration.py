@@ -260,8 +260,8 @@ def test_no_job_waits_for_the_unfinished_job_it_follows(lifecycle: Lifecycle, mo
         config={"follows_job_id": preview.id, "follows_job_ids": [preview.id, intro.id], "file_paths": ["/m/a.mkv"]},
     )
     labelled_marker = manager.create_job(kind="intro_credits", config={"follows_job_id": preview.id})
-    assert _policy(manager, loudness.id, False) == (loudness.priority, True)
-    assert _policy(manager, labelled_marker.id, False) == (labelled_marker.priority, True)
+    assert _policy(manager, loudness.id, False)[:2] == (loudness.priority, True)
+    assert _policy(manager, labelled_marker.id, False)[:2] == (labelled_marker.priority, True)
 
 
 def test_recovery_failed_older_launcher_does_not_leave_a_reservation(lifecycle: Lifecycle, monkeypatch):
